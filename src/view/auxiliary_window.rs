@@ -3,6 +3,7 @@ use super::history_window::VersionHistory;
 use super::new_backup_window::BackupForm;
 use super::settings_window::SettingsForm;
 use super::*;
+use gpui_kit::component::WindowExt;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum WindowKind {
@@ -14,6 +15,14 @@ pub(super) enum WindowKind {
 }
 
 impl WindowKind {
+    fn is_modal(&self) -> bool {
+        matches!(self, Self::Settings)
+    }
+
+    fn is_dialog(&self) -> bool {
+        matches!(self, Self::About | Self::NewBackup | Self::Versions(_))
+    }
+
     fn title(&self) -> String {
         match self {
             Self::About => crate::tr!("auxiliary_window.about"; arg0 = crate::APP_NAME),
@@ -102,18 +111,54 @@ fn open_auxiliary_window(
     config: Option<String>,
     cx: &mut App,
 ) {
+    if (kind.is_modal() || kind.is_dialog()) && crate::native_modal::activate(cx) {
+        return;
+    }
     if activate_auxiliary(&owner, &kind, cx) {
         return;
     }
+    // Tray actions can open Settings while the main window is hidden/closed.
+    // Show its parent first, then create the owned dialog outside any entity lease.
+    let parent = (kind.is_modal() || kind.is_dialog())
+        .then(|| crate::shell::show_main(cx))
+        .flatten();
+    open_auxiliary_window_at(owner, kind, config, parent, cx);
+}
+
+pub(super) fn open_auxiliary_window_at(
+    owner: Entity<Switcher>,
+    kind: WindowKind,
+    config: Option<String>,
+    parent: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
+    if kind.is_dialog() {
+        let result = parent
+            .ok_or_else(|| anyhow::anyhow!("Could not find the dialog parent window"))
+            .and_then(|parent| {
+                cx.update_window(parent, |_, window, cx| {
+                    open_in_app_dialog(owner.clone(), kind, window, cx);
+                })
+            });
+        if let Err(error) = result {
+            owner.update(cx, |owner, cx| {
+                owner.message = crate::tr!("auxiliary_window.could_not_open_the_window"; error = format!("{:#}", error));
+                owner.is_error = true;
+                cx.notify();
+            });
+        }
+        return;
+    }
     let (default_size, minimum_size) = match &kind {
-        WindowKind::About => (size(px(520.), px(420.)), size(px(420.), px(340.))),
-        WindowKind::NewBackup => (size(px(480.), px(240.)), size(px(380.), px(240.))),
         WindowKind::Editor => (size(px(880.), px(640.)), size(px(560.), px(380.))),
         WindowKind::Settings => (size(px(600.), px(520.)), size(px(460.), px(380.))),
-        WindowKind::Versions(_) => (size(px(720.), px(520.)), size(px(600.), px(360.))),
+        _ => unreachable!("in-app dialogs do not create native windows"),
     };
     let (bounds, display_id) = crate::window_placement::centered_on_main(default_size, cx);
     let options = WindowOptions {
+        show: !kind.is_modal(),
+        focus: !kind.is_modal(),
+        is_minimizable: !kind.is_modal(),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         window_min_size: Some(minimum_size),
@@ -126,9 +171,23 @@ fn open_auxiliary_window(
     let settings = owner.read(cx).snapshot.settings.clone();
     let child_owner = owner.clone();
     let window_kind = kind.clone();
-    match open_window(options, cx, move |window, cx| {
+    let opened = open_window(options, cx, move |window, cx| {
         cx.new(|cx| AuxiliaryWindow::new(child_owner, window_kind, config, settings, window, cx))
-    }) {
+    })
+    .and_then(|(handle, child)| {
+        if kind.is_modal() {
+            let result = parent
+                .ok_or_else(|| anyhow::anyhow!("Could not find the modal parent window"))
+                .and_then(|parent| crate::native_modal::attach(parent, handle, cx));
+            if let Err(error) = result {
+                let _ = cx.update_window(handle, |_, window, _| window.remove_window());
+                return Err(error);
+            }
+            let _ = cx.update_window(handle, |_, window, _| window.activate_window());
+        }
+        Ok((handle, child))
+    });
+    match opened {
         Ok((handle, child)) => owner.update(cx, |owner, _| {
             if kind == WindowKind::Editor {
                 owner.editor_window = Some(child.downgrade());
@@ -145,7 +204,61 @@ fn open_auxiliary_window(
     }
 }
 
+fn open_in_app_dialog(
+    owner: Entity<Switcher>,
+    kind: WindowKind,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<AuxiliaryWindow>> {
+    if window.has_active_dialog(cx) {
+        return None;
+    }
+    let settings = owner.read(cx).snapshot.settings.clone();
+    let child = cx.new(|cx| AuxiliaryWindow::new(owner, kind.clone(), None, settings, window, cx));
+    let content = child.clone();
+    window.open_dialog(cx, move |dialog, window, _| {
+        let child = content.clone();
+        let cancel = content.clone();
+        let confirm = content.clone();
+        let (width, height) = match &kind {
+            WindowKind::About => (window.rem_size() * 32., window.rem_size() * 19.),
+            WindowKind::NewBackup => (window.rem_size() * 30., window.rem_size() * 13.),
+            WindowKind::Versions(_) => (window.rem_size() * 43., window.rem_size() * 24.),
+            _ => unreachable!("only utility views use in-app dialogs"),
+        };
+        let height = height.min(window.viewport_size().height * 0.65);
+        dialog
+            .title(kind.title())
+            .w(width)
+            .centered()
+            .pb_0()
+            .overlay_closable(true)
+            .on_cancel(move |_, _, cx| cancel.update(cx, |this, cx| this.allow_close(false, cx)))
+            .on_ok(move |_, window, cx| {
+                confirm.update(cx, |this, cx| {
+                    if matches!(this.content, WindowContent::NewBackup(_)) {
+                        this.create_backup(window, cx);
+                    }
+                });
+                false
+            })
+            .content(move |body, _, _| body.px_0().min_h_0().h(height).child(child.clone()))
+    });
+    // Let Dialog capture the trigger's focus before moving it into the form.
+    child.read(cx).initial_focus(cx).focus(window, cx);
+    Some(child)
+}
+
 impl AuxiliaryWindow {
+    fn initial_focus(&self, cx: &App) -> FocusHandle {
+        match &self.content {
+            WindowContent::Editor(editor) => editor.state.focus_handle(cx),
+            WindowContent::Settings(form) => form.version_limit.focus_handle(cx),
+            WindowContent::NewBackup(form) => form.name.focus_handle(cx),
+            WindowContent::Versions(_) | WindowContent::About => self.focus.clone(),
+        }
+    }
+
     pub(super) fn has_unsaved_config(&self, cx: &App) -> bool {
         matches!(&self.content, WindowContent::Editor(editor) if editor.is_dirty(cx))
     }
@@ -178,12 +291,16 @@ impl AuxiliaryWindow {
             WindowContent::Versions(_) | WindowContent::About => focus.clone(),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
         };
-        initial_focus.focus(window, cx);
+        if !kind.is_dialog() {
+            initial_focus.focus(window, cx);
+        }
         let mut subscriptions = vec![cx.observe_in(&owner, window, |this, _, window, cx| {
             let language = crate::i18n::language();
             if this.language != language {
                 this.language = language;
-                window.set_window_title(&this.kind.title());
+                if !this.kind.is_dialog() {
+                    window.set_window_title(&this.kind.title());
+                }
                 this.error.clear();
                 this.message.clear();
                 if let WindowContent::NewBackup(form) = &this.content {
@@ -213,8 +330,8 @@ impl AuxiliaryWindow {
                     }
                     this.error.clear();
                     this.message = event.message.clone();
-                    if event.close_window {
-                        window.remove_window();
+                    if event.close_window && matches!(this.content, WindowContent::NewBackup(_)) {
+                        this.close(window, cx);
                     }
                 } else {
                     this.error = event.message.clone();
@@ -268,11 +385,18 @@ impl AuxiliaryWindow {
             }
             _ => {}
         }
-        let view = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |this, cx| this.allow_close(false, cx))
-                .unwrap_or(true)
-        });
+        if !kind.is_dialog() {
+            let view = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let allow = view
+                    .update(cx, |this, cx| this.allow_close(false, cx))
+                    .unwrap_or(true);
+                if allow {
+                    crate::native_modal::release(window.window_handle(), cx);
+                }
+                allow
+            });
+        }
         Self {
             owner,
             content,
@@ -327,6 +451,15 @@ impl AuxiliaryWindow {
         cx: &mut Context<Self>,
     ) {
         if self.allow_close(discard, cx) {
+            self.close(window, cx);
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind.is_dialog() {
+            window.close_dialog(cx);
+        } else {
+            crate::native_modal::release(window.window_handle(), cx);
             window.remove_window();
         }
     }
@@ -394,6 +527,7 @@ impl AuxiliaryWindow {
                         .primary()
                         .icon(IconName::Save)
                         .label(crate::tr!("auxiliary_window.save_settings"))
+                        .tooltip(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" })
                         .disabled(busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.save_settings(window, cx)),
@@ -423,7 +557,14 @@ impl Render for AuxiliaryWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
-            .key_context("AuxiliaryWindow")
+            .key_context(if matches!(self.content, WindowContent::Settings(_)) {
+                "AuxiliaryWindow SettingsWindow"
+            } else {
+                "AuxiliaryWindow"
+            })
+            .on_action(cx.listener(|this, _: &SaveSettings, window, cx| {
+                this.save_settings(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseAuxiliary, window, cx| {
                 this.request_close(false, window, cx)
             }))
@@ -455,5 +596,238 @@ impl Render for AuxiliaryWindow {
                 ))
                 .then(|| self.render_footer(busy, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::WindowKind;
+
+    #[test]
+    fn utility_views_use_in_app_dialogs_and_only_settings_is_native_modal() {
+        for kind in [
+            WindowKind::About,
+            WindowKind::Versions("example".into()),
+            WindowKind::NewBackup,
+        ] {
+            assert!(kind.is_dialog());
+            assert!(!kind.is_modal());
+        }
+        assert!(WindowKind::Settings.is_modal());
+        assert!(!WindowKind::Settings.is_dialog());
+        assert!(!WindowKind::Editor.is_modal());
+        assert!(!WindowKind::Editor.is_dialog());
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(in crate::view) fn verify_native_lifecycle(
+        owner: gpui_kit::Entity<super::Switcher>,
+        parent: gpui_kit::AnyWindowHandle,
+        step: usize,
+        cx: &mut gpui_kit::App,
+    ) {
+        use super::{CloseAuxiliary, open_auxiliary_window_at};
+        use gpui_kit::AppContext;
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::{
+                Input::KeyboardAndMouse::IsWindowEnabled,
+                WindowsAndMessaging::{GWLP_HWNDPARENT, GetWindowLongPtrW},
+            },
+        };
+
+        fn hwnd(handle: gpui_kit::AnyWindowHandle, cx: &mut gpui_kit::App) -> HWND {
+            cx.update_window(handle, |_, window, _| {
+                let RawWindowHandle::Win32(handle) =
+                    HasWindowHandle::window_handle(window).unwrap().as_raw()
+                else {
+                    panic!("Expected a Win32 preview")
+                };
+                HWND(handle.hwnd.get() as *mut _)
+            })
+            .unwrap()
+        }
+
+        let cases = [
+            WindowKind::Settings,
+            WindowKind::Settings,
+            WindowKind::Editor,
+        ];
+        let Some(kind) = cases.get(step).cloned() else {
+            verify_in_app_lifecycle(owner, parent, 0, cx);
+            return;
+        };
+        let modal = kind.is_modal();
+        open_auxiliary_window_at(owner.clone(), kind, Some(String::new()), Some(parent), cx);
+        let child = owner.read(cx).auxiliary_windows.last().unwrap().1;
+        let parent_hwnd = hwnd(parent, cx);
+        let child_hwnd = hwnd(child, cx);
+        assert_eq!(unsafe { IsWindowEnabled(parent_hwnd).as_bool() }, !modal);
+        assert!(unsafe { IsWindowEnabled(child_hwnd).as_bool() });
+        assert_eq!(crate::native_modal::active(cx), modal.then_some(child));
+        assert!(
+            !owner.read(cx).operation_pending(),
+            "Modality must not block dialog actions"
+        );
+        if modal {
+            assert_eq!(
+                unsafe { GetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT) },
+                parent_hwnd.0 as isize
+            );
+            // A second modal request only activates the existing dialog.
+            let count = owner.read(cx).auxiliary_windows.len();
+            super::open_auxiliary_window(owner.clone(), WindowKind::Settings, None, cx);
+            assert_eq!(owner.read(cx).auxiliary_windows.len(), count);
+            assert_eq!(crate::native_modal::active(cx), Some(child));
+        }
+        if step == 0 {
+            owner.update(cx, |owner, _| owner.busy = true);
+            cx.update_window(child, |_, window, cx| {
+                window.dispatch_action(Box::new(CloseAuxiliary), cx);
+            })
+            .unwrap();
+        }
+        // Dispatch and subscription callbacks run after the current update.
+        cx.defer(move |cx| {
+            assert_eq!(unsafe { IsWindowEnabled(parent_hwnd).as_bool() }, !modal);
+            owner.update(cx, |owner, _| owner.busy = false);
+            match step {
+                1 => cx
+                    .update_window(child, |_, window, _| window.remove_window())
+                    .unwrap(),
+                _ => cx
+                    .update_window(child, |_, window, cx| {
+                        window.dispatch_action(Box::new(CloseAuxiliary), cx);
+                    })
+                    .unwrap(),
+            }
+            cx.defer(move |cx| {
+                assert!(cx.update_window(child, |_, _, _| ()).is_err());
+                assert!(crate::native_modal::active(cx).is_none());
+                assert!(unsafe { IsWindowEnabled(parent_hwnd).as_bool() });
+                eprintln!("Native auxiliary modality case {step} passed");
+                verify_native_lifecycle(owner, parent, step + 1, cx);
+            });
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    fn verify_in_app_lifecycle(
+        owner: gpui_kit::Entity<super::Switcher>,
+        parent: gpui_kit::AnyWindowHandle,
+        step: usize,
+        cx: &mut gpui_kit::App,
+    ) {
+        use super::{CloseAuxiliary, OperationFinished};
+        use gpui_kit::{AppContext, component::WindowExt};
+
+        let cases = [
+            WindowKind::About,
+            WindowKind::NewBackup,
+            WindowKind::Versions("个人配置".into()),
+        ];
+        let Some(kind) = cases.get(step).cloned() else {
+            cx.update_window(parent, |_, window, _| window.remove_window())
+                .unwrap();
+            return;
+        };
+        // Keep lifecycle assertions independent of entrance/exit timing.
+        cx.set_reduce_motion(true);
+        let window_count = cx.windows().len();
+        let (child, previous_focus) = cx
+            .update_window(parent, |_, window, cx| {
+                let previous = owner.read(cx).main_focus();
+                previous.focus(window, cx);
+                let child =
+                    super::open_in_app_dialog(owner.clone(), kind.clone(), window, cx).unwrap();
+                assert!(window.has_active_dialog(cx));
+                assert!(super::open_in_app_dialog(owner.clone(), kind, window, cx).is_none());
+                (child, previous)
+            })
+            .unwrap();
+        assert_eq!(
+            cx.windows().len(),
+            window_count,
+            "utility dialogs must not open OS windows"
+        );
+        assert!(crate::native_modal::active(cx).is_none());
+        assert!(!owner.read(cx).operation_pending());
+        cx.spawn(async move |cx| {
+            // Wait for the real dialog and its action dispatch path to render.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            cx.update(|cx| {
+                owner.update(cx, |owner, _| owner.busy = true);
+                cx.update_window(parent, |_, window, cx| {
+                    window.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx);
+                })
+                .unwrap();
+                cx.defer(move |cx| {
+                    cx.update_window(parent, |_, window, cx| {
+                        assert!(window.has_active_dialog(cx))
+                    })
+                    .unwrap();
+                    assert!(
+                        !child.read(cx).error.is_empty(),
+                        "busy dialogs must reject dismissal"
+                    );
+                    owner.update(cx, |owner, _| owner.busy = false);
+                    if step == 1 {
+                        owner.update(cx, |_, cx| {
+                            cx.emit(OperationFinished {
+                                origin: Some(parent),
+                                success: false,
+                                close_window: false,
+                                message: "preview backup failure".into(),
+                                saved_config: None,
+                            })
+                        });
+                    }
+                    cx.defer(move |cx| {
+                        cx.update_window(parent, |_, window, cx| {
+                            assert!(window.has_active_dialog(cx))
+                        })
+                        .unwrap();
+                        if step == 1 {
+                            assert_eq!(child.read(cx).error, "preview backup failure");
+                            owner.update(cx, |_, cx| {
+                                cx.emit(OperationFinished {
+                                    origin: Some(parent),
+                                    success: true,
+                                    close_window: true,
+                                    message: String::new(),
+                                    saved_config: None,
+                                })
+                            });
+                        } else {
+                            cx.update_window(parent, |_, window, cx| {
+                                window.dispatch_action(Box::new(CloseAuxiliary), cx)
+                            })
+                            .unwrap();
+                        }
+                        cx.defer(move |cx| {
+                            cx.update_window(parent, |_, window, cx| {
+                                assert!(!window.has_active_dialog(cx));
+                                assert!(
+                                    previous_focus.is_focused(window),
+                                    "closing restores main-window focus"
+                                );
+                            })
+                            .unwrap();
+                            assert_eq!(
+                                cx.windows().len(),
+                                window_count,
+                                "closing a dialog must preserve its parent"
+                            );
+                            eprintln!("In-app dialog lifecycle case {step} passed");
+                            verify_in_app_lifecycle(owner, parent, step + 1, cx);
+                        });
+                    });
+                });
+            });
+        })
+        .detach();
     }
 }

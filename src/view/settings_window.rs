@@ -1,5 +1,6 @@
 use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
+use crate::animation::AnimationEffects;
 use crate::i18n::Language;
 use gpui_kit::component::{
     radio::{Radio, RadioGroup},
@@ -16,6 +17,8 @@ pub(super) struct SettingsForm {
     exit_on_close: bool,
     auto_check_updates: bool,
     language: Language,
+    animation_effects: AnimationEffects,
+    startup_page: MainPanel,
 }
 
 impl SettingsForm {
@@ -30,6 +33,8 @@ impl SettingsForm {
             exit_on_close: settings.exit_on_close,
             auto_check_updates: settings.auto_check_updates,
             language: settings.language,
+            animation_effects: settings.animation_effects,
+            startup_page: settings.startup_page,
             version_limit: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.max_versions.to_string())
             }),
@@ -62,6 +67,8 @@ impl AuxiliaryWindow {
                 self.run(
                     Operation::Settings(Settings {
                         language: form.language,
+                        animation_effects: form.animation_effects,
+                        startup_page: form.startup_page,
                         max_versions,
                         chatgpt_app_path,
                         theme_directory: form
@@ -172,13 +179,52 @@ impl AuxiliaryWindow {
         });
     }
 
+    fn render_startup_page(
+        &self,
+        selected: MainPanel,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        Button::new("startup-page")
+            .outline()
+            .w_40()
+            .justify_between()
+            .label(startup_page_label(selected))
+            .icon(IconName::ChevronDown)
+            .accessibility_label(crate::tr!("settings_window.startup_page"))
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for page in [MainPanel::Profiles, MainPanel::Themes] {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(startup_page_label(page))
+                            .checked(page == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.owner.read(cx).operation_pending() {
+                                        return;
+                                    }
+                                    if let WindowContent::Settings(form) = &mut this.content {
+                                        form.startup_page = page;
+                                    }
+                                    this.error.clear();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     pub(super) fn render_settings(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let WindowContent::Settings(form) = &self.content else {
             unreachable!()
         };
         div().flex_1().min_h_0().overflow_y_scrollbar().child(
             div().flex().flex_col().gap_2().p_4()
-                .child(div().text_lg().font_semibold().child(crate::tr!("auxiliary_window.settings")))
+                // .child(div().text_lg().font_semibold().child(crate::tr!("auxiliary_window.settings")))
                 .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.language")))
                 .child(RadioGroup::new("language").layout(Axis::Horizontal)
                     .selected_index(Some(if form.language == Language::English { 0 } else { 1 }))
@@ -196,20 +242,48 @@ impl AuxiliaryWindow {
                     })))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.language_help")))
+                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.animation_effects")))
+                .child(RadioGroup::new("animation-effects").layout(Axis::Horizontal)
+                    .selected_index(Some(match form.animation_effects {
+                        AnimationEffects::System => 0,
+                        AnimationEffects::Enabled => 1,
+                        AnimationEffects::Disabled => 2,
+                    }))
+                    .children([
+                        Radio::new("animation-system").label(crate::tr!("settings_window.animation_system")),
+                        Radio::new("animation-enabled").label(crate::tr!("settings_window.animation_enabled")),
+                        Radio::new("animation-disabled").label(crate::tr!("settings_window.animation_disabled")),
+                    ])
+                    .disabled(busy)
+                    .on_change(cx.listener(|this, index, _, cx| {
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.animation_effects = match *index {
+                                1 => AnimationEffects::Enabled,
+                                2 => AnimationEffects::Disabled,
+                                _ => AnimationEffects::System,
+                            };
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.animation_help")))
                 .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.startup_and_closing")))
+                .child(div().flex().items_center().gap_3()
+                    .child(div().text_sm().child(crate::tr!("settings_window.startup_page")))
+                    .child(self.render_startup_page(form.startup_page, busy, cx)))
                 .child(Switch::new("launch-at-login").label(crate::tr!("settings_window.launch_codex_switch_at_login"))
                     .checked(form.launch_at_login).disabled(busy)
                     .on_click(cx.listener(|this, checked, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content { form.launch_at_login = *checked; }
                         this.error.clear(); cx.notify();
                     })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground))
-                .child(Switch::new("launch-hidden-to-tray").label(crate::tr!("settings_window.launch_hidden_to_tray"))
+                .children(form.launch_at_login.then(|| Switch::new("launch-hidden-to-tray").label(crate::tr!("settings_window.launch_hidden_to_tray"))
                     .checked(form.launch_hidden_to_tray).disabled(busy || !cfg!(any(target_os = "windows", target_os = "macos")))
                     .on_click(cx.listener(|this, checked, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content { form.launch_hidden_to_tray = *checked; }
                         this.error.clear(); cx.notify();
-                    })))
+                    }))))
                 .child(Switch::new("exit-on-close").label(crate::tr!("settings_window.quit_when_the_main_window_closes"))
                     .checked(form.exit_on_close).disabled(busy)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -254,5 +328,12 @@ impl AuxiliaryWindow {
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.leave_blank_to_use_the_themes_directory_beside_the")))
         )
+    }
+}
+
+fn startup_page_label(page: MainPanel) -> &'static str {
+    match page {
+        MainPanel::Profiles => crate::tr!("view.profiles_tab"),
+        MainPanel::Themes => crate::tr!("view.themes_tab"),
     }
 }

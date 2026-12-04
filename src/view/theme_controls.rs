@@ -1,125 +1,5 @@
 use super::*;
-use gpui_kit::component::{
-    WindowExt,
-    dialog::DialogButtonProps,
-    select::{Select, SelectItem},
-    slider::{Slider, SliderState},
-};
-
-#[derive(Clone)]
-pub(super) struct ThemeChoice {
-    id: String,
-    name: SharedString,
-}
-
-impl ThemeChoice {
-    pub(super) fn off() -> Self {
-        Self {
-            id: String::new(),
-            name: crate::tr!("shell.theme_off").into(),
-        }
-    }
-}
-
-impl SelectItem for ThemeChoice {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.name.clone()
-    }
-    fn value(&self) -> &Self::Value {
-        &self.id
-    }
-}
-
-struct ThemeEffectsControl {
-    slider: Entity<SliderState>,
-    wallpaper_slider: Entity<SliderState>,
-    full_ui: bool,
-    _subscriptions: [Subscription; 2],
-}
-
-impl ThemeEffectsControl {
-    fn new(initial: u8, wallpaper_reveal: u8, full_ui: bool, cx: &mut Context<Self>) -> Self {
-        let slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(initial as f32)
-        });
-        let wallpaper_slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(wallpaper_reveal as f32)
-        });
-        let subscriptions = [
-            cx.observe(&slider, |_, _, cx| cx.notify()),
-            cx.observe(&wallpaper_slider, |_, _, cx| cx.notify()),
-        ];
-        Self {
-            slider,
-            wallpaper_slider,
-            full_ui,
-            _subscriptions: subscriptions,
-        }
-    }
-}
-
-impl Render for ThemeEffectsControl {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .py_2()
-            .child(
-                Checkbox::new("full-theme-ui")
-                    .label(crate::tr!("theme_controls.full_ui"))
-                    .checked(self.full_ui)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.full_ui = *checked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("theme_controls.mode_help")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(crate::tr!("theme_controls.wallpaper_reveal"; arg0 = self.wallpaper_slider.read(cx).value().start().round() as u8))
-                    .child(Slider::new(&self.wallpaper_slider).accessibility_label(crate::tr!("theme_controls.wallpaper_reveal_0_to_100")))
-                    .child(
-                        div().flex().justify_between().text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::tr!("theme_controls.0_hidden"))
-                            .child(crate::tr!("theme_controls.100_original_wallpaper")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(crate::tr!("theme_controls.panel_transparency"; arg0 = self.slider.read(cx).value().start().round() as u8))
-                    .child(Slider::new(&self.slider).accessibility_label(crate::tr!("theme_controls.panel_transparency_0_to_100")))
-                    .child(
-                        div().flex().justify_between().text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::tr!("theme_controls.0_opaque"))
-                            .child(crate::tr!("theme_controls.100_transparent")),
-                    ),
-            )
-    }
-}
+use gpui_kit::component::{WindowExt, dialog::DialogButtonProps};
 
 impl Switcher {
     pub(crate) fn theme_snapshot(&self) -> &ThemeSnapshot {
@@ -154,59 +34,7 @@ impl Switcher {
                 }
                 match result {
                     Ok(snapshot) => {
-                        let unchanged = this.themes.selected == snapshot.selected
-                            && this.themes.status == snapshot.status
-                            && this.themes.transparency == snapshot.transparency
-                            && this.themes.wallpaper_reveal == snapshot.wallpaper_reveal
-                            && this.themes.full_ui == snapshot.full_ui
-                            && this.themes.themes.len() == snapshot.themes.len()
-                            && this
-                                .themes
-                                .themes
-                                .iter()
-                                .zip(&snapshot.themes)
-                                .all(|(old, new)| old.id == new.id && old.name == new.name);
-                        if unchanged && this.theme_select_synced {
-                            return;
-                        }
-                        if this.themes.status != snapshot.status && snapshot.selected.is_some() {
-                            this.message = snapshot.status.message();
-                            this.is_error =
-                                matches!(snapshot.status, crate::themes::ThemeStatus::Failed(_));
-                        }
-                        let mut choices = vec![ThemeChoice::off()];
-                        choices.extend(snapshot.themes.iter().map(|theme| ThemeChoice {
-                            id: theme.id.clone(),
-                            name: theme.name.clone().into(),
-                        }));
-                        let selected = snapshot.selected.clone().unwrap_or_default();
-                        this.themes = snapshot;
-                        this.theme_select_synced = false;
-                        let select = this.theme_select.clone();
-                        let owner = cx.entity().downgrade();
-                        // Updating the select needs its native window, and must happen
-                        // after releasing the Switcher entity lease.
-                        cx.defer(move |cx| {
-                            let Some(window) = crate::shell::main_window_handle(cx) else {
-                                return;
-                            };
-                            if cx
-                                .update_window(window, |_, window, cx| {
-                                    select.update(cx, |select, cx| {
-                                        select.set_items(choices, window, cx);
-                                        select.set_selected_value(&selected, window, cx);
-                                    });
-                                })
-                                .is_ok()
-                            {
-                                let _ = owner.update(cx, |this, _| {
-                                    if revision == this.app_revision {
-                                        this.theme_select_synced = true;
-                                    }
-                                });
-                            }
-                        });
-                        cx.notify();
+                        this.accept_theme_snapshot(snapshot, revision, cx);
                     }
                     Err(error) => this.show_theme_error(crate::tr!("theme_controls.could_not_read_the_theme_directory"; error = format!("{:#}", error)), cx),
                 }
@@ -271,7 +99,11 @@ impl Switcher {
         });
     }
 
-    fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_theme_gallery(&self, cx: &mut App) {
+        cx.open_url("https://dreamskin.cc/gallery");
+    }
+
+    pub(crate) fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_pending() || !self.loaded {
             return;
         }
@@ -316,196 +148,202 @@ impl Switcher {
         });
     }
 
-    fn show_theme_effects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.operation_pending() || self.themes.selected.is_none() {
-            return;
-        }
-        self.prompt_open = true;
-        let initial = self.themes.transparency;
-        let wallpaper_reveal = self.themes.wallpaper_reveal;
-        let full_ui = self.themes.full_ui;
-        let owner = cx.entity().downgrade();
-        let origin = window.window_handle();
-        cx.notify();
-        cx.defer(move |cx| {
-            let failed_owner = owner.clone();
-            if cx
-                .update_window(origin, |_, window, cx| {
-                    let control = cx.new(|cx| ThemeEffectsControl::new(initial, wallpaper_reveal, full_ui, cx));
-                    window.open_alert_dialog(cx, move |alert, _, cx| {
-                        let commit_owner = owner.clone();
-                        let close_owner = owner.clone();
-                        let mode_value = control.clone();
-                        let busy = owner.upgrade().is_none_or(|owner| owner.read(cx).busy);
-                        alert
-                            .title(crate::tr!("theme_controls.theme_effects"))
-                            .description(crate::tr!("theme_controls.adjust_the_interface_background_transparency_higher_values_make_the"))
-                            .confirm()
-                            .button_props(
-                                DialogButtonProps::default()
-                                    .ok_text(if busy { crate::tr!("theme_controls.applying") } else { crate::tr!("theme_controls.apply") })
-                                    .cancel_text(crate::tr!("desktop.close")),
-                            )
-                            .child(control.clone())
-                            .on_ok(move |_, window, cx| {
-                                let value = mode_value.read(cx).slider.read(cx).value().start().round() as u8;
-                                let _ = commit_owner.update(cx, |this, cx| {
-                                    if this.themes.selected.is_some() {
-                                        let full_ui = mode_value.read(cx).full_ui;
-                                        let wallpaper_reveal = mode_value.read(cx).wallpaper_slider.read(cx).value().start().round() as u8;
-                                        this.run(Operation::ThemeEffects(value, wallpaper_reveal, full_ui), window, cx);
-                                    }
-                                });
-                                false
-                            })
-                            .on_close(move |_, _, cx| {
-                                let _ = close_owner.update(cx, |this, cx| {
-                                    this.prompt_open = false;
-                                    cx.notify();
-                                });
-                            })
-                    });
-                })
-                .is_err()
-            {
-                let _ = failed_owner.update(cx, |this, cx| {
-                    this.prompt_open = false;
-                    cx.notify();
-                });
-            }
-        });
-    }
-
-    pub(super) fn render_theme_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let disabled = self.operation_pending() || !self.loaded;
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .ml_4()
-            .min_w_0()
-            .mr_0()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("theme_controls.theme_label")),
-            )
-            .child(
-                Select::new(&self.theme_select)
-                    .id("theme-select")
-                    .w_40()
-                    .min_w_24()
-                    .flex_shrink(1.)
-                    .small()
-                    .accessibility_label(crate::tr!("theme_controls.current_theme"))
-                    .disabled(disabled),
-            )
-            .child(
-                Button::new("import-theme")
-                    .outline()
-                    .small()
-                    .icon(IconName::FileUp)
-                    .label(crate::tr!("theme_controls.import"))
-                    .accessibility_label(crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_selection_supported"))
-                    .tooltip(crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_files"))
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))),
-            )
-            .child(
-                Button::new("theme-effects")
-                    .outline()
-                    .small()
-                    .icon(IconName::SlidersHorizontal)
-                    .label(crate::tr!("theme_controls.effects"))
-                    .accessibility_label(crate::tr!("theme_controls.theme_effects"))
-                    .disabled(disabled || self.themes.selected.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.show_theme_effects(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("open-theme-gallery")
-                    .outline()
-                    .small()
-                    .icon(IconName::ExternalLink)
-                    .accessibility_label(crate::tr!("theme_controls.open_the_dreamskin_theme_gallery"))
-                    .tooltip(crate::tr!("theme_controls.browse_the_dreamskin_theme_gallery"))
-                    .disabled(disabled)
-                    .on_click(|_, _, cx| cx.open_url("https://dreamskin.cc/gallery")),
-            )
-            .child(
-                Button::new("open-themes-directory")
-                    .outline()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .accessibility_label(crate::tr!("theme_controls.open_theme_folder"))
-                    .tooltip(crate::tr!("theme_controls.open_theme_folder"))
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.run(Operation::OpenThemes, window, cx)
-                    })),
-            )
-    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::ThemeEffectsControl;
-    use gpui_kit::component::{WindowExt, dialog::DialogButtonProps};
+    use crate::view::theme_list::ThemePanel;
+    use crate::store::{Profile, Snapshot, Store};
+    use crate::themes::{ThemeService, ThemeSnapshot};
+    use crate::view::{MainPanel, ProfileOrder, Switcher};
     use gpui_kit::{
-        AppContext, Bounds, Context, IntoElement, ParentElement, Render, TitlebarOptions, Window,
-        WindowBounds, WindowOptions, div, px, size,
+        AppContext, Bounds, TitlebarOptions,
+        UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
     };
-
-    struct Preview;
-    impl Render for Preview {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
+    use std::collections::BTreeSet;
 
     #[test]
-    #[ignore = "opens an isolated effects dialog for native visual QA; no CDP or user configuration"]
-    fn theme_effects_dialog_visual_smoke() {
-        crate::i18n::set_language(crate::i18n::Language::SimplifiedChinese);
-        gpui_kit::application().with_assets(crate::app_assets::AppAssets).run(|cx| {
-            gpui_kit::init(cx);
-            let (handle, _) = gpui_kit::open_window(WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None, size(px(800.), px(480.)), cx,
-                ))),
-                window_min_size: Some(size(px(640.), px(380.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Theme effects preview (isolated)".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }, cx, |_, cx| cx.new(|_| Preview)).unwrap();
-            cx.defer(move |cx| {
-                cx.update_window(handle, |_, window, cx| {
-                    let control = cx.new(|cx| ThemeEffectsControl::new(30, 100, false, cx));
-                    window.open_alert_dialog(cx, move |alert, _, _| {
-                        let values = control.clone();
-                        alert.title(crate::tr!("theme_controls.theme_effects"))
-                            .description(crate::tr!("theme_controls.adjust_the_interface_background_transparency_higher_values_make_the"))
-                            .confirm()
-                            .button_props(DialogButtonProps::default()
-                                .ok_text(crate::tr!("theme_controls.apply"))
-                                .cancel_text(crate::tr!("desktop.close")))
-                            .child(control.clone())
-                            .on_ok(move |_, _, cx| {
-                                let control = values.read(cx);
-                                eprintln!("Preview: panel={}, wallpaper={}, full_ui={}",
-                                    control.slider.read(cx).value().start(),
-                                    control.wallpaper_slider.read(cx).value().start(), control.full_ui);
-                                false
-                            })
-                            .on_close(|_, _, cx| cx.quit())
-                    });
-                    window.activate_window();
-                }).unwrap();
-            });
+    #[ignore = "opens the main panels with synthetic data; no monitoring, CDP, or user configuration"]
+    fn main_panels_visual_smoke() {
+        let fixture = tempfile::tempdir().unwrap();
+        crate::i18n::set_language(if std::env::var("CODEX_SWITCH_PREVIEW_EN").is_ok() {
+            crate::i18n::Language::English
+        } else {
+            crate::i18n::Language::SimplifiedChinese
         });
+        gpui_kit::application()
+            .with_assets(crate::app_assets::AppAssets)
+            .run(move |cx| {
+                gpui_kit::init(cx);
+                super::super::bind_keys(cx);
+                let check_animation = std::env::var("CODEX_SWITCH_PREVIEW_ANIMATION_CHECK").is_ok();
+                if check_animation {
+                    use crate::animation::{AnimationEffects, apply};
+                    let system = cx.reduce_motion();
+                    for effects in [
+                        AnimationEffects::Enabled,
+                        AnimationEffects::Disabled,
+                        AnimationEffects::System,
+                        AnimationEffects::Disabled,
+                        AnimationEffects::Enabled,
+                        AnimationEffects::System,
+                    ] {
+                        apply(effects, cx);
+                        let expected = match effects {
+                            AnimationEffects::System => system,
+                            AnimationEffects::Enabled => false,
+                            AnimationEffects::Disabled => true,
+                        };
+                        assert_eq!(cx.reduce_motion(), expected, "{effects:?}");
+                    }
+                    println!("Animation overrides and restoring the system preference passed (system reduce_motion={system}).");
+                }
+                let narrow = std::env::var("CODEX_SWITCH_PREVIEW_NARROW").is_ok();
+                let (handle, owner) = gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                            None,
+                            if narrow {
+                                size(px(640.), px(380.))
+                            } else {
+                                size(px(800.), px(480.))
+                            },
+                            cx,
+                        ))),
+                        window_min_size: Some(size(px(640.), px(380.))),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("Codex Switch layout preview (isolated)".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    cx,
+                    move |window, cx| {
+                        window.on_window_should_close(cx, |_, cx| {
+                            cx.quit();
+                            true
+                        });
+                        cx.new(|cx| {
+                            let theme_ui = ThemePanel::new(cx);
+                            let root = fixture.path().to_path_buf();
+                            let profiles = ["工作配置", "个人配置", "备用配置"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, name)| Profile {
+                                    key: name.into(),
+                                    name: name.into(),
+                                    time: "2026-12-05 00:00".into(),
+                                    latest_stamp: Some(i as u128),
+                                    version_count: 3,
+                                    summary: crate::store::Summary {
+                                        provider: "OpenAI".into(),
+                                        model: "gpt-6".into(),
+                                    },
+                                    problem: None,
+                                    is_current: i == 0,
+                                    is_dirty: false,
+                                    versions: (0..3).map(|version| crate::store::BackupVersion {
+                                        id: (3 - version).to_string(),
+                                        time: format!("2026-12-05 0{version}:00"),
+                                        summary: crate::store::Summary {
+                                            provider: "OpenAI".into(),
+                                            model: "gpt-6".into(),
+                                        },
+                                        problem: None,
+                                        is_current: i == 0 && version == 0,
+                                    }).collect(),
+                                })
+                                .collect();
+                            Switcher {
+                                main_panel: if std::env::var("CODEX_SWITCH_PREVIEW_THEMES").is_ok()
+                                {
+                                    MainPanel::Themes
+                                } else {
+                                    MainPanel::Profiles
+                                },
+                                store: Store::new(root.clone()),
+                                snapshot: Snapshot {
+                                    profiles,
+                                    settings: crate::store::Settings {
+                                        max_versions: if std::env::var("CODEX_SWITCH_PREVIEW_SETTINGS_INVALID").is_ok() { 0 } else { 10 },
+                                        ..Default::default()
+                                    },
+                                    current_name: "工作配置".into(),
+                                    has_config: true,
+                                    has_auth: true,
+                                    current: crate::store::Summary {
+                                        provider: "OpenAI".into(),
+                                        model: "gpt-6".into(),
+                                    },
+                                    ..Default::default()
+                                },
+                                theme_service: ThemeService::new(
+                                    root.join("backups/theme-state.json"),
+                                ),
+                                themes: ThemeSnapshot {
+                                    selected: Some("preview-theme".into()),
+                                    ..Default::default()
+                                },
+                                theme_ui,
+                                checking_themes: false,
+                                last_theme_error: None,
+                                pending_theme_error: None,
+                                loaded: true,
+                                busy: false,
+                                selected: Some("个人配置".into()),
+                                profile_order: ProfileOrder::default(),
+                                auxiliary_windows: Vec::new(),
+                                app_statuses: Vec::new(),
+                                app_error: String::new(),
+                                checking_apps: false,
+                                app_revision: 0,
+                                _app_monitor: None,
+                                prompt_open: false,
+                                multi_select: false,
+                                checked_profiles: BTreeSet::new(),
+                                editor_window: None,
+                                list_focus: cx.focus_handle().tab_stop(true),
+                                theme_focus: cx.focus_handle().tab_stop(true),
+                                scroll: UniformListScrollHandle::new(),
+                                message: String::new(),
+                                is_error: false,
+                                updates: crate::update::UpdateChecker::default(),
+                                pending_update_notice: None,
+                            }
+                        })
+                    },
+                )
+                .unwrap();
+                cx.defer(move |cx| {
+                    if check_animation {
+                        cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
+                        return;
+                    }
+                    cx.update_window(handle, |_, window, cx| {
+                        window.activate_window();
+                        cx.activate(true);
+                    })
+                    .unwrap();
+                    // Use production auxiliary views with synthetic owner data.
+                    // This never starts the app monitor or theme injection worker.
+                    if let Ok(kind) = std::env::var("CODEX_SWITCH_PREVIEW_MODAL") {
+                        if kind == "check" {
+                            super::super::auxiliary_window::tests::verify_native_lifecycle(owner, handle, 0, cx);
+                            return;
+                        }
+                        use super::super::auxiliary_window::{WindowKind, open_auxiliary_window_at};
+                        let kind = match kind.as_str() {
+                            "settings" => WindowKind::Settings,
+                            "about" => WindowKind::About,
+                            "history" => WindowKind::Versions("个人配置".into()),
+                            "backup" => WindowKind::NewBackup,
+                            "editor" => WindowKind::Editor,
+                            _ => panic!("Unknown auxiliary preview: {kind}"),
+                        };
+                        open_auxiliary_window_at(owner, kind, Some(String::new()), Some(handle), cx);
+                    }
+                });
+            });
     }
+
 }

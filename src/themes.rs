@@ -4,6 +4,10 @@ mod cdp;
 mod identity;
 mod image_import;
 mod payload;
+mod editor;
+mod preview;
+pub(crate) use editor::ThemeDocument;
+pub(crate) use preview::ThemePreview;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -136,10 +140,13 @@ impl ThemeStatus {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ThemeEntry {
     pub id: String,
     pub name: String,
+    pub version: String,
+    pub modified: u128,
+    pub preview: Option<ThemePreview>,
 }
 
 #[derive(Clone)]
@@ -689,9 +696,18 @@ fn scan(root: &Path) -> Result<Vec<ThemeEntry>> {
             continue;
         }
         if path.join("theme.json").is_file() {
+            let raw = payload::read_theme(&path).ok();
             themes.push(ThemeEntry {
                 id: std::path::absolute(&path)?.to_string_lossy().into_owned(),
                 name: payload::theme_name(&path),
+                version: raw.as_ref()
+                    .and_then(|raw| raw["version"].as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                modified: fs::metadata(path.join("theme.json"))
+                    .and_then(|metadata| metadata.modified()).ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |time| time.as_millis()),
+                preview: raw.as_ref().and_then(|raw| ThemePreview::from_theme(&path, raw)),
             });
         }
         for entry in

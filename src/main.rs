@@ -3,9 +3,11 @@
     windows_subsystem = "windows"
 )]
 
+mod animation;
 mod app_assets;
 mod desktop;
 mod i18n;
+mod native_modal;
 mod native_prompt;
 mod shell;
 mod single_instance;
@@ -86,6 +88,8 @@ fn main() -> anyhow::Result<()> {
     let options = StartupOptions::parse(std::env::args_os().skip(1))?;
     let store = store::Store::new(config_directory(options.config_directory)?);
     i18n::set_language(store.initialize_language()?);
+    let animation_effects = store.animation_effects().unwrap_or_default();
+    let startup_page = store.startup_page().unwrap_or_default();
     // Windows otherwise quits when its last window closes, even if a tray icon
     // and application-owned state are still alive. Debug and release share this.
     let app = application()
@@ -96,10 +100,11 @@ fn main() -> anyhow::Result<()> {
     });
     app.run(move |cx| {
         init(cx);
+        animation::apply(animation_effects, cx);
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
         view::bind_keys(cx);
-        shell::start(store, options.launched_at_login, cx);
+        shell::start(store, options.launched_at_login, startup_page, cx);
         cx.spawn(async move |cx| {
             while activation_requests.recv().await.is_ok() {
                 cx.update(|cx| {

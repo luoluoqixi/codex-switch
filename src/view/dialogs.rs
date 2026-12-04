@@ -2,10 +2,47 @@ use super::*;
 
 enum ConfirmAction {
     Operation(Operation),
+    CloseChatGpt,
     Exit,
 }
 
 impl Switcher {
+    pub(super) fn confirm_delete_themes(
+        &mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if ids.is_empty() || !self.loaded || self.operation_pending() { return; }
+        let names = ids.iter().filter_map(|id| self.themes.themes.iter()
+            .find(|theme| &theme.id == id).map(|theme| theme.name.clone()))
+            .collect::<Vec<_>>().join("、");
+        self.confirm(
+            crate::tr!("theme_panel.delete_title"; count = ids.len()),
+            crate::tr!("theme_panel.delete_detail"; names = names),
+            crate::tr!("view.delete_2"),
+            ConfirmAction::Operation(Operation::DeleteThemes(ids)), window, cx,
+        );
+    }
+    pub(super) fn confirm_close_chatgpt_from_tray(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.operation_pending() {
+            return;
+        }
+        let origin = crate::shell::main_window_handle(cx).filter(|handle| {
+            cx.update_window(*handle, |_, window, _| window.is_visible())
+                .unwrap_or(false)
+        });
+        self.confirm_with_origin(
+            format!("{} {}？", AppAction::Close.label(), DesktopApp::ChatGpt.name()),
+            if cfg!(target_os = "windows") {
+                crate::tr!("dialogs.this_will_force_stop_chatgpt_and_its_child_processes")
+            } else {
+                crate::tr!("dialogs.this_will_quit_all_chatgpt_windows_save_any_unsaved")
+            }.into(),
+            AppAction::Close.label(),
+            ConfirmAction::CloseChatGpt,
+            origin,
+            cx,
+        );
+    }
+
     pub(super) fn request_backup(
         &mut self,
         name: String,
@@ -227,12 +264,18 @@ impl Switcher {
         if self.operation_pending() {
             return;
         }
+        let pending_effects = self.take_pending_theme_effects(cx);
         self.busy = true;
         self.app_revision += 1;
         self.message = crate::tr!("dialogs.stopping_background_tasks_and_quitting").into();
         cx.notify();
         let service = self.theme_service.clone();
-        let job = cx.background_spawn(async move { service.shutdown() });
+        let job = cx.background_spawn(async move {
+            if let Some((panel, wallpaper, full_ui)) = pending_effects {
+                service.set_effects(panel, wallpaper, full_ui)?;
+            }
+            service.shutdown()
+        });
         cx.spawn(async move |this, cx| match job.await {
             Ok(()) => cx.update(|cx| cx.quit()),
             Err(error) => {
@@ -308,6 +351,9 @@ impl Switcher {
                         return;
                     }
                     match action {
+                        ConfirmAction::CloseChatGpt => {
+                            owner.update(cx, |owner, cx| owner.close_chatgpt_if_running(cx));
+                        }
                         ConfirmAction::Exit => {
                             owner.update(cx, |owner, cx| owner.shutdown_and_quit(cx))
                         }

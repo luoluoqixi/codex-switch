@@ -10,6 +10,7 @@ assets::icon_assets!(
         Save,
         ArrowLeftRight,
         FolderClock,
+        Image,
         SlidersHorizontal,
         Trash,
         X

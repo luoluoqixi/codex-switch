@@ -1,7 +1,64 @@
 use super::*;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder;
 
 impl Switcher {
+    pub(crate) fn close_chatgpt_from_tray(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.operation_pending() { return; }
+        self.busy = true;
+        let paths = self.snapshot.settings.app_paths();
+        let job = cx.background_spawn(async move {
+            desktop::is_running_for_close(DesktopApp::ChatGpt, &paths)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(true) => this.confirm_close_chatgpt_from_tray(cx),
+                    Ok(false) => {},
+                    Err(error) => this.report_shell_error(format!("{error:#}"), cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn close_chatgpt_if_running(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.operation_pending() {
+            return;
+        }
+        self.busy = true;
+        self.app_revision += 1;
+        let paths = self.snapshot.settings.app_paths();
+        let job = cx.background_spawn(async move {
+            desktop::close_if_running(DesktopApp::ChatGpt, &paths)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    // Preserve the current message when there was nothing to close.
+                    Ok(false) => {}
+                    Ok(true) => {
+                        this.message = crate::tr!("desktop.completed"; arg0 = AppAction::Close.label(), arg1 = DesktopApp::ChatGpt.name());
+                        this.is_error = false;
+                        this.refresh_apps(cx);
+                    }
+                    Err(error) => {
+                        this.report_shell_error(format!("{error:#}"), cx);
+                        this.refresh_apps(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn refresh_apps(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.busy || self.checking_apps {
             return;
@@ -38,7 +95,8 @@ impl Switcher {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .flex_shrink_0()
+            .gap_0p5()
             .px_3()
             .py_2()
             .border_b_1()
@@ -47,12 +105,12 @@ impl Switcher {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .min_w_0()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .max_w_64()
                             .min_w_0()
                             .gap_0p5()
                             .child(
@@ -62,55 +120,11 @@ impl Switcher {
                                     .truncate()
                                     .child(crate::app_title()),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(self.store.root().display().to_string()),
-                            ),
+                            .child(self.render_app_status(DesktopApp::ChatGpt, cx)),
                     )
                     .child(self.render_app_controls(DesktopApp::ChatGpt, cx))
-                    .child(div().flex_1())
-                    .children(
-                        self.updates
-                            .available()
-                            .map(|_| self.render_update_button(cx)),
-                    )
-                    .child(
-                        Button::new("open-root")
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .accessibility_label(crate::tr!(
-                                "desktop_controls.open_the_codex_configuration_directory"
-                            ))
-                            .tooltip(crate::tr!(
-                                "desktop_controls.open_the_codex_configuration_directory"
-                            ))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    cx.open_with_system(this.store.root())
-                                }),
-                            ),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .accessibility_label(crate::tr!("desktop_controls.refresh_profiles"))
-                            .tooltip(if cfg!(target_os = "macos") {
-                                crate::tr!("desktop_controls.refresh_profiles_r_f5")
-                            } else {
-                                crate::tr!("desktop_controls.refresh_profiles_ctrl_r_f5")
-                            })
-                            .disabled(self.busy || self.prompt_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.prompt_open {
-                                    this.run(Operation::Refresh, window, cx);
-                                }
-                            })),
-                    )
-                    .child(self.render_app_menu(cx)),
+                    .child(self.render_main_tabs(cx))
+                    .child(self.render_header_actions(cx)),
             )
             .children((!self.app_error.is_empty()).then(|| {
                 div()
@@ -118,6 +132,78 @@ impl Switcher {
                     .text_color(cx.theme().warning)
                     .child(self.app_error.clone())
             }))
+    }
+
+    fn render_main_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("main-panels")
+            .pill()
+            .large()
+            .ml_0()
+            .mr_auto()
+            .flex_shrink_0()
+            .selected_index(match self.main_panel {
+                MainPanel::Profiles => 0,
+                MainPanel::Themes => 1,
+            })
+            .child(
+                Tab::new()
+                    .label(crate::tr!("view.profiles_tab"))
+                    .disabled(self.prompt_open),
+            )
+            .child(
+                Tab::new()
+                    .label(crate::tr!("view.themes_tab"))
+                    .disabled(self.prompt_open),
+            )
+            .on_click(cx.listener(|this, index, _, cx| {
+                if this.prompt_open {
+                    return;
+                }
+                let panel = match index {
+                    0 => MainPanel::Profiles,
+                    1 => MainPanel::Themes,
+                    _ => return,
+                };
+                if this.main_panel != panel {
+                    this.main_panel = panel;
+                    match panel {
+                        MainPanel::Profiles => this.scroll_to_selected(),
+                        MainPanel::Themes => this.scroll_to_selected_theme(),
+                    }
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap_2()
+            .children(
+                self.updates
+                    .available()
+                    .map(|_| self.render_update_button(cx)),
+            )
+            .child(
+                Button::new("refresh")
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .accessibility_label(crate::tr!("desktop_controls.refresh_profiles"))
+                    .tooltip(if cfg!(target_os = "macos") {
+                        crate::tr!("desktop_controls.refresh_profiles_r_f5")
+                    } else {
+                        crate::tr!("desktop_controls.refresh_profiles_ctrl_r_f5")
+                    })
+                    .disabled(self.busy || self.prompt_open)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.prompt_open {
+                            this.run(Operation::Refresh, window, cx);
+                        }
+                    })),
+            )
+            .child(self.render_app_menu(cx))
     }
 
     fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -166,19 +252,6 @@ impl Switcher {
         let problem = status.and_then(AppStatus::problem);
         let unavailable =
             self.operation_pending() || !self.loaded || status.is_none() || problem.is_some();
-        let label = if problem.is_some() {
-            crate::tr!("desktop_controls.invalid_path")
-        } else if running {
-            crate::tr!("desktop_controls.running")
-        } else if status.is_some_and(AppStatus::is_installed) {
-            crate::tr!("desktop_controls.not_running")
-        } else if status.is_some() {
-            crate::tr!("desktop_controls.not_found")
-        } else if self.checking_apps || !self.loaded {
-            crate::tr!("desktop_controls.checking")
-        } else {
-            crate::tr!("desktop_controls.unknown_status")
-        };
         let actions: &[AppAction] = if running {
             &[AppAction::Close, AppAction::Restart]
         } else {
@@ -187,26 +260,9 @@ impl Switcher {
         div()
             .flex()
             .items_center()
-            .gap_1()
             .flex_shrink_0()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(if problem.is_some() {
-                        cx.theme().warning
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(if running && problem.is_none() {
-                        crate::tr!("desktop_controls.debugging"; arg0 = app.name(), label = label, arg1 = if status.is_some_and(AppStatus::has_debug_endpoint) {
-                                crate::tr!("desktop_controls.on")
-                            } else {
-                                crate::tr!("desktop_controls.off")
-                            })
-                    } else {
-                        format!("{} · {label}", app.name())
-                    }),
-            )
+            .min_w_32()
+            .gap_1()
             .children(actions.iter().copied().map(|action| {
                 let disabled = unavailable
                     || (!matches!(action, AppAction::Close)
@@ -218,6 +274,8 @@ impl Switcher {
                 )))
                 .ghost()
                 .outline()
+                // .small()
+                .flex_shrink_0()
                 .when(matches!(action, AppAction::Open), |button| {
                     button.label(action.label())
                 })
@@ -261,6 +319,8 @@ impl Switcher {
             .child(
                 Button::new("open-chatgpt-installation")
                     .ghost()
+                    // .small()
+                    .flex_shrink_0()
                     .icon(IconName::FolderOpen)
                     .accessibility_label(crate::tr!("desktop_controls.reveal_chatgpt_in_its_installation_directory"))
                     .tooltip(if status.is_some_and(AppStatus::has_installation_path) {
@@ -279,5 +339,42 @@ impl Switcher {
                         }
                     })),
             )
+    }
+
+    fn render_app_status(&self, app: DesktopApp, cx: &Context<Self>) -> impl IntoElement {
+        let status = self.app_statuses.iter().find(|status| status.app() == app);
+        let running = status.is_some_and(AppStatus::is_running);
+        let problem = status.and_then(AppStatus::problem);
+        let label = if problem.is_some() {
+            crate::tr!("desktop_controls.invalid_path")
+        } else if running {
+            crate::tr!("desktop_controls.running")
+        } else if status.is_some_and(AppStatus::is_installed) {
+            crate::tr!("desktop_controls.not_running")
+        } else if status.is_some() {
+            crate::tr!("desktop_controls.not_found")
+        } else if self.checking_apps || !self.loaded {
+            crate::tr!("desktop_controls.checking")
+        } else {
+            crate::tr!("desktop_controls.unknown_status")
+        };
+        div()
+            .min_w_0()
+            .text_xs()
+            .truncate()
+            .text_color(if problem.is_some() {
+                cx.theme().warning
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(if running && problem.is_none() {
+                crate::tr!("desktop_controls.debugging"; arg0 = app.name(), label = label, arg1 = if status.is_some_and(AppStatus::has_debug_endpoint) {
+                        crate::tr!("desktop_controls.on")
+                    } else {
+                        crate::tr!("desktop_controls.off")
+                    })
+            } else {
+                format!("{} · {label}", app.name())
+            })
     }
 }

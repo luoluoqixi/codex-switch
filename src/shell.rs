@@ -1,6 +1,10 @@
 //! Application lifetime is independent of the main window. Native tray/menu
 //! callbacks only enqueue commands; GPUI handles them on its foreground thread.
-use crate::{store::Store, view::Switcher};
+use crate::{
+    store::{StartupPage, Store},
+    view::Switcher,
+};
+use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 
 struct AppShell {
@@ -21,18 +25,22 @@ enum Command {
     Show,
     Settings,
     RestartChatGpt,
+    CloseChatGpt,
+    OpenConfigDirectory,
+    ImportTheme,
+    OpenThemeGallery,
     SwitchProfile(String),
     SwitchTheme(Option<String>),
     Quit,
 }
 
-pub(crate) fn start(store: Store, launched_at_login: bool, cx: &mut App) {
+pub(crate) fn start(store: Store, launched_at_login: bool, startup_page: StartupPage, cx: &mut App) {
     let launch_hidden = cfg!(any(target_os = "windows", target_os = "macos"))
         && store
             .start_hidden_to_tray(launched_at_login)
             .unwrap_or(false);
     let (main_window, owner) = open_window(main_options(cx, !launch_hidden), cx, |window, cx| {
-        cx.new(|cx| Switcher::new(store, window, cx))
+        cx.new(|cx| Switcher::new(store, startup_page, window, cx))
     })
     .expect(crate::tr!("shell.could_not_open_the_codex_switch_window"));
     attach_main_close(main_window, &owner, cx);
@@ -82,6 +90,15 @@ fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut
     let owner = owner.downgrade();
     let _ = cx.update_window(handle, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| {
+            if crate::native_modal::active(cx).is_some() {
+                cx.defer(|cx| {
+                    crate::native_modal::activate(cx);
+                });
+                return false;
+            }
+            if window.has_active_dialog(cx) {
+                return false;
+            }
             let Some(owner) = owner.upgrade() else {
                 return true;
             };
@@ -119,6 +136,7 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
         .update_window(handle, |_, window, _| window.activate_window())
         .is_ok()
     {
+        crate::native_modal::activate(cx);
         cx.activate(true);
         return Some(handle);
     }
@@ -146,7 +164,32 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
 }
 
 fn dispatch(command: Command, cx: &mut App) {
+    // Tray commands must not bypass the disabled main window or stack dialogs.
+    // The config editor remains an independent, non-modal window.
+    if crate::native_modal::activate(cx) {
+        cx.activate(true);
+        return;
+    }
+    if main_window_handle(cx).is_some_and(|handle| {
+        cx.update_window(handle, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap_or(false)
+    }) {
+        show_main(cx);
+        return;
+    }
     let owner = cx.global::<AppShell>().owner.clone();
+    if matches!(
+        command,
+        Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery
+    ) {
+        owner.update(cx, |owner, cx| match command {
+            Command::CloseChatGpt => owner.close_chatgpt_from_tray(cx),
+            Command::OpenConfigDirectory => owner.open_config_directory(cx),
+            Command::OpenThemeGallery => owner.open_theme_gallery(cx),
+            _ => unreachable!(),
+        });
+        return;
+    }
     if matches!(command, Command::Settings) {
         owner.update(cx, |owner, cx| owner.show_settings(cx));
         return;
@@ -186,7 +229,11 @@ fn dispatch(command: Command, cx: &mut App) {
         owner.update(cx, |owner, cx| match command {
             Command::Show => {}
             Command::Settings => owner.show_settings(cx),
+            Command::ImportTheme => owner.import_theme(window, cx),
             Command::RestartChatGpt | Command::SwitchProfile(_) | Command::SwitchTheme(_) => {
+                unreachable!()
+            }
+            Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery => {
                 unreachable!()
             }
             Command::Quit => owner.request_exit(window, cx),
@@ -272,7 +319,7 @@ fn tray_menu(
 
     let menu = Menu::new();
     let show = MenuItem::with_id("show", crate::tr!("shell.show_main_window"), true, None);
-    let switch = Submenu::new(crate::tr!("shell.switch_profile"), true);
+    let switch = Submenu::with_id("switch-profile", crate::tr!("shell.switch_profile"), true);
     if profiles.is_empty() {
         switch.append(&MenuItem::new(crate::tr!("shell.no_profiles"), false, None))?;
     } else {
@@ -291,7 +338,7 @@ fn tray_menu(
             ))?;
         }
     }
-    let theme_menu = Submenu::new(crate::tr!("shell.switch_theme"), true);
+    let theme_menu = Submenu::with_id("switch-theme", crate::tr!("shell.switch_theme"), true);
     for theme in themes {
         let id = theme
             .id
@@ -324,9 +371,35 @@ fn tray_menu(
             true,
             None,
         ),
+        // Keep this available without querying processes when the menu opens.
+        &MenuItem::with_id(
+            "close-chatgpt",
+            crate::tr!("shell.close_chatgpt"),
+            true,
+            None,
+        ),
         &PredefinedMenuItem::separator(),
         &switch,
+        &MenuItem::with_id(
+            "open-config-directory",
+            crate::tr!("shell.open_config_directory"),
+            true,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
         &theme_menu,
+        &MenuItem::with_id(
+            "import-theme",
+            crate::tr!("shell.import_theme"),
+            true,
+            None,
+        ),
+        &MenuItem::with_id(
+            "open-theme-gallery",
+            crate::tr!("shell.open_theme_gallery"),
+            true,
+            None,
+        ),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("settings", crate::tr!("shell.settings"), true, None),
         &PredefinedMenuItem::separator(),
@@ -408,6 +481,10 @@ fn install_tray(cx: &mut App) {
                     "show" => Command::Show,
                     "settings" => Command::Settings,
                     "restart-chatgpt" => Command::RestartChatGpt,
+                    "close-chatgpt" => Command::CloseChatGpt,
+                    "open-config-directory" => Command::OpenConfigDirectory,
+                    "import-theme" => Command::ImportTheme,
+                    "open-theme-gallery" => Command::OpenThemeGallery,
                     "quit" => Command::Quit,
                     "theme-off" => Command::SwitchTheme(None),
                     id if id.starts_with(SWITCH_THEME_PREFIX) => {
@@ -448,3 +525,53 @@ fn install_tray(cx: &mut App) {
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn install_tray(_: &mut App) {}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::tray_menu;
+    use tray_icon::menu::MenuItemKind;
+
+    #[test]
+    fn tray_commands_follow_the_requested_order_without_app_status() {
+        let menu = tray_menu(&[], &[]).unwrap();
+        let items = menu.items();
+        let order: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                MenuItemKind::Predefined(_) => "separator",
+                _ => item.id().0.as_str(),
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "show",
+                "separator",
+                "restart-chatgpt",
+                "close-chatgpt",
+                "separator",
+                "switch-profile",
+                "open-config-directory",
+                "separator",
+                "switch-theme",
+                "import-theme",
+                "open-theme-gallery",
+                "separator",
+                "settings",
+                "separator",
+                "quit",
+            ]
+        );
+        let close = items
+            .iter()
+            .find(|item| item.id().0 == "close-chatgpt")
+            .unwrap();
+        let MenuItemKind::MenuItem(close) = close else {
+            panic!("Close ChatGPT must be an ordinary menu command");
+        };
+        assert!(
+            close.is_enabled(),
+            "process detection belongs to the click handler"
+        );
+    }
+}

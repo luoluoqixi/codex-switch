@@ -1,6 +1,23 @@
 use super::*;
 use zip::write::SimpleFileOptions;
 
+#[test]
+fn theme_scan_refreshes_preview_when_only_the_background_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("theme.json"),
+        r#"{"name":"Preview","image":"background.png"}"#,
+    ).unwrap();
+    fs::write(temp.path().join("background.png"), b"first").unwrap();
+    let first = scan(temp.path()).unwrap().remove(0);
+    assert!(first.preview.is_some());
+    fs::write(temp.path().join("background.png"), b"replacement").unwrap();
+    let second = scan(temp.path()).unwrap().remove(0);
+    assert_eq!(first.modified, second.modified);
+    assert_ne!(first.preview, second.preview);
+    assert_eq!(first.name, second.name);
+}
+
 fn archive(path: &Path, entries: &[(&str, &[u8])]) {
     let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
     for (name, contents) in entries {
@@ -571,6 +588,172 @@ fn effects_themes(root: &Path) -> Vec<ThemeEntry> {
         .unwrap();
     }
     scan(root).unwrap()
+}
+
+#[test]
+fn editor_preserves_unknown_metadata_css_and_copies_external_backgrounds() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    let mut raw: Value = serde_json::from_str(&original.json).unwrap();
+    let external = temp.path().join("outside.png");
+    fs::write(&external, b"new-background").unwrap();
+    raw["name"] = json!("Renamed");
+    raw["version"] = json!("2.1.0");
+    raw["futureParameter"] = json!({"keep": [1, 2, 3]});
+    raw["image"] = json!(external.to_str().unwrap());
+    let css = "body { color: red; }";
+    service.save_document(directory, &original, &raw.to_string(), css).unwrap();
+    let saved = service.read_document(directory, &themes[0].id).unwrap();
+    let saved_raw: Value = serde_json::from_str(&saved.json).unwrap();
+    assert_eq!(saved_raw["name"], "Renamed");
+    assert_eq!(saved_raw["version"], "2.1.0");
+    assert_eq!(saved_raw["futureParameter"], raw["futureParameter"]);
+    assert_eq!(saved_raw["colors"], raw["colors"]);
+    assert_eq!(saved_raw["media"], raw["media"]);
+    assert_eq!(saved.css.as_deref(), Some(css));
+    let copied = saved_raw["image"].as_str().unwrap();
+    assert!(!Path::new(copied).is_absolute());
+    assert_eq!(fs::read(Path::new(&themes[0].id).join(copied)).unwrap(), b"new-background");
+    assert_eq!(fs::read(&external).unwrap(), b"new-background");
+    let entry = scan(&root).unwrap().into_iter().find(|theme| theme.id == themes[0].id).unwrap();
+    assert_eq!(entry.name, "Renamed");
+    assert_eq!(entry.version, "2.1.0");
+    assert!(service.inner.lock().unwrap().worker.is_none());
+}
+
+#[test]
+fn editor_continuous_saves_refresh_the_baseline_and_keep_external_conflict_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    let mut raw: Value = serde_json::from_str(&original.json).unwrap();
+    let external = temp.path().join("outside.png");
+    fs::write(&external, b"new-background").unwrap();
+    raw["image"] = json!(external.to_str().unwrap());
+    let (first, _) = service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    let path = Path::new(&first.id);
+    assert_eq!(first.json, fs::read_to_string(path.join("theme.json")).unwrap());
+    assert!(first.css.is_none());
+    raw = serde_json::from_str(&first.json).unwrap();
+    assert!(!Path::new(raw["image"].as_str().unwrap()).is_absolute());
+    fs::remove_file(&external).unwrap();
+    raw["name"] = json!("Second autosave");
+    let (second, _) = service.save_document(directory, &first, &raw.to_string(), "body {}").unwrap();
+    assert_eq!(second.json, fs::read_to_string(path.join("theme.json")).unwrap());
+    assert_eq!(second.css.as_deref(), Some("body {}"));
+    assert!(service.save_document(directory, &first, &first.json, "").is_err());
+    fs::write(path.join("theme.css"), "/* external change */").unwrap();
+    assert!(service.save_document(directory, &second, &second.json, "body {}").is_err());
+    assert_eq!(fs::read_to_string(path.join("theme.css")).unwrap(), "/* external change */");
+    assert!(service.inner.lock().unwrap().worker.is_none());
+}
+
+#[test]
+fn editor_rejects_stale_or_invalid_files_without_partial_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    let path = Path::new(&themes[0].id);
+    for invalid in ["{", "[]", r#"{"name":"","image":"art.png"}"#, r#"{"name":"test","image":"missing.png"}"#] {
+        assert!(service.save_document(directory, &original, invalid, "body {}").is_err());
+        assert_eq!(fs::read_to_string(path.join("theme.json")).unwrap(), original.json);
+        assert!(!path.join("theme.css").exists());
+    }
+    assert!(service.save_document(directory, &original, &original.json, "body {").is_err());
+    assert!(!path.join("theme.css").exists());
+    fs::write(path.join("theme.css"), "/* changed externally */").unwrap();
+    assert!(service.save_document(directory, &original, &original.json, "body {}").is_err());
+    assert_eq!(fs::read_to_string(path.join("theme.css")).unwrap(), "/* changed externally */");
+    fs::remove_file(path.join("theme.css")).unwrap();
+    fs::write(path.join("theme.json"), "{}").unwrap();
+    assert!(service.save_document(directory, &original, &original.json, "body {}").is_err());
+    assert_eq!(fs::read_to_string(path.join("theme.json")).unwrap(), "{}");
+}
+
+#[test]
+fn editor_reapplies_active_theme_and_keeps_saved_files_on_transport_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let (scripts, reject) = fake_worker(&service);
+    service.select(directory, Some(themes[0].id.clone())).unwrap();
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    let mut raw: Value = serde_json::from_str(&original.json).unwrap();
+    raw["name"] = json!("Edited live");
+    service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    assert_eq!(scripts.lock().unwrap().len(), 2);
+    assert!(scripts.lock().unwrap()[1].contains("Edited live"));
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    *reject.lock().unwrap() = true;
+    raw["version"] = json!("3.0");
+    let result = service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    assert!(result.1.contains("mock transport failure"));
+    assert!(service.take_error().unwrap().contains("mock transport failure"));
+    let saved: Value = serde_json::from_str(&service.read_document(directory, &themes[0].id).unwrap().json).unwrap();
+    assert_eq!(saved["version"], "3.0");
+    assert!(!Path::new(&themes[0].id).join("theme.css").exists());
+}
+
+#[test]
+fn theme_deletion_validates_the_entire_batch_and_protects_library_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let outside = temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("theme.json"), "{}").unwrap();
+    assert!(service.read_document(directory, outside.to_str().unwrap()).is_err());
+    assert!(service.delete_themes(directory, &[themes[0].id.clone(), outside.to_string_lossy().into_owned()]).is_err());
+    assert!(Path::new(&themes[0].id).is_dir());
+    assert!(outside.join("theme.json").is_file());
+    fs::write(root.join("theme.json"), "{}").unwrap();
+    assert!(service.delete_themes(directory, &[directory.into()]).is_err());
+    assert!(root.join("theme.json").is_file());
+    fs::remove_file(root.join("theme.json")).unwrap();
+    let nested = Path::new(&themes[0].id).join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("theme.json"), "{}").unwrap();
+    assert!(service.delete_themes(directory, &[themes[0].id.clone()]).is_err());
+    assert!(nested.join("theme.json").is_file());
+    service.delete_themes(directory, &[themes[0].id.clone(), nested.to_string_lossy().into_owned()]).unwrap();
+    assert!(!Path::new(&themes[0].id).exists());
+    assert!(Path::new(&themes[1].id).is_dir());
+}
+
+#[test]
+fn deleting_the_active_theme_stops_worker_and_preserves_global_effects() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    fake_worker(&service);
+    service.select(directory, Some(themes[0].id.clone())).unwrap();
+    service.set_effects(64, 82, true).unwrap();
+    service.delete_themes(directory, &[themes[0].id.clone()]).unwrap();
+    let snapshot = service.snapshot(directory).unwrap();
+    assert!(snapshot.selected.is_none());
+    assert_eq!(snapshot.status, ThemeStatus::Off);
+    assert_eq!((snapshot.transparency, snapshot.wallpaper_reveal, snapshot.full_ui), (64, 82, true));
+    assert_eq!(snapshot.themes.len(), 1);
+    assert!(service.inner.lock().unwrap().worker.is_none());
+    let saved: Value = serde_json::from_slice(&fs::read(temp.path().join("state.json")).unwrap()).unwrap();
+    assert!(saved["selected"].is_null());
+    assert_eq!(saved["effects"]["panelTransparency"], 64);
 }
 
 #[test]

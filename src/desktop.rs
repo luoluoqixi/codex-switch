@@ -157,6 +157,56 @@ pub(crate) fn inspect(paths: &[String; 1]) -> Result<Vec<AppStatus>> {
     }
 }
 
+// Query only after a tray click; a missing process is a silent no-op.
+pub(crate) fn is_running_for_close(app: DesktopApp, paths: &[String; 1]) -> Result<bool> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        // This deliberately avoids inspect(), which also probes the debugging endpoint.
+        platform::inspect(paths)?.iter().find(|status| status.app() == app)
+            .map(AppStatus::is_running)
+            .context(crate::tr!("desktop.could_not_read_the_app_status"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (app, paths);
+        bail!(crate::tr!("desktop.app_launch_controls_are_supported_on_windows_and_macos"))
+    }
+}
+
+pub(crate) fn close_if_running(app: DesktopApp, paths: &[String; 1]) -> Result<bool> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let statuses = platform::inspect(paths)?;
+        let status = statuses
+            .iter()
+            .find(|status| status.app() == app)
+            .context(crate::tr!("desktop.could_not_read_the_app_status"))?;
+        close_running_status(status, || {
+            platform::close(status, paths)?;
+            wait_for(app, paths, false)
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (app, paths);
+        bail!(crate::tr!(
+            "desktop.app_launch_controls_are_supported_on_windows_and_macos"
+        ))
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn close_running_status(status: &AppStatus, close: impl FnOnce() -> Result<()>) -> Result<bool> {
+    if !status.is_running() {
+        return Ok(false);
+    }
+    if let Some(problem) = status.problem() {
+        bail!("{problem}");
+    }
+    close()?;
+    Ok(true)
+}
+
 pub(crate) fn perform(app: DesktopApp, action: AppAction, paths: &[String; 1]) -> Result<String> {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
@@ -296,4 +346,54 @@ fn pids(value: &serde_json::Value) -> Vec<u32> {
         .flatten()
         .filter_map(|pid| pid.as_u64().and_then(|p| u32::try_from(p).ok()))
         .collect()
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod tests {
+    use super::{AppStatus, DesktopApp, close_running_status};
+
+    fn status(running: bool, problem: Option<&str>) -> AppStatus {
+        AppStatus {
+            app: DesktopApp::ChatGpt,
+            pids: if running { vec![123] } else { Vec::new() },
+            path: None,
+            #[cfg(target_os = "windows")]
+            registered_id: None,
+            problem: problem.map(str::to_owned),
+            debug_endpoint: false,
+        }
+    }
+
+    #[test]
+    fn closing_an_absent_app_is_a_noop_even_with_an_invalid_installation() {
+        for problem in [None, Some("invalid installation")] {
+            assert!(!close_running_status(&status(false, problem), || {
+                panic!("an absent app must not receive a close command");
+            })
+            .unwrap());
+        }
+    }
+
+    #[test]
+    fn closing_a_running_app_executes_the_close_and_propagates_failure() {
+        let mut calls = 0;
+        assert!(close_running_status(&status(true, None), || {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!(calls, 1);
+        let result = close_running_status(&status(true, None), || {
+            anyhow::bail!("close failed");
+        });
+        assert_eq!(result.unwrap_err().to_string(), "close failed");
+    }
+
+    #[test]
+    fn an_unverified_running_app_is_not_closed() {
+        let result = close_running_status(&status(true, Some("unverified process")), || {
+            panic!("an unverified process must not receive a close command");
+        });
+        assert_eq!(result.unwrap_err().to_string(), "unverified process");
+    }
 }

@@ -42,9 +42,34 @@ pub(crate) struct BackupVersion {
     pub is_current: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StartupPage {
+    #[default]
+    Profiles,
+    Themes,
+}
+
+impl StartupPage {
+    fn from_code(code: &str) -> Self {
+        match code {
+            "themes" => Self::Themes,
+            _ => Self::Profiles,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Profiles => "profiles",
+            Self::Themes => "themes",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Settings {
     pub language: crate::i18n::Language,
+    pub animation_effects: crate::animation::AnimationEffects,
+    pub startup_page: StartupPage,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
     pub theme_directory: String,
@@ -58,6 +83,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::detect(),
+            animation_effects: crate::animation::AnimationEffects::default(),
+            startup_page: StartupPage::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
             theme_directory: String::new(),
@@ -72,6 +99,30 @@ impl Default for Settings {
 impl Settings {
     pub fn app_paths(&self) -> [String; 1] {
         [self.chatgpt_app_path.clone()]
+    }
+
+    fn update_json(&self, value: &mut Value) -> Result<()> {
+        let object = value
+            .as_object_mut()
+            .context(crate::tr!("store.invalid_global_settings_format"))?;
+        object.remove("codexAppPath");
+        object.insert("maxVersions".into(), json!(self.max_versions));
+        object.insert("language".into(), json!(self.language.code()));
+        object.insert(
+            "animationEffects".into(),
+            json!(self.animation_effects.code()),
+        );
+        object.insert("startupPage".into(), json!(self.startup_page.code()));
+        object.insert("chatgptAppPath".into(), json!(self.chatgpt_app_path));
+        object.insert("themeDirectory".into(), json!(self.theme_directory));
+        object.insert("launchAtLogin".into(), json!(self.launch_at_login));
+        object.insert(
+            "launchHiddenToTray".into(),
+            json!(self.launch_hidden_to_tray),
+        );
+        object.insert("exitOnClose".into(), json!(self.exit_on_close));
+        object.insert("autoCheckUpdates".into(), json!(self.auto_check_updates));
+        Ok(())
     }
 }
 
@@ -587,6 +638,10 @@ impl Store {
                 .as_str()
                 .and_then(crate::i18n::Language::from_code)
                 .unwrap_or_else(crate::i18n::Language::detect),
+            animation_effects: crate::animation::AnimationEffects::from_code(
+                value["animationEffects"].as_str().unwrap_or_default(),
+            ),
+            startup_page: StartupPage::from_code(value["startupPage"].as_str().unwrap_or_default()),
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
@@ -599,6 +654,14 @@ impl Store {
 
     pub(crate) fn start_hidden_to_tray(&self, launched_at_login: bool) -> Result<bool> {
         Ok(launched_at_login && self.settings()?.launch_hidden_to_tray)
+    }
+
+    pub(crate) fn animation_effects(&self) -> Result<crate::animation::AnimationEffects> {
+        Ok(self.settings()?.animation_effects)
+    }
+
+    pub(crate) fn startup_page(&self) -> Result<StartupPage> {
+        Ok(self.settings()?.startup_page)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<String> {
@@ -615,22 +678,7 @@ impl Store {
             .transpose()
             .context(crate::tr!("store.invalid_global_settings_format"))?
             .unwrap_or_else(|| json!({}));
-        anyhow::ensure!(
-            value.is_object(),
-            crate::tr!("store.invalid_global_settings_format")
-        );
-        value["maxVersions"] = json!(settings.max_versions);
-        value["language"] = json!(settings.language.code());
-        value
-            .as_object_mut()
-            .context(crate::tr!("store.invalid_global_settings_format"))?
-            .remove("codexAppPath");
-        value["chatgptAppPath"] = json!(settings.chatgpt_app_path);
-        value["themeDirectory"] = json!(settings.theme_directory);
-        value["launchAtLogin"] = json!(settings.launch_at_login);
-        value["launchHiddenToTray"] = json!(settings.launch_hidden_to_tray);
-        value["exitOnClose"] = json!(settings.exit_on_close);
-        value["autoCheckUpdates"] = json!(settings.auto_check_updates);
+        settings.update_json(&mut value)?;
         let bytes = serde_json::to_vec_pretty(&value)?;
         let startup = crate::startup::apply(settings.launch_at_login, self.root())?;
         if let Err(error) = replace_all(vec![(path, bytes)], |_| Ok(())) {
@@ -953,7 +1001,7 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
 
 // Each replacement is atomic; an ordinary commit error restores earlier files.
 // This is not crash-atomic across three files: the automatic backup is recovery.
-fn replace_all(
+pub(crate) fn replace_all(
     changes: Vec<(PathBuf, Vec<u8>)>,
     mut before_commit: impl FnMut(usize) -> io::Result<()>,
 ) -> Result<()> {
@@ -1280,6 +1328,123 @@ mod tests {
             )
             .unwrap();
             assert_eq!(store.settings().unwrap().auto_check_updates, enabled);
+        }
+    }
+
+    #[test]
+    fn startup_page_defaults_to_profiles_for_legacy_and_invalid_settings() {
+        let (_directory, store) = fixture();
+        assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
+        assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+        for invalid in [Value::Null, json!(false), json!(42), json!("unknown")] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({"maxVersions":10,"startupPage":invalid})).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+        }
+    }
+
+    #[test]
+    fn startup_page_survives_reopening_and_preserves_other_settings() {
+        let (_directory, store) = fixture();
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        for page in [StartupPage::Themes, StartupPage::Profiles] {
+            let settings = Settings {
+                startup_page: page,
+                launch_hidden_to_tray: true,
+                ..Default::default()
+            };
+            let mut value = json!({"futureSetting":{"preserve":true}});
+            settings.update_json(&mut value).unwrap();
+            assert_eq!(value["startupPage"], page.code());
+            assert_eq!(value["futureSetting"], json!({"preserve":true}));
+            // Exercise persistence without registering real system login items.
+            replace_all(
+                vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
+                |_| Ok(()),
+            )
+            .unwrap();
+            let reopened = Store::new(store.root().to_path_buf());
+            assert_eq!(reopened.startup_page().unwrap(), page);
+            let loaded = reopened.settings().unwrap();
+            assert!(!loaded.launch_at_login);
+            assert!(loaded.launch_hidden_to_tray);
+            assert_eq!(loaded.max_versions, settings.max_versions);
+        }
+    }
+
+    #[test]
+    fn animation_defaults_to_system_for_legacy_and_invalid_settings() {
+        use crate::animation::AnimationEffects;
+        let (_directory, store) = fixture();
+        assert_eq!(store.animation_effects().unwrap(), AnimationEffects::System);
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
+        assert_eq!(store.animation_effects().unwrap(), AnimationEffects::System);
+        for invalid in [Value::Null, json!(false), json!(42), json!("unknown")] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({"maxVersions":10,"animationEffects":invalid})).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(store.animation_effects().unwrap(), AnimationEffects::System);
+        }
+    }
+
+    #[test]
+    fn animation_preferences_survive_reopening_without_losing_other_settings() {
+        use crate::animation::AnimationEffects;
+        let (_directory, store) = fixture();
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        for effects in [
+            AnimationEffects::Enabled,
+            AnimationEffects::Disabled,
+            AnimationEffects::System,
+        ] {
+            let settings = Settings {
+                animation_effects: effects,
+                startup_page: StartupPage::Themes,
+                max_versions: 25,
+                language: crate::i18n::Language::English,
+                chatgpt_app_path: "C:/Apps/ChatGPT.exe".into(),
+                theme_directory: "D:/Themes".into(),
+                launch_at_login: true,
+                launch_hidden_to_tray: true,
+                exit_on_close: true,
+                auto_check_updates: false,
+            };
+            let mut value = json!({"futureSetting":{"preserve":true},"codexAppPath":"obsolete"});
+            settings.update_json(&mut value).unwrap();
+            assert_eq!(value["animationEffects"], effects.code());
+            assert_eq!(value["futureSetting"], json!({"preserve":true}));
+            assert!(value.get("codexAppPath").is_none());
+            // Exercise the production serializer and atomic writer in a temp
+            // directory without registering real system login items.
+            replace_all(
+                vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
+                |_| Ok(()),
+            )
+            .unwrap();
+            let reopened = Store::new(store.root().to_path_buf());
+            assert_eq!(reopened.animation_effects().unwrap(), effects);
+            let loaded = reopened.settings().unwrap();
+            assert_eq!(loaded.startup_page, settings.startup_page);
+            assert_eq!(loaded.max_versions, settings.max_versions);
+            assert_eq!(loaded.language, settings.language);
+            assert_eq!(loaded.chatgpt_app_path, settings.chatgpt_app_path);
+            assert_eq!(loaded.theme_directory, settings.theme_directory);
+            assert!(loaded.launch_at_login);
+            assert!(loaded.launch_hidden_to_tray);
+            assert!(loaded.exit_on_close);
+            assert!(!loaded.auto_check_updates);
         }
     }
 

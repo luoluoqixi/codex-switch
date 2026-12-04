@@ -7,14 +7,16 @@ mod history_window;
 mod new_backup_window;
 mod settings_window;
 mod theme_controls;
+mod theme_list;
+mod theme_editor;
 mod update_controls;
 
 use crate::desktop::{self, AppAction, AppStatus, DesktopApp};
-use crate::store::{Profile, Settings, Snapshot, Store};
+use crate::store::{Profile, Settings, Snapshot, StartupPage as MainPanel, Store};
 use crate::themes::{ThemeService, ThemeSnapshot};
 use auxiliary_window::WindowKind;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
@@ -25,7 +27,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
-use theme_controls::ThemeChoice;
+use theme_list::ThemePanel;
 
 #[cfg(target_os = "macos")]
 const COMMAND_KEYS: [&str; 3] = ["cmd-r", "cmd-b", "cmd-n"];
@@ -41,7 +43,15 @@ actions!(
         PreviousProfile,
         NextProfile,
         SwitchProfile,
+        DeleteThemes,
+        SelectAllThemes,
+        FirstTheme,
+        LastTheme,
+        ToggleThemeSelection,
+        EditSelectedTheme,
+        SaveTheme,
         SaveConfigFile,
+        SaveSettings,
         CloseAuxiliary
     ]
 );
@@ -55,7 +65,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousProfile, Some("Profiles")),
         KeyBinding::new("down", NextProfile, Some("Profiles")),
         KeyBinding::new("enter", SwitchProfile, Some("Profiles")),
+        KeyBinding::new("up", PreviousProfile, Some("Themes")),
+        KeyBinding::new("down", NextProfile, Some("Themes")),
+        KeyBinding::new("home", FirstTheme, Some("Themes")),
+        KeyBinding::new("end", LastTheme, Some("Themes")),
+        KeyBinding::new("enter", SwitchProfile, Some("Themes")),
+        KeyBinding::new("delete", DeleteThemes, Some("Themes")),
+        KeyBinding::new("space", ToggleThemeSelection, Some("Themes")),
+        KeyBinding::new("f2", EditSelectedTheme, Some("Themes")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, SelectAllThemes, Some("Themes")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveTheme, Some("ThemeEditor")),
+        KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
+            SaveSettings,
+            Some("SettingsWindow"),
+        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-s"
@@ -87,6 +113,8 @@ enum Operation {
     ImportThemes(Vec<PathBuf>),
     ThemeEffects(u8, u8, bool),
     OpenThemes,
+    OpenTheme(String),
+    DeleteThemes(Vec<String>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -145,16 +173,15 @@ struct Outcome {
 }
 
 pub(crate) struct Switcher {
+    main_panel: MainPanel,
     store: Store,
     snapshot: Snapshot,
     theme_service: ThemeService,
     themes: ThemeSnapshot,
-    theme_select: Entity<SelectState<Vec<ThemeChoice>>>,
+    theme_ui: ThemePanel,
     checking_themes: bool,
-    theme_select_synced: bool,
     last_theme_error: Option<String>,
     pending_theme_error: Option<String>,
-    _theme_subscription: Subscription,
     loaded: bool,
     busy: bool,
     selected: Option<String>,
@@ -170,6 +197,7 @@ pub(crate) struct Switcher {
     checked_profiles: BTreeSet<String>,
     editor_window: Option<WeakEntity<auxiliary_window::AuxiliaryWindow>>,
     list_focus: FocusHandle,
+    theme_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     message: String,
     is_error: bool,
@@ -187,7 +215,10 @@ impl Switcher {
     }
 
     pub(crate) fn main_focus(&self) -> FocusHandle {
-        self.list_focus.clone()
+        match self.main_panel {
+            MainPanel::Profiles => self.list_focus.clone(),
+            MainPanel::Themes => self.theme_focus.clone(),
+        }
     }
 
     pub(crate) fn profiles(&self) -> &[Profile] {
@@ -206,41 +237,37 @@ impl Switcher {
         cx.notify();
     }
 
-    pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn open_config_directory(&self, cx: &mut App) {
+        cx.reveal_path(&self.store.root().join("config.toml"));
+    }
+
+    pub fn new(
+        store: Store,
+        main_panel: MainPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let list_focus = cx.focus_handle().tab_stop(true);
-        window.focus(&list_focus, cx);
-        let theme_select = cx.new(|cx| {
-            SelectState::new(
-                vec![ThemeChoice::off()],
-                Some(gpui_kit::component::IndexPath::new(0)),
-                window,
-                cx,
-            )
-        });
-        let theme_subscription = cx.subscribe_in(
-            &theme_select,
-            window,
-            |this, _, event: &SelectEvent<Vec<ThemeChoice>>, window, cx| {
-                let SelectEvent::Confirm(value) = event;
-                let selected = value.as_ref().filter(|value| !value.is_empty()).cloned();
-                if selected != this.themes.selected && !this.operation_pending() {
-                    this.theme_select_synced = false;
-                    this.run(Operation::SelectTheme(selected), window, cx);
-                }
+        let theme_focus = cx.focus_handle().tab_stop(true);
+        window.focus(
+            match main_panel {
+                MainPanel::Profiles => &list_focus,
+                MainPanel::Themes => &theme_focus,
             },
+            cx,
         );
+        let theme_ui = ThemePanel::new(cx);
         let theme_service = ThemeService::new(store.root().join("backups/theme-state.json"));
         let mut this = Self {
+            main_panel,
             store,
             snapshot: Snapshot::default(),
             theme_service,
             themes: ThemeSnapshot::default(),
-            theme_select,
+            theme_ui,
             checking_themes: false,
-            theme_select_synced: false,
             last_theme_error: None,
             pending_theme_error: None,
-            _theme_subscription: theme_subscription,
             loaded: false,
             busy: false,
             selected: None,
@@ -256,6 +283,7 @@ impl Switcher {
             checked_profiles: BTreeSet::new(),
             editor_window: None,
             list_focus,
+            theme_focus,
             scroll: UniformListScrollHandle::new(),
             message: crate::tr!("view.loading_configuration").into(),
             is_error: false,
@@ -267,6 +295,7 @@ impl Switcher {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 if this
                     .update(cx, |this, cx| {
+                        this.flush_theme_effects(cx);
                         this.refresh_apps(cx);
                         this.refresh_themes(cx);
                         if let Some(error) = this.theme_service.take_error() {
@@ -299,10 +328,13 @@ impl Switcher {
         origin: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
-        // The effects dialog stays open while its Apply command runs.
-        if self.busy || (self.prompt_open && !matches!(operation, Operation::ThemeEffects(_, _, _))) {
+        if self.operation_pending() {
             return;
         }
+        // A quick switch/off/delete must not discard a just-adjusted slider value.
+        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_)) {
+            self.take_pending_theme_effects(cx)
+        } else { None };
         self.busy = true;
         if matches!(
             operation,
@@ -312,6 +344,8 @@ impl Switcher {
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::OpenThemes
+                | Operation::OpenTheme(_)
+                | Operation::DeleteThemes(_)
                 | Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         ) {
             self.last_theme_error = None;
@@ -347,6 +381,8 @@ impl Switcher {
                 crate::tr!("view.adjusting_theme_transparency").into()
             }
             Operation::OpenThemes => crate::tr!("view.opening_theme_directory").into(),
+            Operation::OpenTheme(_) => crate::tr!("view.opening_theme_directory").into(),
+            Operation::DeleteThemes(_) => crate::tr!("theme_panel.deleting").into(),
         };
         let store = self.store.clone();
         let app_paths = self.snapshot.settings.app_paths();
@@ -358,12 +394,19 @@ impl Switcher {
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::OpenThemes
+                | Operation::OpenTheme(_)
+                | Operation::DeleteThemes(_)
         );
         let debug_launch = matches!(
             operation,
             Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         );
         let job = cx.background_spawn(async move {
+            if let Some((panel, wallpaper, full_ui)) = pending_effects
+                && let Err(error) = theme_service.set_effects(panel, wallpaper, full_ui)
+            {
+                return (Err(error), store.load());
+            }
             let result =
                 match operation {
                     Operation::Refresh => Ok(Outcome::default()),
@@ -468,6 +511,10 @@ impl Switcher {
                             })
                         })
                     }
+                    Operation::OpenTheme(id) => theme_service.theme_path(&theme_directory, &id)
+                        .map(|path| Outcome { open_path: Some(path), ..Default::default() }),
+                    Operation::DeleteThemes(ids) => theme_service.delete_themes(&theme_directory, &ids)
+                        .map(|message| Outcome { message, ..Default::default() }),
                 };
             (result, store.load())
         });
@@ -477,7 +524,7 @@ impl Switcher {
             let (result, snapshot) = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.snapshot.settings.language != crate::i18n::language() {
-                    this.theme_select_synced = false;
+                    this.theme_ui.synced = false;
                     this.app_error.clear();
                 }
                 this.busy = false;
@@ -507,6 +554,11 @@ impl Switcher {
                 }
                 match snapshot {
                     Ok(mut snapshot) => {
+                        if !this.loaded
+                            || this.snapshot.settings.animation_effects != snapshot.settings.animation_effects
+                        {
+                            crate::animation::apply(snapshot.settings.animation_effects, cx);
+                        }
                         this.profile_order.apply(&mut snapshot.profiles);
                         if !snapshot
                             .profiles
@@ -534,6 +586,7 @@ impl Switcher {
                 }
                 cx.notify();
                 cx.refresh_windows();
+                this.flush_theme_effects(cx);
                 this.refresh_apps(cx);
                 this.refresh_themes(cx);
                 this.check_updates_on_startup(cx);
@@ -764,6 +817,9 @@ impl Switcher {
                                                 div()
                                                     .font_semibold()
                                                     .truncate()
+                                                    .when(profile.is_current, |this| {
+                                                        this.text_color(cx.theme().success)
+                                                    })
                                                     .child(profile.name.clone()),
                                             )
                                             .child(
@@ -917,8 +973,8 @@ impl Switcher {
     }
 }
 
-impl Render for Switcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Switcher {
+    fn render_profiles_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let selected = if self.multi_select {
@@ -962,22 +1018,12 @@ impl Render for Switcher {
         let count = self.snapshot.profiles.len();
         let entity = cx.entity();
         div()
+            .id("profiles-panel")
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_w_0()
             .min_h_0()
-            .text_sm()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .key_context("Switcher")
-            .on_action(cx.listener(|this, _: &Refresh, window, cx| {
-                if !this.prompt_open {
-                    this.run(Operation::Refresh, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SaveBackup, window, cx| this.backup(window, cx)))
-            .on_action(cx.listener(|this, _: &NewBackup, _, cx| this.show_new_window(cx)))
-            .child(self.render_header(cx))
             .child(
                 div()
                     .flex()
@@ -1033,12 +1079,10 @@ impl Render for Switcher {
                                     .accessibility_label(crate::tr!("view.open_the_directory_containing_config_toml"))
                                     .tooltip(crate::tr!("view.open_the_directory_containing_config_toml"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let path = this.store.root().join("config.toml");
-                                        cx.reveal_path(&path)
+                                        this.open_config_directory(cx)
                                     })),
                             )
-                            .child(div().flex_1())
-                            .child(self.render_theme_controls(cx)),
+                            .child(div().flex_1()),
                     )
                     .children(self.snapshot.warning.clone().map(|warning| {
                         div().text_xs().text_color(cx.theme().danger).child(warning)
@@ -1280,6 +1324,40 @@ impl Render for Switcher {
                             ),
                     ),
             )
+    }
+}
+
+impl Render for Switcher {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .text_sm()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .key_context("Switcher")
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| {
+                if !this.prompt_open {
+                    this.run(Operation::Refresh, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveBackup, window, cx| {
+                if this.main_panel == MainPanel::Profiles {
+                    this.backup(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewBackup, _, cx| {
+                if this.main_panel == MainPanel::Profiles {
+                    this.show_new_window(cx);
+                }
+            }))
+            .child(self.render_header(cx))
+            .child(match self.main_panel {
+                MainPanel::Profiles => self.render_profiles_panel(cx).into_any_element(),
+                MainPanel::Themes => self.render_theme_panel(cx).into_any_element(),
+            })
             .children((!self.message.is_empty()).then(|| {
                 div()
                     .id("feedback")
@@ -1287,12 +1365,12 @@ impl Render for Switcher {
                     .px_3()
                     .py_1()
                     .border_t_1()
-                    .border_color(border)
+                    .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(if self.is_error {
                         cx.theme().danger
                     } else {
-                        muted
+                        cx.theme().muted_foreground
                     })
                     .child(self.message.clone())
             }))

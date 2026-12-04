@@ -73,7 +73,7 @@ fn display_name(raw: &Value) -> Option<&str> {
         .find_map(|key| raw[key].as_str().map(str::trim).filter(|s| !s.is_empty()))
 }
 
-fn read_theme(dir: &Path) -> Result<Value> {
+pub(super) fn read_theme(dir: &Path) -> Result<Value> {
     let path = dir.join("theme.json");
     let source = fs::read_to_string(&path).with_context(
         || crate::tr!("payload.could_not_read_the_theme_configuration"; arg0 = path.display()),
@@ -238,7 +238,7 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
     ))
 }
 
-fn image_reference(theme: &Value) -> Option<&str> {
+pub(super) fn image_reference(theme: &Value) -> Option<&str> {
     [
         "image",
         "backgroundImage",
@@ -401,7 +401,7 @@ struct Rule {
 
 /// Transform author CSS to DreamSkin's rendering layer, without its selector,
 /// property, version, package-size or Safe CSS acceptance restrictions.
-fn compile_css(source: &str) -> Result<String> {
+pub(super) fn compile_css(source: &str) -> Result<String> {
     let source = without_comments(source);
     Ok(format!(
         "@layer dreamskin-community {{\n{}\n}}\n",
