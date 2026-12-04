@@ -30,7 +30,7 @@ pub(crate) fn set_expected_executable(path: Option<PathBuf>) {
     }
 }
 
-fn verify_listener() -> Result<()> {
+fn verify_listener(port: u16) -> Result<()> {
     let expected = EXECUTABLE
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -41,12 +41,33 @@ fn verify_listener() -> Result<()> {
         })?;
     #[cfg(target_os = "windows")]
     {
-        identity::verify_listener(DEBUG_PORT, expected.as_deref())
+        identity::verify_listener(port, expected.as_deref())
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = port;
         drop(expected);
         Ok(())
+    }
+}
+
+fn debug_ports() -> Result<Vec<u16>> {
+    #[cfg(target_os = "windows")]
+    {
+        let expected = EXECUTABLE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .map_err(|_| {
+                anyhow::anyhow!(crate::tr!(
+                    "themes.could_not_verify_the_codex_process_identity"
+                ))
+            })?;
+        identity::listener_ports(expected.as_deref())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Keep the existing launcher port and the Dream/Dynamic Skin default.
+        Ok(vec![DEBUG_PORT, 9335])
     }
 }
 
@@ -126,6 +147,8 @@ pub(crate) struct ThemeSnapshot {
     pub themes: Vec<ThemeEntry>,
     pub selected: Option<String>,
     pub transparency: u8,
+    pub wallpaper_reveal: u8,
+    pub full_ui: bool,
     pub status: ThemeStatus,
 }
 impl Default for ThemeSnapshot {
@@ -134,8 +157,67 @@ impl Default for ThemeSnapshot {
             themes: Vec::new(),
             selected: None,
             transparency: 30,
+            wallpaper_reveal: 100,
+            full_ui: false,
             status: ThemeStatus::Off,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Effects {
+    transparency: u8,
+    wallpaper_reveal: u8,
+    full_ui: bool,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            transparency: 30,
+            wallpaper_reveal: 100,
+            full_ui: false,
+        }
+    }
+}
+
+impl Effects {
+    fn from_saved(saved: &Value) -> Self {
+        let defaults = Self::default();
+        let percent = |value: &Value| {
+            value
+                .as_u64()
+                .filter(|value| *value <= 100)
+                .map(|value| value as u8)
+        };
+        if let Some(effects) = saved["effects"].as_object() {
+            let get = |key: &str| effects.get(key).unwrap_or(&Value::Null);
+            return Self {
+                transparency: percent(get("panelTransparency")).unwrap_or(defaults.transparency),
+                wallpaper_reveal: percent(get("wallpaperReveal"))
+                    .unwrap_or(defaults.wallpaper_reveal),
+                full_ui: get("fullUi").as_bool().unwrap_or(defaults.full_ui),
+            };
+        }
+        // Previous releases stored overrides per theme. Adopt the selected
+        // theme's explicit choices once, then keep them across every theme.
+        let selected = saved["selected"].as_str().unwrap_or_default();
+        Self {
+            transparency: percent(&saved["transparency"][selected])
+                .unwrap_or(defaults.transparency),
+            full_ui: saved["fullUi"][selected]
+                .as_bool()
+                .unwrap_or(defaults.full_ui),
+            ..defaults
+        }
+    }
+
+    fn saved(self) -> Value {
+        json!({
+            "panelTransparency": self.transparency,
+            "wallpaperReveal": self.wallpaper_reveal,
+            "fullUi": self.full_ui,
+        })
     }
 }
 
@@ -147,7 +229,7 @@ struct Library {
     state_path: PathBuf,
     restored: bool,
     selected: Option<String>,
-    transparencies: BTreeMap<String, u8>,
+    effects: Effects,
     worker: Option<Worker>,
     errors: Arc<Mutex<Option<String>>>,
     status: Arc<Mutex<ThemeStatus>>,
@@ -201,7 +283,7 @@ impl ThemeService {
                 state_path,
                 restored: false,
                 selected: None,
-                transparencies: BTreeMap::new(),
+                effects: Effects::default(),
                 worker: None,
                 errors: Arc::new(Mutex::new(None)),
                 status: Arc::new(Mutex::new(ThemeStatus::Off)),
@@ -255,19 +337,10 @@ impl ThemeService {
                     ))
                 })?
                 .clone(),
-            transparency: library
-                .selected
-                .as_ref()
-                .and_then(|id| library.transparencies.get(id))
-                .copied()
-                .unwrap_or_else(|| {
-                    library
-                        .selected
-                        .as_ref()
-                        .map(|id| payload::default_transparency(Path::new(id)))
-                        .unwrap_or(30)
-                }),
+            transparency: library.effects.transparency,
+            wallpaper_reveal: library.effects.wallpaper_reveal,
             selected: library.selected.clone(),
+            full_ui: library.effects.full_ui,
             themes,
         })
     }
@@ -285,10 +358,12 @@ impl ThemeService {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
-        library.restored = true;
+        if !library.restored {
+            library.load_saved()?;
+            library.restored = true;
+        }
         if let Some(id) = id {
-            let transparency = library.transparencies.get(&id).copied();
-            let script = payload::build(Path::new(&id), transparency)?;
+            let script = payload::build_with_effects(Path::new(&id), library.effects)?;
             let status = library.activate(id, script)?;
             Ok(status.message())
         } else {
@@ -298,9 +373,14 @@ impl ThemeService {
         }
     }
 
-    pub(crate) fn set_transparency(&self, value: u8) -> Result<String> {
+    pub(crate) fn set_effects(
+        &self,
+        value: u8,
+        wallpaper_reveal: u8,
+        full_ui: bool,
+    ) -> Result<String> {
         ensure!(
-            value <= 100,
+            value <= 100 && wallpaper_reveal <= 100,
             crate::tr!("themes.transparency_must_be_between_0_and_100")
         );
         let mut library = self
@@ -311,27 +391,25 @@ impl ThemeService {
             .selected
             .clone()
             .context(crate::tr!("themes.enable_a_theme_first"))?;
-        let script = payload::build(Path::new(&id), Some(value))?;
-        let previous = library.transparencies.insert(id.clone(), value);
+        let effects = Effects {
+            transparency: value,
+            wallpaper_reveal,
+            full_ui,
+        };
+        let script = payload::build_with_effects(Path::new(&id), effects)?;
+        let previous = std::mem::replace(&mut library.effects, effects);
         let status = match library.activate(id.clone(), script) {
             Ok(status) => status,
             Err(error) => {
-                match previous {
-                    Some(previous) => {
-                        library.transparencies.insert(id, previous);
-                    }
-                    None => {
-                        library.transparencies.remove(&id);
-                    }
-                }
+                library.effects = previous;
                 library.save()?;
                 return Err(error);
             }
         };
         Ok(if matches!(status, ThemeStatus::Applied(_)) {
-            crate::tr!("themes.background_transparency_set_to"; value = value)
+            crate::tr!("themes.background_transparency_set_to"; value = value, wallpaper = wallpaper_reveal)
         } else {
-            crate::tr!("themes.background_transparency_saved_as"; value = value, arg0 = status.message())
+            crate::tr!("themes.background_transparency_saved_as"; value = value, wallpaper = wallpaper_reveal, arg0 = status.message())
         })
     }
 
@@ -394,32 +472,25 @@ impl Library {
             *error = Some(message);
         }
     }
-    fn restore(&mut self, themes: &[ThemeEntry]) -> Result<()> {
+    fn load_saved(&mut self) -> Result<Value> {
         if !self.state_path.exists() {
-            return Ok(());
+            return Ok(Value::Null);
         }
         let saved: Value = serde_json::from_slice(&fs::read(&self.state_path)?)
             .context(crate::tr!("themes.invalid_theme_state_file_format"))?;
-        if let Some(values) = saved["transparency"].as_object() {
-            self.transparencies = values
-                .iter()
-                .filter_map(|(key, value)| {
-                    value
-                        .as_u64()
-                        .filter(|n| *n <= 100)
-                        .map(|n| (key.clone(), n as u8))
-                })
-                .collect();
-        }
+        self.effects = Effects::from_saved(&saved);
+        Ok(saved)
+    }
+
+    fn restore(&mut self, themes: &[ThemeEntry]) -> Result<()> {
+        let saved = self.load_saved()?;
         if let Some(id) = saved["selected"].as_str() {
             if !themes.iter().any(|theme| theme.id == id) {
                 self.save()?;
                 return Ok(());
             }
-            let script = payload::build(Path::new(id), self.transparencies.get(id).copied())?;
-            self.selected = Some(id.into());
-            self.worker = Some(start_worker(self.errors.clone(), self.status.clone())?);
-            self.worker.as_ref().unwrap().update(script)?;
+            let script = payload::build_with_effects(Path::new(id), self.effects)?;
+            self.activate(id.into(), script)?;
         }
         Ok(())
     }
@@ -432,7 +503,7 @@ impl Library {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(
             &mut file,
-            &json!({"selected": self.selected, "transparency": self.transparencies}),
+            &json!({"selected": self.selected, "effects": self.effects.saved()}),
         )?;
         file.flush()?;
         file.persist(&self.state_path)

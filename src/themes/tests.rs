@@ -83,6 +83,7 @@ fn image_import_builds_an_adaptive_theme_and_preserves_source_bytes() {
     );
     let payload = payload::build(directory, Some(45)).unwrap();
     assert!(payload.contains(r#""colorMode":"auto""#));
+    assert!(payload.contains(r#""ui":"wallpaper-only""#));
     assert!(payload.contains(r#""userTransparency":45"#));
     assert!(payload.contains("data:image/png;base64,"));
     assert_eq!(fs::read(source).unwrap(), original);
@@ -397,7 +398,7 @@ fn off_is_persisted_without_starting_a_worker() {
     let saved: Value =
         serde_json::from_slice(&fs::read(temp.path().join("theme-state.json")).unwrap()).unwrap();
     assert!(saved["selected"].is_null());
-    assert!(service.set_transparency(30).is_err());
+    assert!(service.set_effects(30, 100, true).is_err());
     let arguments = debug_arguments(&temp.path().join("browser-profile"));
     assert!(
         arguments
@@ -444,29 +445,6 @@ fn bundled_application_keeps_imported_themes_outside_the_signed_bundle() {
 }
 
 #[test]
-fn transparency_dialog_starts_at_author_alpha_until_user_overrides_it() {
-    let temp = tempfile::tempdir().unwrap();
-    fs::write(
-        temp.path().join("theme.json"),
-        br#"{"colors":{"panel":"rgba(1,2,3,0.25)"}}"#,
-    )
-    .unwrap();
-    assert_eq!(payload::default_transparency(temp.path()), 75);
-    fs::write(
-        temp.path().join("theme.json"),
-        r##"{"colors":{"panel":"#1238"}}"##,
-    )
-    .unwrap();
-    assert_eq!(payload::default_transparency(temp.path()), 47);
-    fs::write(
-        temp.path().join("theme.json"),
-        r##"{"colors":{"panel":"#😀"}}"##,
-    )
-    .unwrap();
-    assert_eq!(payload::default_transparency(temp.path()), 30);
-}
-
-#[test]
 fn unreadable_library_disables_previous_selection_and_records_off() {
     let temp = tempfile::tempdir().unwrap();
     let service = ThemeService::new(temp.path().join("theme-state.json"));
@@ -492,4 +470,254 @@ fn browser_storage_cannot_appear_as_a_configuration_backup() {
     fs::write(browser.join("Local State"), "browser storage").unwrap();
     let store = crate::store::Store::new(temp.path().to_path_buf());
     assert!(store.load().unwrap().profiles.is_empty());
+}
+
+#[test]
+fn effects_defaults_and_legacy_migration_require_explicit_full_styling() {
+    let defaults = Effects::default();
+    assert!(!defaults.full_ui);
+    assert!(!ThemeSnapshot::default().full_ui);
+    assert_eq!(defaults.transparency, 30);
+    assert_eq!(defaults.wallpaper_reveal, 100);
+    assert_eq!(Effects::from_saved(&json!({})), defaults);
+    assert_eq!(
+        Effects::from_saved(&json!({
+            "selected": "old", "transparency": {"old": 83}, "fullUi": {"old": true}
+        })),
+        Effects {
+            transparency: 83,
+            full_ui: true,
+            ..defaults
+        }
+    );
+    assert_eq!(
+        Effects::from_saved(&json!({
+            "selected": "missing", "transparency": {"old": 83}, "fullUi": {"old": true}
+        })),
+        defaults
+    );
+    assert_eq!(
+        Effects::from_saved(&json!({
+            "selected": "old", "transparency": {"old": 83}
+        })),
+        Effects {
+            transparency: 83,
+            ..defaults
+        }
+    );
+    assert_eq!(
+        Effects::from_saved(&json!({
+            "effects": {"panelTransparency": 101, "wallpaperReveal": -1, "fullUi": "false"}
+        })),
+        defaults
+    );
+    assert_eq!(
+        Effects::from_saved(&json!({
+            "effects": {"panelTransparency": 0, "wallpaperReveal": 100, "fullUi": false},
+            "selected": "old", "transparency": {"old": 83}, "fullUi": {"old": true}
+        })),
+        Effects {
+            transparency: 0,
+            ..defaults
+        }
+    );
+}
+
+// This worker records payloads without constructing a CDP runtime. These tests
+// must never discover or inject into a running user's Codex instance.
+fn fake_worker(service: &ThemeService) -> (Arc<Mutex<Vec<String>>>, Arc<Mutex<bool>>) {
+    let scripts = Arc::new(Mutex::new(Vec::new()));
+    let reject = Arc::new(Mutex::new(false));
+    let recorded = scripts.clone();
+    let fail = reject.clone();
+    let (commands, receiver) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        while let Ok(command) = receiver.recv() {
+            match command {
+                WorkerCommand::Update(script, reply) => {
+                    recorded.lock().unwrap().push(script);
+                    let result = if *fail.lock().unwrap() {
+                        Err(anyhow::anyhow!("mock transport failure"))
+                    } else {
+                        Ok(ThemeStatus::Applied(1))
+                    };
+                    let _ = reply.send(result);
+                }
+                WorkerCommand::Stop | WorkerCommand::Detach => break,
+            }
+        }
+        Ok(())
+    });
+    service.inner.lock().unwrap().worker = Some(Worker {
+        commands,
+        thread: Some(thread),
+    });
+    (scripts, reject)
+}
+
+fn effects_themes(root: &Path) -> Vec<ThemeEntry> {
+    for (name, mode) in [("one", "full"), ("two", "wallpaper-only")] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("art.png"), b"fixture-image").unwrap();
+        fs::write(
+            dir.join("theme.json"),
+            json!({
+                "name": name, "image": "art.png", "ui": mode,
+                "colors": {"panel": "rgba(1,2,3,0.05)"}, "media": {"opacity": 0.2}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    scan(root).unwrap()
+}
+
+#[test]
+fn effects_survive_theme_switches_off_and_service_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_path = temp.path().join("state.json");
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let directory = root.to_str().unwrap();
+    let service = ThemeService::new(state_path.clone());
+    let (scripts, _) = fake_worker(&service);
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
+    let first = scripts.lock().unwrap()[0].clone();
+    assert!(first.contains(r#""ui":"wallpaper-only""#));
+    assert!(first.contains(r#""userTransparency":30"#));
+    assert!(first.contains(r#""opacity":1.0"#));
+    service.set_effects(83, 42, true).unwrap();
+    service
+        .select(directory, Some(themes[1].id.clone()))
+        .unwrap();
+    let snapshot = service.snapshot(directory).unwrap();
+    assert_eq!(
+        (
+            snapshot.transparency,
+            snapshot.wallpaper_reveal,
+            snapshot.full_ui
+        ),
+        (83, 42, true)
+    );
+    service.select(directory, None).unwrap();
+    let snapshot = service.snapshot(directory).unwrap();
+    assert_eq!(
+        (
+            snapshot.transparency,
+            snapshot.wallpaper_reveal,
+            snapshot.full_ui
+        ),
+        (83, 42, true)
+    );
+    fake_worker(&service);
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
+    drop(service);
+
+    let restored = ThemeService::new(state_path.clone());
+    let (scripts, _) = fake_worker(&restored);
+    let snapshot = restored.snapshot(directory).unwrap();
+    assert_eq!(
+        (
+            snapshot.transparency,
+            snapshot.wallpaper_reveal,
+            snapshot.full_ui
+        ),
+        (83, 42, true)
+    );
+    assert_eq!(snapshot.selected, Some(themes[0].id.clone()));
+    let script = scripts.lock().unwrap()[0].clone();
+    assert!(script.contains(r#""userTransparency":83"#));
+    assert!(script.contains(r#""opacity":0.42"#));
+    assert!(script.contains(r#""ui":"full""#));
+    restored.set_effects(60, 75, false).unwrap();
+    restored.select(directory, None).unwrap();
+    drop(restored);
+
+    // Selecting before the first snapshot must also load sticky preferences.
+    let direct = ThemeService::new(state_path);
+    fake_worker(&direct);
+    direct
+        .select(directory, Some(themes[1].id.clone()))
+        .unwrap();
+    let snapshot = direct.snapshot(directory).unwrap();
+    assert_eq!(
+        (
+            snapshot.transparency,
+            snapshot.wallpaper_reveal,
+            snapshot.full_ui
+        ),
+        (60, 75, false)
+    );
+}
+
+#[test]
+fn effects_migrate_to_global_state_even_when_old_theme_disappears() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_path = temp.path().join("state.json");
+    fs::write(
+        &state_path,
+        json!({
+            "selected": "removed", "transparency": {"removed": 83}, "fullUi": {"removed": false}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let service = ThemeService::new(state_path.clone());
+    let snapshot = service.snapshot(temp.path().to_str().unwrap()).unwrap();
+    assert_eq!(snapshot.transparency, 83);
+    assert!(!snapshot.full_ui);
+    assert!(service.inner.lock().unwrap().worker.is_none());
+    let saved: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    assert_eq!(saved["effects"]["panelTransparency"], 83);
+    assert!(saved["selected"].is_null());
+}
+
+#[test]
+fn failed_effects_apply_restores_all_saved_values_and_rejects_invalid_ranges() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_path = temp.path().join("state.json");
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(state_path.clone());
+    let (scripts, reject) = fake_worker(&service);
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    service.set_effects(40, 65, false).unwrap();
+    let before = fs::read(&state_path).unwrap();
+    *reject.lock().unwrap() = true;
+    assert!(service.set_effects(80, 10, true).is_err());
+    assert_eq!(before, fs::read(&state_path).unwrap());
+    assert_eq!(
+        service.inner.lock().unwrap().effects,
+        Effects {
+            transparency: 40,
+            wallpaper_reveal: 65,
+            full_ui: false
+        }
+    );
+    let count = scripts.lock().unwrap().len();
+    assert!(service.set_effects(101, 10, true).is_err());
+    assert!(service.set_effects(10, 101, true).is_err());
+    assert_eq!(scripts.lock().unwrap().len(), count);
+    // A disk failure must not reach the renderer or change in-memory effects.
+    {
+        let mut library = service.inner.lock().unwrap();
+        library.state_path = root;
+    }
+    assert!(service.set_effects(80, 10, true).is_err());
+    assert_eq!(scripts.lock().unwrap().len(), count);
+    assert_eq!(
+        service.inner.lock().unwrap().effects,
+        Effects {
+            transparency: 40,
+            wallpaper_reveal: 65,
+            full_ui: false
+        }
+    );
 }

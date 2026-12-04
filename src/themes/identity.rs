@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs,
     mem::{offset_of, size_of},
@@ -24,6 +25,45 @@ use windows::{
     },
     core::PWSTR,
 };
+
+/// Discover only loopback listeners owned by the identified Codex executable.
+/// The port is not necessarily ours: Dynamic Skin defaults to 9335 and can
+/// choose another free port. Never scan arbitrary local HTTP services.
+pub(super) fn listener_ports(expected: Option<&Path>) -> Result<Vec<u16>> {
+    let mut listeners = Vec::new();
+    let table = tcp_table(AF_INET.0.into())?;
+    for row in
+        table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
+    {
+        if row.dwLocalAddr.to_ne_bytes() == [127, 0, 0, 1] {
+            listeners.push((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid));
+        }
+    }
+    let table = tcp_table(AF_INET6.0.into())?;
+    for row in
+        table_rows::<MIB_TCP6ROW_OWNER_PID>(&table, offset_of!(MIB_TCP6TABLE_OWNER_PID, table))?
+    {
+        if row.ucLocalAddr == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1] {
+            listeners.push((u16::from_be(row.dwLocalPort as u16), row.dwOwningPid));
+        }
+    }
+    let mut owners = HashMap::new();
+    let mut ports = Vec::new();
+    for (port, pid) in listeners {
+        let trusted = owners.entry(pid).or_insert_with(|| {
+            executable(pid).is_ok_and(|actual| match expected {
+                Some(expected) => same_path(&actual, expected).unwrap_or(false),
+                None => looks_like_codex(&actual),
+            })
+        });
+        if *trusted {
+            ports.push(port);
+        }
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    Ok(ports)
+}
 
 /// An absent listener is normal while the user has not restarted Codex yet.
 /// Any listener that can answer the client's IPv4 loopback connection must
@@ -240,6 +280,20 @@ mod tests {
         // The same listener is accepted when its exact executable was identified
         // by the caller, exercising QueryFullProcessImageNameW and canonicalize.
         verify_listener(port, Some(&std::env::current_exe().unwrap())).unwrap();
+    }
+
+    #[test]
+    fn discovery_only_returns_loopback_ports_owned_by_the_expected_executable() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let wildcard = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let wildcard_port = wildcard.local_addr().unwrap().port();
+        let executable = std::env::current_exe().unwrap();
+        let ports = listener_ports(Some(&executable)).unwrap();
+        assert!(ports.contains(&port));
+        assert!(!ports.contains(&wildcard_port));
+        assert!(!listener_ports(None).unwrap().contains(&port));
+        assert!(verify_listener(wildcard_port, Some(&executable)).is_err());
     }
 
     #[test]

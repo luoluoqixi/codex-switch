@@ -12,8 +12,14 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[cfg(not(target_os = "macos"))]
 const RENDERER: &str = include_str!("../../assets/dreamskin/renderer-inject.js");
+#[cfg(target_os = "macos")]
+const RENDERER: &str = include_str!("../../assets/dreamskin/macos/renderer-inject.js");
+#[cfg(not(target_os = "macos"))]
 const BASE_CSS: &str = include_str!("../../assets/dreamskin/dream-skin.css");
+#[cfg(target_os = "macos")]
+const BASE_CSS: &str = include_str!("../../assets/dreamskin/macos/dream-skin.css");
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// The caller must also unregister its Page.addScriptToEvaluateOnNewDocument scripts.
@@ -24,6 +30,11 @@ pub(super) const CLEANUP: &str = r#"(() => {
   delete window.__CODEX_DREAM_SKIN_EARLY_APPLIED__;
   const state = window.__CODEX_DREAM_SKIN_STATE__;
   try { state?.cleanup?.(); } catch {}
+  const heartbeat = window.__CODEX_DREAM_SKIN_HEARTBEAT__;
+  if (heartbeat?.timer) clearInterval(heartbeat.timer);
+  delete window.__CODEX_DREAM_SKIN_HEARTBEAT__;
+  delete window.__CODEX_DREAM_SKIN_STREAM_OWNER__;
+  document.getElementById('codex-dream-skin-media')?.remove();
   const root = document.documentElement;
   for (const attr of [...(root?.attributes || [])]) {
     if (attr.name.startsWith('data-dream-')) root.removeAttribute(attr.name);
@@ -72,50 +83,33 @@ fn read_theme(dir: &Path) -> Result<Value> {
     )
 }
 
-pub(super) fn default_transparency(dir: &Path) -> u8 {
-    let alpha = read_theme(dir).ok().and_then(|theme| {
-        let color = theme["colors"]["panel"].as_str()?.trim();
-        if let Some(hex) = color.strip_prefix('#') {
-            if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return None;
-            }
-            return match hex.len() {
-                4 => u8::from_str_radix(&hex[3..4], 16)
-                    .ok()
-                    .map(|n| f64::from(n) / 15.),
-                8 => u8::from_str_radix(&hex[6..8], 16)
-                    .ok()
-                    .map(|n| f64::from(n) / 255.),
-                _ => None,
-            };
-        }
-        let lower = color.to_ascii_lowercase();
-        let body = lower
-            .strip_prefix("rgba(")
-            .or_else(|| lower.strip_prefix("rgb("))?
-            .strip_suffix(')')?;
-        let components: Vec<_> = body.split(',').map(str::trim).collect();
-        if components.len() != 4 {
-            return None;
-        }
-        components[3]
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .map(|n| n.clamp(0., 1.))
-    });
-    alpha
-        .map(|alpha| ((1. - alpha) * 100.).round() as u8)
-        .unwrap_or(30)
+#[cfg(test)]
+pub(super) fn build(theme_dir: &Path, transparency: Option<u8>) -> Result<String> {
+    build_with_effects(
+        theme_dir,
+        super::Effects {
+            transparency: transparency.unwrap_or(30),
+            ..super::Effects::default()
+        },
+    )
 }
 
-pub(super) fn build(theme_dir: &Path, transparency: Option<u8>) -> Result<String> {
+pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> Result<String> {
+    if effects.transparency > 100 || effects.wallpaper_reveal > 100 {
+        bail!(crate::tr!(
+            "payload.theme_transparency_must_be_between_0_and_100"
+        ));
+    }
     let mut theme = read_theme(theme_dir)?;
     if !theme.is_object() {
         bail!(
             crate::tr!("payload.the_theme_configuration_root_must_be_a_json_object"; arg0 = theme_dir.display())
         );
     }
+    // Local sticky preferences override author defaults without modifying the
+    // package. Full styling always requires an explicit user choice.
+    let full_ui = effects.full_ui;
+    theme["ui"] = json!(if full_ui { "full" } else { "wallpaper-only" });
     let name = display_name(&theme)
         .map(str::to_owned)
         .unwrap_or_else(|| theme_name(theme_dir));
@@ -168,17 +162,17 @@ pub(super) fn build(theme_dir: &Path, transparency: Option<u8>) -> Result<String
             }
         }
     }
-    theme.as_object_mut().unwrap().remove("userTransparency");
-    if let Some(value) = transparency {
-        if value > 100 {
-            bail!(crate::tr!(
-                "payload.theme_transparency_must_be_between_0_and_100"
-            ));
-        }
-        theme["userTransparency"] = json!(value);
+    theme["userTransparency"] = json!(effects.transparency);
+    if !theme["media"].is_object() {
+        theme["media"] = json!({});
     }
+    theme["media"]["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
     let css_path = theme_dir.join("theme.css");
-    let css = match fs::read_to_string(&css_path) {
+    let css = match if full_ui {
+        fs::read_to_string(&css_path)
+    } else {
+        Ok(String::new())
+    } {
         Ok(source) => format!("{BASE_CSS}\n{}", compile_css(&source)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BASE_CSS.to_owned(),
         Err(error) => {
@@ -203,7 +197,7 @@ pub(super) fn build(theme_dir: &Path, transparency: Option<u8>) -> Result<String
         ("__DREAM_SKIN_THEME_JSON__", serde_json::to_string(&theme)?),
         (
             "__DREAM_SKIN_VERSION_JSON__",
-            json!("codex-switch/dreamskin-1.5.21").to_string(),
+            json!("codex-switch/dynamic-skin-1.9.2").to_string(),
         ),
         (
             "__DREAM_SKIN_STYLE_REVISION_JSON__",
@@ -749,6 +743,81 @@ mod tests {
         assert_eq!(before, fs::read(dir.path().join("theme.json")).unwrap());
     }
 
+    #[test]
+    fn wallpaper_and_panel_percentages_are_independent_and_validated() {
+        let dir = fixture();
+        let before = fs::read(dir.path().join("theme.json")).unwrap();
+        for full_ui in [false, true] {
+            for (transparency, wallpaper_reveal) in [(0, 100), (100, 0), (35, 65)] {
+                let script = build_with_effects(
+                    dir.path(),
+                    super::super::Effects {
+                        transparency,
+                        wallpaper_reveal,
+                        full_ui,
+                    },
+                )
+                .unwrap();
+                assert!(script.contains(&format!(r#""userTransparency":{transparency}"#)));
+                assert!(script.contains(&format!(
+                    r#""opacity":{}"#,
+                    json!(f64::from(wallpaper_reveal) / 100.)
+                )));
+            }
+        }
+        assert!(build(dir.path(), Some(101)).is_err());
+        assert!(
+            build_with_effects(
+                dir.path(),
+                super::super::Effects {
+                    wallpaper_reveal: 101,
+                    ..super::super::Effects::default()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(before, fs::read(dir.path().join("theme.json")).unwrap());
+    }
+
+    #[test]
+    fn wallpaper_mode_preserves_author_files_and_excludes_community_styling() {
+        let dir = fixture();
+        fs::write(
+            dir.path().join("theme.css"),
+            "[data-ds-part=\"main\"] { color: hotpink; }",
+        )
+        .unwrap();
+        let original = fs::read(dir.path().join("theme.json")).unwrap();
+        let legacy = build(dir.path(), None).unwrap();
+        assert!(legacy.contains(r#""ui":"wallpaper-only""#));
+        assert!(!legacy.contains("hotpink"));
+        let wallpaper = build(dir.path(), Some(80)).unwrap();
+        assert!(wallpaper.contains(r#""ui":"wallpaper-only""#));
+        assert!(wallpaper.contains(r#""userTransparency":80"#));
+        assert!(!wallpaper.contains("hotpink"));
+        assert_eq!(original, fs::read(dir.path().join("theme.json")).unwrap());
+
+        let mut theme: Value = serde_json::from_slice(&original).unwrap();
+        theme["ui"] = json!("wallpaper-only");
+        fs::write(dir.path().join("theme.json"), theme.to_string()).unwrap();
+        assert!(
+            build(dir.path(), None)
+                .unwrap()
+                .contains(r#""ui":"wallpaper-only""#)
+        );
+        assert!(
+            build_with_effects(
+                dir.path(),
+                super::super::Effects {
+                    full_ui: true,
+                    ..super::super::Effects::default()
+                }
+            )
+            .unwrap()
+            .contains("hotpink")
+        );
+    }
+
     // Guard the actual surface declarations, not just the presence of alpha
     // variables: a fixed transparent background leaves the slider ineffective.
     fn wide_surface_rule(selector: &str, mode: Option<&str>) -> String {
@@ -784,7 +853,7 @@ mod tests {
 
     #[test]
     fn wide_native_threads_keep_the_adjustable_scrim_in_all_task_modes() {
-        let selector = "main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"]):not(:has([role=\"main\"]))";
+        let selector = "main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not(:has([role=\"main\"]))";
         for mode in ["ambient", "banner"] {
             assert_scrim(&wide_surface_rule(selector, Some(mode)), "task-immersive-");
         }

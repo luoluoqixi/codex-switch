@@ -39,12 +39,16 @@ open "target/release/bundle/osx/Codex Switch.app"
 - **Quick actions:** Context menus, double-click switching, batch deletion, and shortcuts to configuration and backup folders.
 - **ChatGPT controls:** View app status, open, close, or restart the app, and reveal its installation location.
 - **Tray and settings:** Quickly switch profiles from the tray with confirmation. Keep the tool in the tray, enable launch at login, and configure the ChatGPT path and window closing behavior.
-- **DreamSkin themes:** Switch or disable themes, import multiple ZIPs or background images, open the theme folder, and adjust background transparency.
+- **DreamSkin themes:** Switch or disable themes, import multiple ZIPs or background images, open the theme folder, and adjust background transparency and full theme styling.
 
 ## Themes
 
-Theme support integrates the renderer from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin). Download themes from the [DreamSkin gallery](https://dreamskin.cc/gallery), also accessible from the theme gallery button in the main window.
+Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin) and now integrates the shared renderer from [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin), including newer Codex compatibility and wallpaper mode. Download themes from the [DreamSkin gallery](https://dreamskin.cc/gallery), also accessible from the theme gallery button in the main window.
 
 Themes are off by default. Set a theme directory in Settings, or leave it blank to use `Themes` beside the executable on Windows. The macOS app bundle uses `~/Library/Application Support/Codex Switch/Themes` by default.
 
-ZIP import creates a folder using `themeId` from `manifest.json`, found at the archive root or in its first folder whose name does not start with a dot. It skips version and hash checks. Themes extracted manually into the theme directory are also recognized. Select a theme from the dropdown, then use **Effects…** to adjust background transparency.
+ZIP import creates a folder using `themeId` from `manifest.json`, found at the archive root or in its first folder whose name does not start with a dot. It skips version and hash checks. Themes extracted manually into the theme directory are also recognized. Select a theme from the dropdown, then use **Effects…** to adjust wallpaper intensity and panel transparency independently, or toggle **Apply full theme styling**. Full styling is off by default. Wallpaper mode preserves native Codex colors, fonts, and layout and omits custom theme CSS. Apply saves the switch and both sliders locally for all themes, including future launches, without changing theme packages. Wallpaper intensity runs from hidden (0%) to the original image (100%); panel transparency runs from opaque (0%) to transparent (100%). Explicit preferences for the previously selected theme migrate from older state files.
+
+See the [renderer migration notes](./docs/theme-renderer-migration.md) (Chinese) for the comparison and maintenance commands.
+
+Themes require a local Codex debugging connection. On Windows, existing ports owned by the identified Codex process are detected, including Dynamic Skin's default port. If no debugging connection exists, open or reopen Codex through this tool. Multiple theme managers controlling the same session may overwrite each other's themes.

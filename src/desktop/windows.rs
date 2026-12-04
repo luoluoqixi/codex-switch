@@ -39,8 +39,8 @@ $results = foreach ($spec in $specs) {
             $expected += [IO.Path]::GetFullPath($custom)
         } else { $problem = 'path' }
     }
-    # Resolve package identity even for a custom path. Launching a packaged EXE
-    # directly can lose its Shell identity and display a generic taskbar icon.
+    # Retain package identity for installation metadata and Shell-only fallback.
+    # Theme launches prefer the validated EXE so Codex retains CDP arguments.
     # Only associate the selected executable with its own manifest entry.
     if (-not $problem) {
         foreach ($package in @($packages | Sort-Object @{ Expression = { if ($_.Name -eq 'OpenAI.Codex') { 0 } else { 1 } } })) {
@@ -191,12 +191,9 @@ pub(super) fn close(status: &AppStatus, paths: &[String; 1]) -> Result<()> {
 
 pub(super) fn launch(status: &AppStatus) -> Result<()> {
     let theme_arguments = crate::themes::launch_arguments()?;
-    // Activate packaged apps through their registered identity so the taskbar
-    // uses the manifest's icon and grouping, just like a manual Shell launch.
-    // ActivateApplication also forwards the persistent theme arguments.
-    if let Some(id) = &status.registered_id {
-        return activate_with_arguments(id, &theme_arguments);
-    }
+    // New Store builds can rewrite package-activation arguments into codex://
+    // navigation instead of opening CDP. Match Dynamic Skin's direct launch
+    // of the executable already validated by installation discovery.
     if let Some(path) = &status.path {
         let mut command = Command::new(path);
         command.args(&theme_arguments);
@@ -212,6 +209,9 @@ pub(super) fn launch(status: &AppStatus) -> Result<()> {
                 "windows.could_not_start_chatgpt_exe_directly_check_the_path"
             ))?;
         return Ok(());
+    }
+    if let Some(id) = &status.registered_id {
+        return activate_with_arguments(id, &theme_arguments);
     }
     bail!(crate::tr!(
         "windows.could_not_open_the_app_with_theme_support_select"

@@ -1,10 +1,25 @@
-// Canonical cross-platform renderer. Run tools/sync-runtime-assets.mjs after editing.
+// Canonical cross-platform renderer. Run node tools/dreamskin/sync.mjs after editing.
 ((cssText, artDataUrl, themeConfig) => {
-  const SELECTOR_CONTRACT = {"schema":"codex-dream-skin-selectors/1","selectors":[{"key":"shell-main","selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"])","tier":"L1","scope":"all","required":true},{"key":"left-panel","selector":"aside.app-shell-left-panel","tier":"L1","scope":"all","required":true},{"key":"header-tint","selector":"header:is(.app-header-tint, [data-app-shell-header-edge-scroll], [class*=\"_Header_\"])","tier":"L1","scope":"all","required":true},{"key":"main-content-top-fade","selector":":is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*=\"_MainContentTopFade_\"])","tier":"L2","scope":"all","required":false},{"key":"home-icon","selector":"[data-testid=\"home-icon\"]","tier":"L1","scope":"home","required":true},{"key":"home-route","selector":"[role=\"main\"]:has([data-testid=\"home-icon\"])","tier":"L1","scope":"home","required":true},{"key":"home-route-css","selector":"[role=\"main\"]","tier":"L1","scope":"home","required":true},{"key":"home-banners","selector":".home-banners","tier":"L2","scope":"home","required":false},{"key":"composer-chrome","selector":":is(.composer-surface-chrome, [class*=\"_ComposerLayoutRoot_\"], [data-composer-surface-variant][data-composer-radius-variant])","tier":"L2","scope":"home+thread","required":false},{"key":"composer-toolbar","selector":":is(.composer-surface-chrome [class*=\"_footer_\"], [class*=\"_ComposerLayoutRoot_\"] [class*=\"_ComposerLayoutFooter_\"], [data-composer-surface-variant][data-composer-radius-variant] :is([data-composer-footer-responsive], [class*=\"_ComposerLayoutFooter_\"], [class*=\"_footer_\"]))","tier":"L2","scope":"home+thread","required":false},{"key":"home-utility","selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","tier":"L2","scope":"home","required":false},{"key":"game-source","selector":"[data-feature=\"game-source\"]","tier":"L2","scope":"home","required":false},{"key":"home-suggestions","selector":".group\\/home-suggestions","tier":"L2","scope":"home","required":false},{"key":"project-selector","selector":".group\\/project-selector","tier":"L2","scope":"home config","required":false},{"key":"markdown","selector":"[class*=\"_markdown\"]","tier":"L2","scope":"thread","required":false},{"key":"thread-surface","selector":".thread-scroll-container","tier":"L2","scope":"thread","required":false},{"key":"message","selector":":is([data-message-author-role], [data-local-conversation-user-anchor], [data-local-conversation-final-assistant])","tier":"L2","scope":"thread","required":false},{"key":"settings-panel","selector":"[data-settings-panel-slug=\"general-settings\"]","tier":"L2","scope":"settings","required":false},{"key":"appearance-radio","selector":"input[name=\"appearance-theme\"]","tier":"L2","scope":"settings","required":false},{"key":"overlay-menu","selector":"[role=\"menu\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-dialog","selector":"[role=\"dialog\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-popper","selector":"[data-radix-popper-content-wrapper]","tier":"L2","scope":"overlay","required":false}],"stableTestids":["app-shell-header-context-menu-surface","home-icon","theme-preview"]};
+  const SELECTOR_CONTRACT = {"schema":"codex-dream-skin-selectors/1","selectors":[{"key":"shell-main","selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","tier":"L1","scope":"all","required":true},{"key":"left-panel","selector":"aside.app-shell-left-panel","tier":"L1","scope":"all","required":true},{"key":"header-tint","selector":"header:is(.app-header-tint, [data-app-shell-header-edge-scroll], [class*=\"_Header_\"], .h-toolbar, .draggable)","tier":"L1","scope":"all","required":false},{"key":"main-content-top-fade","selector":":is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*=\"MainContentTopFade\"])","tier":"L2","scope":"all","required":false},{"key":"home-icon","selector":"[data-testid=\"home-icon\"]","tier":"L1","scope":"home","required":true},{"key":"home-route","selector":"[role=\"main\"]:has([data-testid=\"home-icon\"])","tier":"L1","scope":"home","required":true},{"key":"home-route-css","selector":"[role=\"main\"]","tier":"L1","scope":"home","required":true},{"key":"home-banners","selector":".home-banners","tier":"L2","scope":"home","required":false},{"key":"composer-chrome","selector":":is(.composer-surface-chrome, [class*=\"ComposerLayoutRoot\"], [data-composer-surface-variant][data-composer-radius-variant])","tier":"L2","scope":"home+thread","required":false},{"key":"composer-toolbar","selector":":is(.composer-surface-chrome [class*=\"_footer_\"], [class*=\"ComposerLayoutRoot\"] [class*=\"ComposerLayoutFooter\"], [data-composer-surface-variant][data-composer-radius-variant] :is([data-composer-footer-responsive], [class*=\"ComposerLayoutFooter\"], [class*=\"_footer_\"]))","tier":"L2","scope":"home+thread","required":false},{"key":"home-utility","selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","tier":"L2","scope":"home","required":false},{"key":"game-source","selector":"[data-feature=\"game-source\"]","tier":"L2","scope":"home","required":false},{"key":"home-suggestions","selector":".group\\/home-suggestions","tier":"L2","scope":"home","required":false},{"key":"project-selector","selector":".group\\/project-selector","tier":"L2","scope":"home config","required":false},{"key":"markdown","selector":"[class*=\"_markdown\"]","tier":"L2","scope":"thread","required":false},{"key":"thread-surface","selector":".thread-scroll-container","tier":"L2","scope":"thread","required":false},{"key":"floating-dock","selector":"[class*=\"app-shell-panel-background\"]","tier":"L2","scope":"thread","required":false},{"key":"message","selector":":is([data-message-author-role], [data-local-conversation-user-anchor], [data-local-conversation-final-assistant])","tier":"L2","scope":"thread","required":false},{"key":"settings-panel","selector":"[data-settings-panel-slug=\"general-settings\"]","tier":"L2","scope":"settings","required":false},{"key":"appearance-radio","selector":"input[name=\"appearance-theme\"]","tier":"L2","scope":"settings","required":false},{"key":"overlay-menu","selector":"[role=\"menu\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-dialog","selector":"[role=\"dialog\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-popper","selector":"[data-radix-popper-content-wrapper]","tier":"L2","scope":"overlay","required":false}],"stableTestids":["app-shell-header-context-menu-surface","home-icon","theme-preview"]};
+  // Codex Switch compiles this optional upstream override slot as {}. Local
+  // selectors remain authoritative; no remote profile is fetched or applied.
+  const COMPAT_PROFILE_OVERRIDES = {};
+  if (COMPAT_PROFILE_OVERRIDES && typeof COMPAT_PROFILE_OVERRIDES === "object") {
+    for (const entry of SELECTOR_CONTRACT.selectors) {
+      const override = COMPAT_PROFILE_OVERRIDES[entry.key];
+      if (typeof override === "string" && override) entry.selector = override;
+    }
+  }
   const STATE_KEY = "__CODEX_DREAM_SKIN_STATE__";
   const DISABLED_KEY = "__CODEX_DREAM_SKIN_DISABLED__";
   const STYLE_REGISTRY_KEY = "__CODEX_DREAM_SKIN_STYLE_SHEETS__";
+  // Page-level (cross-install) registries: the revival heartbeat and the
+  // scene-stream ownership slot survive renderer reinstall. Explicit Off in
+  // payload.rs also removes these page-level registries.
+  const HEARTBEAT_KEY = "__CODEX_DREAM_SKIN_HEARTBEAT__";
+  const STREAM_OWNER_KEY = "__CODEX_DREAM_SKIN_STREAM_OWNER__";
   const STYLE_ID = "codex-dream-skin-style";
+  const MEDIA_ID = "codex-dream-skin-media";
   const SHELL_ATTR = "data-dream-shell";
   const PART_ATTR = "data-ds-part";
   const COMPOSER_BORDER_BRIDGES = [
@@ -17,7 +32,7 @@
     variable: `--ds-community-composer-${property}`,
   })).filter(({ variable }) => cssText.includes(`${variable}:`));
   const ROOT_ATTRS = [
-    "data-dream-skin", SHELL_ATTR, "data-dream-upload-alpha",
+    "data-dream-skin", SHELL_ATTR, "data-dream-ui", "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
     "data-dream-art-ready",
@@ -39,6 +54,11 @@
   const STYLE_REVISION = __DREAM_SKIN_STYLE_REVISION_JSON__;
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
   const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
+  // "wallpaper-only" (default) keeps the official UI untouched: the renderer
+  // only writes the wallpaper layers and the surface-transparency knobs, and
+  // the CSS gates every color/font/layout override behind
+  // html[data-dream-ui="full"]. "full" restores the complete reskin.
+  const UI_MODE = THEME.ui === "full" ? "full" : "wallpaper-only";
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
   // authored RGB/alpha (including percentages); local preferences replace alpha
@@ -60,7 +80,7 @@
   }
   // Cache structural :has() predicates as element markers. Chromium otherwise
   // re-evaluates these stylesheet conditions during every native hover update.
-  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-13","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-13]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-14","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-14]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-15","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-15]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-16","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-16]), :is(* table):not(*))"}]
+  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has(#codex-dream-skin-media)","attribute":"data-dream-has-13","branches":[{"selector":"#codex-dream-skin-media","relation":"descendant"}],"replacement":":is(:where([data-dream-has-13]), :is(* #codex-dream-skin-media):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-14","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-14]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-15","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-15]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-16","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-16]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-17","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-17]), :is(* table):not(*))"}]
     .filter((item) => cssText.includes(item.selector));
   for (const { selector, replacement } of CSS_PREDICATES) {
     cssText = cssText.replaceAll(selector, replacement);
@@ -82,6 +102,8 @@
     "--dream-skin-name", "--dream-skin-tagline", "--dream-skin-project-prefix",
     "--dream-skin-project-label", "--dream-skin-brand-subtitle", "--dream-skin-status",
     "--dream-skin-quote", "--dream-skin-art",
+    "--dream-wallpaper-fit", "--dream-wallpaper-position", "--ds-art-position",
+    "--dream-wallpaper-image-size", "--dream-wallpaper-view-box",
     "--ds-theme-color-background", "--ds-theme-color-panel",
     "--ds-theme-color-panel-alt", "--ds-theme-color-accent",
     "--ds-theme-color-accent-alt", "--ds-theme-color-secondary",
@@ -138,17 +160,121 @@
   if (typeof previous?.cleanup === "function") previous.cleanup();
   window[DISABLED_KEY] = false;
 
+  // Page-level revival heartbeat. Every install-scoped driver — the 30s
+  // safety timer, the visibilitychange handler, the MutationObservers — dies
+  // with its own cleanup, and a re-install race (the daemon watcher and a
+  // Manager one-shot apply hitting the same page) can tear the live install
+  // down without the successor ever publishing state. A Codex 26.1106 session
+  // died exactly that way: the wallpaper was cleared at re-apply time and,
+  // with the page visible for minutes, no driver ever fired again —
+  // syncStreamState (and with it the whole revive loop) simply never ran.
+  // This interval therefore lives on `window`, is armed idempotently by every
+  // install and is NEVER cleared by cleanup; pause stays enforced through
+  // DISABLED_KEY plus the absence of STATE_KEY. Each tick drives the current
+  // owner's ensure; if a successor died mid-install (STATE_KEY missing while
+  // DISABLED_KEY is already false again), the last known state keeps the
+  // wallpaper alive on the previous theme until the next apply lands. The
+  // 10s cadence plus the <=24s restart backoff bounds visible-state recovery
+  // under the 30s incident SLA.
+  const HEARTBEAT_INTERVAL_MS = 10000;
+  const armHeartbeat = () => {
+    let heartbeat = window[HEARTBEAT_KEY];
+    if (heartbeat && typeof heartbeat.tick === "function") return;
+    heartbeat = {
+      state: null,
+      tick: () => {
+        const current = window[STATE_KEY];
+        if (current && typeof current.ensure === "function") {
+          heartbeat.state = current;
+        } else if (window[DISABLED_KEY]) {
+          heartbeat.state = null;
+          return;
+        }
+        const target = current && typeof current.ensure === "function"
+          ? current
+          : heartbeat.state;
+        if (!target || typeof target.ensure !== "function" || window[DISABLED_KEY]) return;
+        if (!current) {
+          // Resurrection: the last known install was torn down by a successor
+          // that died before publishing its own state. Re-publish it so its
+          // installToken guards (syncMediaElement, poster timers, stream
+          // bookkeeping) pass again and a future successful install can run
+          // its cleanup before replacing it.
+          window[STATE_KEY] = target;
+        }
+        try {
+          target.ensure({ root: true });
+        } catch {}
+      },
+    };
+    heartbeat.timer = typeof setInterval === "function"
+      ? setInterval(() => heartbeat.tick(), HEARTBEAT_INTERVAL_MS)
+      : null;
+    window[HEARTBEAT_KEY] = heartbeat;
+  };
+  armHeartbeat();
+
   const existingStyleRegistry = window[STYLE_REGISTRY_KEY];
   const styleRegistry = existingStyleRegistry instanceof Set ? existingStyleRegistry : new Set();
   window[STYLE_REGISTRY_KEY] = styleRegistry;
   const artUrl = (() => {
+    if (!artDataUrl) return null;
     const comma = artDataUrl.indexOf(",");
+    if (comma < 0) return null;
     const mime = /^data:([^;,]+)/.exec(artDataUrl)?.[1] || "image/png";
     const binary = atob(artDataUrl.slice(comma + 1));
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
     return URL.createObjectURL(new Blob([bytes], { type: mime }));
   })();
+
+  const rawMedia = THEME.media && typeof THEME.media === "object" ? THEME.media : {};
+  const numberIn = (value, min, max, fallback) => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) && numeric >= min && numeric <= max ? numeric : fallback;
+  };
+  const videoConfig = {
+    mediaType: rawMedia.type === "video" ? "video" : "image",
+    transport: rawMedia.transport === "poster" ? "poster" : "video",
+    posterTime: numberIn(rawMedia.posterTime, 0, 7200, 2),
+    mediaMime: typeof rawMedia.mime === "string" ? rawMedia.mime : null,
+    mediaSize: Number.isSafeInteger(rawMedia.size) ? rawMedia.size : -1,
+    playbackRate: numberIn(rawMedia.playbackRate, 0.25, 2, 1),
+    streamUrl: typeof rawMedia.streamUrl === "string" ? rawMedia.streamUrl : null,
+    streamCodec: typeof rawMedia.codec === "string" ? rawMedia.codec : "avc1.42c01f",
+    wallpaperReveal: numberIn(rawMedia.opacity, 0, 1, 1),
+  };
+  let mediaUrl = null;
+  let posterArtUrl = null;
+  let posterAspect = null;
+  let posterCaptureStarted = false;
+  let posterTimer = null;
+  let mediaTransfer = null;
+  let streamController = null;
+  // Wallpaper revival bookkeeping. A scene-stream controller survives its own
+  // failure (the finally in startStream only clears aborted runs), so its
+  // liveness is judged from stats instead of from mere existence. mediaWatch
+  // records the last observed currentTime while playback is expected: a
+  // wallpaper must always advance, so a frozen element is a stalled decode
+  // pipeline, not a paused one.
+  const MEDIA_STALL_MS = 10000;
+  const STREAM_CONNECT_TIMEOUT_MS = 15000;
+  const STREAM_APPEND_TIMEOUT_MS = 20000;
+  // A freshly assigned source with no decoded frame yet is loading, not dead:
+  // only a silent window this long (no playback, no readyState movement) may
+  // be judged stalled so the first buffer gets a fair chance.
+  const STREAM_LOAD_TIMEOUT_MS = 15000;
+  const STREAM_RETRY_MAX_MS = 30000;
+  const streamRetry = { failures: 0, lastAttempt: 0 };
+  const mediaWatch = { time: null, at: 0 };
+  let streamReviveRequested = false;
+  // "mse" pipes the scene stream through MediaSource; "direct" hands the
+  // stream URL straight to the media element. Newer Codex builds tighten CSP
+  // and reject the fMP4 fragments in SourceBuffer even though the element
+  // decodes the same bytes natively, so an append-level failure switches the
+  // session to direct playback. MSE stays the default so older builds keep
+  // their chunk accounting and buffer eviction unchanged.
+  let streamMode = "mse";
 
   const cssString = (value) => JSON.stringify(String(value ?? ""));
 
@@ -379,9 +505,13 @@
     if (Object.values(uploadAlphas).some((alpha) => alpha !== null)) {
       setAttribute(root, "data-dream-upload-alpha", "true");
     } else root.removeAttribute("data-dream-upload-alpha");
+    // Wallpaper-only stops here: transparency knobs stay live, but the shell
+    // keeps its official palette, fonts, shapes and layout untouched.
+    if (UI_MODE === "wallpaper-only") return;
 
     const adaptive = makeAdaptivePalette(artAnalysis?.accentRgb, shell);
-    const legacyLight = (THEME.appearance === undefined || THEME.appearance === "auto")
+    const legacyLight = (THEME.appearance === undefined || THEME.appearance === "auto"
+      || THEME.appearance === "none")
       && THEME.colorMode !== "explicit" && shell === "light";
     const structural = new Set(["background", "panel", "panelAlt", "text", "muted"]);
     const pick = (name) => {
@@ -457,7 +587,7 @@
       const rgb = rgbString(value);
       if (rgb) setStyleProperty(root, name, rgb);
     }
-    setStyleProperty(root, "--dream-skin-name", cssString(THEME.name || "Codex Dream Skin"));
+    setStyleProperty(root, "--dream-skin-name", cssString(THEME.name || "Codex 动态壁纸"));
     setStyleProperty(root, "--dream-skin-tagline", cssString(THEME.tagline || "Make something wonderful."));
     setStyleProperty(root, "--dream-skin-quote", cssString(THEME.quote || "MAKE SOMETHING WONDERFUL"));
     setStyleProperty(root, "--dream-skin-brand-subtitle", cssString(
@@ -479,7 +609,11 @@
     const focusY = typeof ART.focusY === "number" ? ART.focusY : profile?.focusY ?? 0.5;
     const taskMode = ART.taskMode && ART.taskMode !== "auto"
       ? ART.taskMode : profile?.taskMode || "ambient";
-    const wide = profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
+    // Video wallpapers cover the full window like a wide artwork. Without
+    // this, the shell keeps its opaque --ds-bg and the fixed video layer is
+    // only visible around the content surfaces, never through them.
+    const videoActive = videoConfig.mediaType === "video";
+    const wide = videoActive || profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
     const aspect = profile?.aspect || "unknown";
     const focusXValue = `${(clamp(focusX, 0, 1) * 100).toFixed(2)}%`;
     const focusYValue = `${(clamp(focusY, 0, 1) * 100).toFixed(2)}%`;
@@ -499,6 +633,26 @@
     setStyleProperty(root, "--dream-skin-art-position", `${focusXValue} ${focusYValue}`);
     setStyleProperty(root, "--ds-theme-image-focus-x", String(Number(focusX.toFixed(4))));
     setStyleProperty(root, "--ds-theme-image-focus-y", String(Number(focusY.toFixed(4))));
+    const framing = THEME.wallpaperFraming;
+    if (framing) {
+      const { mode, zoom, x, y } = framing;
+      const position = `${x * 100}% ${y * 100}%`;
+      const ratio = posterAspect ?? profile?.ratio;
+      const imageSize = zoom > 1 && ratio > 0
+        ? `max(${100 * zoom}vw, ${100 * zoom * ratio}vh) auto` : mode;
+      // Crop equal fractions of each dimension before object-fit. The
+      // remaining rectangle keeps the source aspect ratio at every zoom.
+      const inset = 100 * (1 - 1 / zoom);
+      const viewBox = zoom === 1 ? "none"
+        : `inset(${inset * y}% ${inset * (1 - x)}% ${inset * (1 - y)}% ${inset * x}%)`;
+      setStyleProperty(root, "--dream-wallpaper-fit", mode);
+      setStyleProperty(root, "--dream-wallpaper-position", position);
+      if (UI_MODE === "full") setStyleProperty(root, "--ds-art-position", position);
+      setStyleProperty(root, "--dream-wallpaper-image-size", imageSize);
+      setStyleProperty(root, "--dream-wallpaper-view-box", viewBox);
+    } else if (typeof ART.focusX === "number" || typeof ART.focusY === "number") {
+      setStyleProperty(root, "--dream-wallpaper-position", `${focusXValue} ${focusYValue}`);
+    }
   };
 
   const analyzeArt = () => new Promise((resolve) => {
@@ -692,16 +846,617 @@
 
   installStyle();
 
+  const applyWallpaperReveal = (root) => {
+    setStyleProperty(root, "--dream-wallpaper-reveal", videoConfig.wallpaperReveal.toFixed(2));
+    setStyleProperty(root, "--dream-wallpaper-cover", Math.round((1 - videoConfig.wallpaperReveal) * 100) + "%");
+    setStyleProperty(root, "--dream-wallpaper-cover-alpha", String(1 - videoConfig.wallpaperReveal));
+  };
+
   const applyRootState = (root) => {
     metrics.rootPasses += 1;
     ensureStyle();
     const shell = resolvedShell();
     setAttribute(root, "data-dream-skin", "active");
     setAttribute(root, SHELL_ATTR, shell);
-    setStyleProperty(root, "--dream-skin-art", `url("${artUrl}")`);
+    // The CSS gate: "full" opts into every reskin rule, "wallpaper-only"
+    // (default) keeps only the wallpaper layers and surface transparency.
+    setAttribute(root, "data-dream-ui", UI_MODE);
+    // Video themes paint through #codex-dream-skin-media instead of the CSS art
+    // layer; "none" keeps the upstream veil gradients translucent over it.
+    // Poster transport swaps in one captured frame as static art once the
+    // video element has been reclaimed.
+    const effectiveArtUrl = posterArtUrl || artUrl;
+    setStyleProperty(root, "--dream-skin-art", effectiveArtUrl ? `url("${effectiveArtUrl}")` : "none");
+    applyWallpaperReveal(root);
     applyTheme(root, shell);
     applyArtMetadata(root);
+    syncMediaElement();
+    syncStreamState();
     return shell;
+  };
+
+  const shellElementPresent = () => {
+    const selector = SELECTOR_CONTRACT.selectors.find((entry) => entry.key === "shell-main")?.selector;
+    if (!selector) return false;
+    try { return Boolean(document.querySelector(selector)); } catch { return false; }
+  };
+
+  const setStylePropertyIfChanged = (style, property, value) => {
+    if (!style) return false;
+    const current = style.getPropertyValue?.(property)?.trim?.() || "";
+    if (current === value) return false;
+    style.setProperty(property, value);
+    return true;
+  };
+
+  const setWallpaperReveal = (value) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) return null;
+    videoConfig.wallpaperReveal = numeric;
+    const root = document.documentElement;
+    setStylePropertyIfChanged(root?.style, "--dream-wallpaper-reveal", numeric.toFixed(2));
+    setStylePropertyIfChanged(root?.style, "--dream-wallpaper-cover-alpha", String(1 - numeric));
+    setStylePropertyIfChanged(root?.style, "--dream-wallpaper-cover",
+      `${Math.round((1 - numeric) * 100)}%`);
+    syncMediaElement();
+    syncStreamState();
+    return numeric;
+  };
+
+  // Poster transport (remote desktop sessions): decode exactly one frame out
+  // of the transferred video, paint it as static CSS art, then drop the video
+  // element and revoke the blob so nothing keeps decoding or compositing.
+  const applyPosterFromMedia = (media) => {
+    if (posterArtUrl || posterCaptureStarted ||
+        videoConfig.transport !== "poster" || !media) return false;
+    posterCaptureStarted = true;
+    const duration = Number(media.duration);
+    const targetTime = Number.isFinite(duration) && duration > 0
+      ? Math.min(videoConfig.posterTime, Math.max(0, duration - 0.05))
+      : videoConfig.posterTime;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (posterTimer) clearTimeout(posterTimer);
+      posterTimer = null;
+      // A late seeked/timeout after cleanup (or a replacement install) must
+      // neither repaint a cleaned root nor revive the reclaimed media.
+      if (window[DISABLED_KEY]) return;
+      const state = window[STATE_KEY];
+      if (state?.installToken !== installToken) return;
+      try {
+        if (!media.isConnected || media.readyState < 2) throw new Error("poster frame unavailable");
+        const canvas = document.createElement("canvas");
+        canvas.width = media.videoWidth || 1920;
+        canvas.height = media.videoHeight || 1080;
+        canvas.getContext("2d").drawImage(media, 0, 0, canvas.width, canvas.height);
+        posterArtUrl = canvas.toDataURL("image/jpeg", 0.86);
+        posterAspect = canvas.width / canvas.height;
+      } catch {
+        // Capture failed (codec or canvas limits): keep the video playing
+        // instead of leaving the session without a wallpaper. Mirror the
+        // flip into the runtime state so verification reads the live
+        // transport instead of the install-time poster snapshot.
+        videoConfig.transport = "video";
+        state.config.transport = "video";
+        syncMediaElement();
+        return;
+      }
+      state.posterArtUrl = posterArtUrl;
+      media.pause?.();
+      media.removeAttribute?.("src");
+      media.load?.();
+      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+      mediaUrl = null;
+      state.mediaUrl = null;
+      document.getElementById(MEDIA_ID)?.remove();
+      applyRootState(document.documentElement);
+    };
+    const seek = () => {
+      if (settled) return;
+      try {
+        media.currentTime = targetTime;
+      } catch {
+        finish();
+        return;
+      }
+      if (media.readyState >= 2 && Math.abs(media.currentTime - targetTime) < 0.01) finish();
+    };
+    media.addEventListener?.("seeked", finish, { once: true });
+    if (media.readyState >= 1) seek();
+    else media.addEventListener?.("loadeddata", seek, { once: true });
+    // A hidden or throttled surface may never fire seeked; fall through to
+    // the video fallback rather than waiting forever. Like analysisTimer, the
+    // fallback handle is tracked so cleanup cancels it instead of letting it
+    // fire on a torn-down session.
+    if (posterTimer) clearTimeout(posterTimer);
+    posterTimer = setTimeout(() => finish(), 6000);
+    const currentState = window[STATE_KEY];
+    if (currentState?.installToken === installToken) currentState.posterTimer = posterTimer;
+    return true;
+  };
+
+  const syncMediaElement = () => {
+    // Late poster callbacks (seeked or the fallback timeout) must not rebuild
+    // the media element on a cleaned-up or replaced install.
+    if (window[DISABLED_KEY] || window[STATE_KEY]?.installToken !== installToken) return null;
+    let media = document.getElementById(MEDIA_ID);
+    if (videoConfig.mediaType !== "video" || !shellElementPresent()) {
+      media?.remove();
+      return null;
+    }
+    if (videoConfig.transport === "poster") {
+      // Nothing to keep around once the frame is painted.
+      if (posterArtUrl || !mediaUrl) {
+        media?.remove();
+        return null;
+      }
+      if (!media || media.parentElement !== document.body) {
+        media?.remove();
+        media = document.createElement("video");
+        media.id = MEDIA_ID;
+        media.setAttribute("aria-hidden", "true");
+        media.autoplay = false;
+        media.controls = false;
+        media.disablePictureInPicture = true;
+        media.muted = true;
+        media.playsInline = true;
+        media.preload = "auto";
+        document.body.appendChild(media);
+      }
+      if (!media.defaultMuted) media.defaultMuted = true;
+      if (!media.muted) media.muted = true;
+      if (media.src !== mediaUrl) {
+        media.src = mediaUrl;
+        media.load?.();
+      }
+      if (!media.paused) media.pause?.();
+      applyPosterFromMedia(media);
+      return media;
+    }
+    // Revival probe: every theme apply, resume, visibility change and the
+    // safety timer arrive here. A missing element is rebuilt below, so the
+    // remaining dead ends are an element that ended (an MSE pipeline that hit
+    // endOfStream freezes on its last frame) or one whose decode stalled
+    // (currentTime frozen while playback is expected, with a pending play()
+    // that can never be satisfied by dead data). A source that has not yet
+    // decoded its first frame (currentTime still at zero, readyState < 2, no
+    // error) is loading rather than stalled, so the first buffer keeps a fair
+    // window instead of being torn down mid-load. Blob-file wallpapers recover
+    // by rebuilding the element; scene streams must be restarted as a whole
+    // pipeline, which syncStreamState performs on the revive request.
+    const shouldPlay = Boolean(mediaUrl) && !document.hidden && videoConfig.wallpaperReveal > 0;
+    let rebuildMedia = false;
+    if (media && shouldPlay) {
+      const progressAt = Number(media.currentTime);
+      const progressed = !Number.isFinite(progressAt) || progressAt !== mediaWatch.time;
+      const firstLoad = Number.isFinite(progressAt) && progressAt === 0 &&
+        Number(media.readyState) < 2 && !media.error;
+      const frozen = !progressed && !firstLoad && Date.now() - mediaWatch.at > MEDIA_STALL_MS;
+      if (frozen || media.ended === true) {
+        if (videoConfig.streamUrl) streamReviveRequested = true;
+        else rebuildMedia = true;
+        mediaWatch.time = null;
+      } else if (progressed) {
+        mediaWatch.time = progressAt;
+        mediaWatch.at = Date.now();
+      }
+    } else if (!shouldPlay) {
+      mediaWatch.time = null;
+    }
+    if (rebuildMedia) {
+      // A decode-stopped blob element is not trusted again: replace it and
+      // reload the same media from scratch.
+      media?.remove();
+      media = null;
+    }
+    if (!media || media.parentElement !== document.body) {
+      media?.remove();
+      media = document.createElement("video");
+      media.id = MEDIA_ID;
+      media.setAttribute("aria-hidden", "true");
+      media.autoplay = true;
+      media.controls = false;
+      media.disablePictureInPicture = true;
+      media.loop = true;
+      media.muted = true;
+      media.playsInline = true;
+      media.preload = "auto";
+      document.body.appendChild(media);
+    }
+    if (!media.defaultMuted) media.defaultMuted = true;
+    if (!media.muted) media.muted = true;
+    const shouldLoop = !videoConfig.streamUrl;
+    if (media.loop !== shouldLoop) media.loop = shouldLoop;
+    if (media.playbackRate !== videoConfig.playbackRate) media.playbackRate = videoConfig.playbackRate;
+    if (mediaUrl && media.src !== mediaUrl) {
+      media.src = mediaUrl;
+      media.load?.();
+      // A freshly loaded pipeline restarts the stall clock and retires any
+      // pending revive request from before the reload.
+      mediaWatch.time = null;
+      streamReviveRequested = false;
+    }
+    if (!mediaUrl || document.hidden || videoConfig.wallpaperReveal <= 0) {
+      if (!media.paused) media.pause?.();
+    } else if (media.paused) {
+      media.play?.()?.catch?.(() => {});
+    }
+    return media;
+  };
+
+  const waitForSourceBuffer = (sourceBuffer) => {
+    if (!sourceBuffer?.updating) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        sourceBuffer.removeEventListener?.("error", failed);
+        resolve();
+      };
+      const failed = () => {
+        sourceBuffer.removeEventListener?.("updateend", done);
+        reject(new Error("Media stream append failed"));
+      };
+      sourceBuffer.addEventListener?.("updateend", done, { once: true });
+      sourceBuffer.addEventListener?.("error", failed, { once: true });
+    });
+  };
+
+  const stopStream = () => {
+    const controller = streamController;
+    streamController = null;
+    if (controller) {
+      controller.abort?.abort?.();
+      controller.reader?.cancel?.().catch?.(() => {});
+    }
+    if (window[STREAM_OWNER_KEY]?.token === installToken) {
+      window[STREAM_OWNER_KEY] = null;
+    }
+    const media = document.getElementById(MEDIA_ID);
+    media?.pause?.();
+    media?.removeAttribute?.("src");
+    media?.load?.();
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = null;
+    const state = window[STATE_KEY];
+    if (state?.installToken === installToken) state.mediaUrl = null;
+    return Boolean(controller);
+  };
+
+  // Page-level ownership of the live scene-stream pipeline. It lets a newer
+  // install stop a pipeline that belonged to a superseded closure (a
+  // heartbeat-resurrected predecessor, see armHeartbeat) so at most one
+  // fetch/append loop ever runs per page.
+  const releaseOrphanStream = () => {
+    const orphan = window[STREAM_OWNER_KEY];
+    if (!orphan || orphan.token === installToken) return;
+    orphan.abort?.abort?.();
+    orphan.reader?.cancel?.().catch?.(() => {});
+    window[STREAM_OWNER_KEY] = null;
+  };
+  const claimStreamOwner = (controller) => {
+    releaseOrphanStream();
+    window[STREAM_OWNER_KEY] = {
+      token: installToken,
+      abort: controller.abort ?? null,
+      reader: null,
+    };
+  };
+  const trackOwnedReader = (reader) => {
+    const owner = window[STREAM_OWNER_KEY];
+    if (owner?.token === installToken) owner.reader = reader;
+  };
+
+  const startStream = async () => {
+    streamReviveRequested = false;
+    if (videoConfig.mediaType !== "video" || !videoConfig.streamUrl ||
+        typeof fetch !== "function" || typeof AbortController !== "function") return false;
+    if (streamMode === "direct") return startDirectStream();
+    if (typeof MediaSource !== "function") return false;
+    const mime = `video/mp4; codecs="${videoConfig.streamCodec}"`;
+    if (typeof MediaSource.isTypeSupported === "function" && !MediaSource.isTypeSupported(mime)) {
+      return false;
+    }
+    stopStream();
+    const controller = {
+      abort: new AbortController(),
+      reader: null,
+      mediaSource: new MediaSource(),
+      stats: {
+        status: "connecting",
+        chunks: 0,
+        bytes: 0,
+        startedAt: Date.now(),
+        lastAppendAt: null,
+        error: null,
+      },
+    };
+    streamController = controller;
+    claimStreamOwner(controller);
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = URL.createObjectURL(controller.mediaSource);
+    const state = window[STATE_KEY];
+    if (state?.installToken === installToken) {
+      state.mediaUrl = mediaUrl;
+      state.streamStats = controller.stats;
+    }
+    syncMediaElement();
+    try {
+      if (controller.mediaSource.readyState !== "open") {
+        await new Promise((resolve, reject) => {
+          controller.mediaSource.addEventListener("sourceopen", resolve, { once: true });
+          controller.mediaSource.addEventListener("error", reject, { once: true });
+        });
+      }
+      if (streamController !== controller) return false;
+      const sourceBuffer = controller.mediaSource.addSourceBuffer(mime);
+      controller.stats.status = "streaming";
+      const response = await fetch(videoConfig.streamUrl, {
+        cache: "no-store",
+        credentials: "omit",
+        signal: controller.abort.signal,
+      });
+      if (!response.ok || !response.body) throw new Error(`Stream request failed: ${response.status}`);
+      controller.reader = response.body.getReader();
+      trackOwnedReader(controller.reader);
+      for (;;) {
+        const { value, done } = await controller.reader.read();
+        if (done || streamController !== controller) break;
+        if (!(value instanceof Uint8Array) || value.byteLength === 0) continue;
+        try {
+          await waitForSourceBuffer(sourceBuffer);
+          sourceBuffer.appendBuffer(value);
+          await waitForSourceBuffer(sourceBuffer);
+        } catch (error) {
+          // SourceBuffer-level rejection (init segment or media fragment):
+          // remember it so the session can fall back to the direct element
+          // source, which decodes the same stream natively.
+          controller.stats.appendFailed = true;
+          throw error;
+        }
+        controller.stats.chunks += 1;
+        controller.stats.bytes += value.byteLength;
+        controller.stats.lastAppendAt = Date.now();
+        if (controller.stats.chunks === 1) streamRetry.failures = 0;
+        const media = document.getElementById(MEDIA_ID);
+        const buffered = sourceBuffer.buffered;
+        if (media && buffered?.length && media.currentTime > 20) {
+          const removeBefore = media.currentTime - 10;
+          if (buffered.start(0) < removeBefore - 5) {
+            sourceBuffer.remove(0, removeBefore);
+            await waitForSourceBuffer(sourceBuffer);
+          }
+        }
+      }
+      if (controller.abort.signal.aborted || streamController !== controller) {
+        controller.stats.status = "aborted";
+        return false;
+      }
+      if (streamController === controller && controller.mediaSource.readyState === "open") {
+        controller.mediaSource.endOfStream();
+      }
+      controller.stats.status = "ended";
+      return true;
+    } catch (error) {
+      controller.stats.status = controller.abort.signal.aborted ? "aborted" : "error";
+      controller.stats.error = controller.abort.signal.aborted
+        ? null
+        : String(error?.message || error || "Unknown local stream error").slice(0, 500);
+      if (!controller.abort.signal.aborted) {
+        console.error(`[dream-skin] local stream failed: ${controller.stats.error}`);
+        if (controller.stats.appendFailed && streamMode !== "direct") {
+          // The element decodes this stream natively even when MediaSource
+          // cannot: hand the URL straight to the media element. Retries stay
+          // MSE-free for the rest of the session.
+          streamMode = "direct";
+          streamRetry.failures = 0;
+          void startStream();
+        }
+      }
+      return false;
+    } finally {
+      if (streamController === controller && controller.abort.signal.aborted) {
+        streamController = null;
+      }
+    }
+  };
+
+  // Direct fallback: hand the stream URL straight to the media element by
+  // reusing the mediaUrl slot, so pause/hidden/reveal gating and the src
+  // assignment mechanism keep working unchanged. Liveness is judged from the
+  // element itself (see directStreamAlive); resource timing is only a
+  // byte-accounting bonus because some Codex builds never emit media
+  // resource-timing entries at all.
+  const startDirectStream = () => {
+    stopStream();
+    const controller = {
+      abort: null,
+      reader: null,
+      mediaSource: null,
+      direct: true,
+      directSample: { time: null, bytes: 0, credited: 0, readyState: 0 },
+      stats: {
+        status: "direct",
+        chunks: 0,
+        bytes: 0,
+        startedAt: Date.now(),
+        lastAppendAt: null,
+        error: null,
+      },
+    };
+    streamController = controller;
+    claimStreamOwner(controller);
+    mediaUrl = videoConfig.streamUrl;
+    const state = window[STATE_KEY];
+    if (state?.installToken === installToken) {
+      state.mediaUrl = mediaUrl;
+      state.streamStats = controller.stats;
+    }
+    // A repeat start must actually reload the element even though the URL
+    // stayed the same.
+    const media = document.getElementById(MEDIA_ID);
+    if (media && media.src === mediaUrl) {
+      media.removeAttribute?.("src");
+      media.load?.();
+    }
+    syncMediaElement();
+    return true;
+  };
+
+  // A stream controller only counts as alive while its pipeline still makes
+  // progress: "error"/"ended"/aborted leftovers, a connect that never opens
+  // and a fetch or append that stopped advancing are all dead. Without this,
+  // one failed fetch during a resume or hot theme apply would pin a dead
+  // controller forever and no later path could restart the stream.
+  const streamAlive = (controller) => {
+    if (!controller || controller.abort.signal.aborted) return false;
+    const stats = controller.stats;
+    if (stats.status === "connecting") {
+      return Date.now() - stats.startedAt <= STREAM_CONNECT_TIMEOUT_MS;
+    }
+    if (stats.status === "streaming") {
+      return Date.now() - (stats.lastAppendAt ?? stats.startedAt) <= STREAM_APPEND_TIMEOUT_MS;
+    }
+    return false;
+  };
+
+  // Direct-mode liveness is judged from the media element ONLY: advancing
+  // playback, decode-ready frames (readyState >= 2), a known duration or any
+  // readyState movement each prove the pipeline is alive. Codex 26.1106 media
+  // requests never enter resource timing, so entries may never be consulted
+  // as death evidence — they only top up the byte/chunk counters for
+  // verification. The paused/playing flag is deliberately NOT evidence: the
+  // sync path re-issues play() on every pass, so a stream that never actually
+  // starts would otherwise read as permanently alive. Without fresh evidence,
+  // a source still loading its first buffer (assigned src, readyState < 2,
+  // no decode error) gets the full load window before a stall is declared so
+  // the revive path can rebuild it; a cleared source (mediaUrl lost to a
+  // prior stop) is never alive — restart must reassign src and play.
+  const directStreamAlive = (controller) => {
+    if (!controller || controller.stats.appendFailed || !mediaUrl) return false;
+    const stats = controller.stats;
+    const sample = controller.directSample || (controller.directSample = {
+      time: null, bytes: 0, credited: 0, readyState: 0,
+    });
+    const media = document.getElementById(MEDIA_ID);
+    const time = Number(media?.currentTime);
+    const readyState = Number(media?.readyState) || 0;
+    const duration = Number(media?.duration);
+    const advanced = Number.isFinite(time) && time !== sample.time;
+    const decoding = readyState >= 2;
+    const hasDuration = Number.isFinite(duration) && duration > 0;
+    const readyStateChanged = readyState !== sample.readyState;
+    const progressed = advanced || decoding || hasDuration || readyStateChanged;
+    let observed = 0;
+    try {
+      const entries = typeof performance === "object" &&
+        typeof performance.getEntriesByType === "function"
+        ? performance.getEntriesByType("resource") || []
+        : [];
+      for (const entry of entries) {
+        if (entry?.name !== videoConfig.streamUrl) continue;
+        observed += Number(entry.transferSize) || Number(entry.encodedBodySize) ||
+          Number(entry.decodedBodySize) || 0;
+      }
+    } catch {
+      observed = 0;
+    }
+    const grewBytes = observed > sample.bytes;
+    if (grewBytes) {
+      stats.bytes = Math.max(stats.bytes, observed);
+      sample.bytes = observed;
+      stats.chunks += 1;
+    }
+    if (advanced) {
+      if (time > sample.credited) {
+        stats.bytes += Math.max(1, Math.round((time - sample.credited) * 1024));
+        sample.credited = time;
+      }
+      sample.time = time;
+      stats.chunks = Math.max(stats.chunks, 1);
+    }
+    sample.readyState = readyState;
+    if (progressed || grewBytes) {
+      stats.lastAppendAt = Date.now();
+      if (progressed) streamRetry.failures = 0;
+      return true;
+    }
+    // No evidence right now. While the first buffer is still loading, only a
+    // fully silent load window counts as stalled; everything else uses the
+    // regular evidence window before the revive path rebuilds the pipeline.
+    const lastEvidence = stats.lastAppendAt ?? stats.startedAt;
+    const loading = Boolean(media) && !media.error && readyState < 2;
+    const quietWindow = loading ? STREAM_LOAD_TIMEOUT_MS : STREAM_APPEND_TIMEOUT_MS;
+    return Date.now() - lastEvidence <= quietWindow;
+  };
+
+  const syncStreamState = () => {
+    if (!videoConfig.streamUrl) return false;
+    if (document.hidden || videoConfig.wallpaperReveal <= 0) return stopStream();
+    if (streamController?.stats?.appendFailed) streamMode = "direct";
+    const alive = streamMode === "direct"
+      ? directStreamAlive(streamController)
+      : streamAlive(streamController);
+    if (!alive || streamReviveRequested) {
+      const elapsed = Date.now() - streamRetry.lastAttempt;
+      const delay = streamRetry.failures > 0
+        ? Math.min(STREAM_RETRY_MAX_MS, 1500 * (2 ** Math.min(streamRetry.failures - 1, 4)))
+        : 0;
+      if (elapsed >= delay) {
+        streamRetry.lastAttempt = Date.now();
+        streamRetry.failures += 1;
+        void startStream();
+      }
+    }
+    return true;
+  };
+
+  const beginMedia = ({ mime, size } = {}) => {
+    if (videoConfig.mediaType !== "video" || mime !== videoConfig.mediaMime ||
+        !Number.isSafeInteger(size) || size !== videoConfig.mediaSize) return false;
+    stopStream();
+    mediaTransfer = { chunks: [], received: 0, expected: size, mime };
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = null;
+    posterArtUrl = null;
+    posterCaptureStarted = false;
+    const media = syncMediaElement();
+    if (media) {
+      media.pause?.();
+      media.removeAttribute?.("src");
+      media.load?.();
+    }
+    const state = window[STATE_KEY];
+    if (state?.installToken === installToken) state.mediaUrl = null;
+    return true;
+  };
+
+  const appendMedia = (encoded) => {
+    if (!mediaTransfer || typeof encoded !== "string" || encoded.length > 1024 * 1024) return false;
+    let binary;
+    try {
+      binary = atob(encoded);
+    } catch {
+      return false;
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    if (mediaTransfer.received + bytes.length > mediaTransfer.expected) return false;
+    mediaTransfer.chunks.push(bytes);
+    mediaTransfer.received += bytes.length;
+    return true;
+  };
+
+  const commitMedia = () => {
+    if (!mediaTransfer || mediaTransfer.received !== mediaTransfer.expected) return false;
+    const nextUrl = URL.createObjectURL(new Blob(mediaTransfer.chunks, { type: mediaTransfer.mime }));
+    mediaTransfer = null;
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = nextUrl;
+    const state = window[STATE_KEY];
+    if (state?.installToken === installToken) state.mediaUrl = mediaUrl;
+    syncMediaElement();
+    return true;
   };
 
   // Codex 26.930 retains previous routes in the DOM. Their anchors must not
@@ -754,11 +1509,11 @@
       const main = resolvedMainNode();
       for (const input of genericInputNodes()) {
         if (main && !main.contains?.(input)) continue;
-        const layoutRoot = input.closest?.('[class*="_ComposerLayoutRoot_"]');
+        const layoutRoot = input.closest?.('[class*="ComposerLayoutRoot"]');
         if (layoutRoot && (!main || main.contains?.(layoutRoot))) return [layoutRoot];
         const semanticOwner = input.closest?.(
           '.composer-surface-chrome, [data-composer-surface-variant][data-composer-radius-variant], ' +
-          '[class*="_ComposerLayoutRoot_"]',
+          '[class*="ComposerLayoutRoot"]',
         );
         if (semanticOwner && (!main || main.contains?.(semanticOwner))) return [semanticOwner];
         const ownerSelector =
@@ -1003,6 +1758,8 @@
     if (state?.timer) clearInterval(state.timer);
     if (state?.scheduler?.timeout) clearTimeout(state.scheduler.timeout);
     if (analysisTimer) clearTimeout(analysisTimer);
+    if (posterTimer) clearTimeout(posterTimer);
+    posterTimer = null;
     if (state?.mediaHandler && state?.mediaQuery) {
       try { state.mediaQuery.removeEventListener("change", state.mediaHandler); } catch {}
     }
@@ -1020,6 +1777,13 @@
     if (document.getElementById(STYLE_ID) === styleNode) document.getElementById(STYLE_ID)?.remove();
     if (styleRegistry.size === 0) delete window[STYLE_REGISTRY_KEY];
     if (state?.artUrl) URL.revokeObjectURL(state.artUrl);
+    if (state?.visibilityHandler) {
+      document.removeEventListener?.("visibilitychange", state.visibilityHandler);
+    }
+    stopStream();
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = null;
+    document.getElementById(MEDIA_ID)?.remove();
     delete window[STATE_KEY];
     return true;
   };
@@ -1046,7 +1810,7 @@
     // SPA route changes are observable as DOM mutations even when Chromium's
     // Navigation API emits no event. Keep verification scope and public parts
     // derived from the same post-mutation tree.
-    const predicateClass = /main-surface|_MainContentSurface_|home-banners|_homeUtilityBar_|_ComposerHomeUtilityBar_|horizontal-scroll-fade-mask|group\/project-selector/;
+    const predicateClass = /main-surface|MainContentSurface|home-banners|_homeUtilityBar_|_ComposerHomeUtilityBar_|horizontal-scroll-fade-mask|group\/project-selector/;
     partObserver = new MutationObserver((records) => {
       const changed = records.some((record) => {
         if (record.type !== "attributes") return true;
@@ -1087,6 +1851,7 @@
     navigation: navigationApi,
     navigationHandler,
     artUrl,
+    posterArtUrl,
     installToken,
     styleMode,
     styleNode,
@@ -1099,7 +1864,25 @@
     metrics,
     version: VERSION,
     themeId: THEME.id || "custom",
+    ui: UI_MODE,
     revision: PAYLOAD_REVISION,
+    config: {
+      mediaType: videoConfig.mediaType,
+      transport: videoConfig.transport,
+      posterTime: videoConfig.posterTime,
+      mediaMime: videoConfig.mediaMime,
+      mediaSize: videoConfig.mediaSize,
+      playbackRate: videoConfig.playbackRate,
+      streamUrl: videoConfig.streamUrl,
+      wallpaperReveal: videoConfig.wallpaperReveal,
+    },
+    mediaUrl: null,
+    streamStats: null,
+    beginMedia,
+    appendMedia,
+    commitMedia,
+    setWallpaperReveal,
+    stopStream,
     detectShellAppearance,
   };
   const firstEnsureStartedAt = now();
@@ -1146,6 +1929,14 @@
     ensure({ root: true });
   }, 30000);
   window[STATE_KEY].timer = timer;
+  const visibilityHandler = () => {
+    syncMediaElement();
+    syncStreamState();
+  };
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", visibilityHandler);
+    window[STATE_KEY].visibilityHandler = visibilityHandler;
+  }
   if (mediaHandler && mediaQuery && typeof mediaQuery.addEventListener === "function") {
     mediaQuery.addEventListener("change", mediaHandler);
   }
@@ -1169,6 +1960,7 @@
     installed: true,
     version: VERSION,
     themeId: THEME.id || "custom",
+    ui: UI_MODE,
     revision: PAYLOAD_REVISION,
     shell: resolvedShell(),
     scope: initialScope,

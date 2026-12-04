@@ -85,7 +85,7 @@ enum Operation {
     SaveConfig(String, String),
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
-    ThemeTransparency(u8),
+    ThemeEffects(u8, u8, bool),
     OpenThemes,
 }
 
@@ -300,8 +300,7 @@ impl Switcher {
         cx: &mut Context<Self>,
     ) {
         // The effects dialog stays open while its Apply command runs.
-        if self.busy || (self.prompt_open && !matches!(operation, Operation::ThemeTransparency(_)))
-        {
+        if self.busy || (self.prompt_open && !matches!(operation, Operation::ThemeEffects(_, _, _))) {
             return;
         }
         self.busy = true;
@@ -311,7 +310,7 @@ impl Switcher {
                 | Operation::Settings(_)
                 | Operation::SelectTheme(_)
                 | Operation::ImportThemes(_)
-                | Operation::ThemeTransparency(_)
+                | Operation::ThemeEffects(_, _, _)
                 | Operation::OpenThemes
                 | Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         ) {
@@ -344,7 +343,7 @@ impl Switcher {
             Operation::SaveConfig(_, _) => crate::tr!("view.saving_config_toml").into(),
             Operation::SelectTheme(_) => crate::tr!("view.switching_theme").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
-            Operation::ThemeTransparency(_) => {
+            Operation::ThemeEffects(_, _, _) => {
                 crate::tr!("view.adjusting_theme_transparency").into()
             }
             Operation::OpenThemes => crate::tr!("view.opening_theme_directory").into(),
@@ -357,7 +356,7 @@ impl Switcher {
             operation,
             Operation::SelectTheme(_)
                 | Operation::ImportThemes(_)
-                | Operation::ThemeTransparency(_)
+                | Operation::ThemeEffects(_, _, _)
                 | Operation::OpenThemes
         );
         let debug_launch = matches!(
@@ -454,8 +453,8 @@ impl Switcher {
                             message,
                             ..Default::default()
                         }),
-                    Operation::ThemeTransparency(value) => theme_service
-                        .set_transparency(value)
+                    Operation::ThemeEffects(value, wallpaper_reveal, full_ui) => theme_service
+                        .set_effects(value, wallpaper_reveal, full_ui)
                         .map(|message| Outcome {
                             message,
                             ..Default::default()

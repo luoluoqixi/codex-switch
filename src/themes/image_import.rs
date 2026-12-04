@@ -39,9 +39,10 @@ pub(super) fn import(path: &Path, root: &Path) -> Result<()> {
         "id": id,
         "name": name,
         "appearance": "auto",
+        "ui": "wallpaper-only",
         "image": image,
     });
-    // Omitting colors selects the renderer's adaptive palette for both shells.
+    // New images preserve the official UI. Full mode can still derive a palette.
     fs::write(
         directory.path().join("theme.json"),
         serde_json::to_vec_pretty(&theme)?,

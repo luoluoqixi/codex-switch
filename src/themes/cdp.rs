@@ -13,28 +13,72 @@ use tungstenite::{Message, WebSocket};
 const TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) fn is_available() -> bool {
-    super::verify_listener().is_ok()
-        && get_json("/json/version")
-            .ok()
-            .and_then(|v| v["webSocketDebuggerUrl"].as_str().map(str::to_owned))
-            .is_some_and(|url| valid_ws(&url, "browser"))
+    discover(None).is_ok_and(|endpoint| endpoint.is_some())
 }
-const PROBE: &str = r#"(() => {
- const route = new URLSearchParams(location.search).get('initialRoute') || '';
- const excluded = location.pathname.endsWith('/avatar-overlay-composition-surface.html') || route.startsWith('/avatar-overlay');
- const shell = document.querySelector('main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])');
- const sidebar = document.querySelector('aside.app-shell-left-panel');
- const home = document.querySelector('[role="main"]:has([data-testid="home-icon"])');
- const settings = document.querySelector('[data-settings-panel-slug="general-settings"], [data-testid="theme-preview"]');
- const branded = document.querySelector('[data-testid="app-shell-header-context-menu-surface"]');
- const state = window.__CODEX_DREAM_SKIN_STATE__;
- const styled = state?.styleMode === 'adopted' ? document.adoptedStyleSheets.includes(state.styleSheet) : !!state?.styleNode?.isConnected;
- const ready = !!document.body && document.readyState !== 'loading';
- return {codex: location.protocol === 'app:' && !excluded && ready && (!!shell && !!sidebar || !!home || !!settings || !!branded || location.pathname.endsWith('/index.html')),
- active: !!state && !window.__CODEX_DREAM_SKIN_DISABLED__ && styled, revision: state?.revision ?? null, excluded};
-})()"#;
+const PROBE: &str = include_str!("../../assets/dreamskin/probe.js");
+
+fn discover(preferred: Option<u16>) -> Result<Option<(u16, Value)>> {
+    let available = super::debug_ports()?;
+    let mut ports = Vec::new();
+    for port in preferred
+        .into_iter()
+        .chain([DEBUG_PORT, 9335])
+        .chain(available.iter().copied())
+    {
+        if available.contains(&port) && !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    discover_on(ports, |port| {
+        super::verify_listener(port)?;
+        let version = get_json(port, "/json/version")?;
+        // Recheck ownership after HTTP discovery, before accepting its URL.
+        super::verify_listener(port)?;
+        Ok(version)
+    })
+}
+
+fn discover_on(
+    ports: impl IntoIterator<Item = u16>,
+    mut probe: impl FnMut(u16) -> Result<Value>,
+) -> Result<Option<(u16, Value)>> {
+    let mut failure = None;
+    for port in ports {
+        let result = probe(port).and_then(|version| {
+            let browser = version["webSocketDebuggerUrl"]
+                .as_str()
+                .context(crate::tr!(
+                    "cdp.the_debugging_port_is_not_a_usable_codex_browser"
+                ))?;
+            ensure!(
+                valid_ws(browser, port, "browser"),
+                crate::tr!("cdp.invalid_codex_browser_debugging_address")
+            );
+            Ok(version)
+        });
+        match result {
+            Ok(version) => return Ok(Some((port, version))),
+            Err(error)
+                if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionRefused
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::ConnectionReset
+                    )
+                }) => {}
+            Err(error) => failure = Some(error),
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
 
 struct Session {
+    port: u16,
     socket: WebSocket<TcpStream>,
     next_id: u64,
     script_id: Option<String>,
@@ -47,16 +91,18 @@ struct Session {
     generation: Option<String>,
 }
 impl Session {
-    fn connect(url: &str) -> Result<Self> {
+    fn connect(url: &str, port: u16) -> Result<Self> {
         ensure!(
-            valid_ws(url, "page"),
+            valid_ws(url, port, "page"),
             crate::tr!("cdp.the_app_returned_an_invalid_debugging_connection_address")
         );
-        let stream = connect()?;
+        super::verify_listener(port)?;
+        let stream = connect(port)?;
         let (socket, _) = tungstenite::client(url, stream).context(crate::tr!(
             "cdp.could_not_connect_to_the_codex_debugging_endpoint"
         ))?;
         Ok(Self {
+            port,
             socket,
             next_id: 0,
             script_id: None,
@@ -70,7 +116,7 @@ impl Session {
         })
     }
     fn reconnect(&mut self) -> Result<()> {
-        let replacement = Self::connect(&self.url)?;
+        let replacement = Self::connect(&self.url, self.port)?;
         self.socket = replacement.socket;
         if let Some(id) = self.script_id.take() {
             // A fresh DevTools session may already have removed its predecessor's
@@ -242,6 +288,7 @@ impl Session {
 }
 
 pub(super) struct Runtime {
+    port: Option<u16>,
     browser: Option<String>,
     sessions: HashMap<String, Session>,
     revision: u64,
@@ -249,6 +296,7 @@ pub(super) struct Runtime {
 impl Runtime {
     pub(super) fn new() -> Self {
         Self {
+            port: None,
             browser: None,
             sessions: HashMap::new(),
             revision: 0,
@@ -259,29 +307,10 @@ impl Runtime {
         self.refresh(script)
     }
     pub(super) fn refresh(&mut self, script: &str) -> Result<ThemeStatus> {
-        super::verify_listener()?;
-        let version = match get_json("/json/version") {
-            Ok(value) => value,
-            // Keep existing sockets and script identifiers across temporary
-            // discovery failures so Off can still remove previously injected CSS.
-            Err(error)
-                if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                    matches!(
-                        error.kind(),
-                        std::io::ErrorKind::ConnectionRefused
-                            | std::io::ErrorKind::TimedOut
-                            | std::io::ErrorKind::WouldBlock
-                            | std::io::ErrorKind::ConnectionReset
-                    )
-                }) =>
-            {
-                return Ok(ThemeStatus::WaitingForConnection);
-            }
-            Err(error) => {
-                return Err(error).context(crate::tr!(
-                    "cdp.could_not_read_the_codex_debugging_endpoint"
-                ));
-            }
+        let Some((port, version)) = discover(self.port)? else {
+            // Preserve existing sockets and script IDs across temporary failures
+            // so Off can still remove a previously installed theme.
+            return Ok(ThemeStatus::WaitingForConnection);
         };
         let browser = version["webSocketDebuggerUrl"]
             .as_str()
@@ -289,14 +318,16 @@ impl Runtime {
                 "cdp.the_debugging_port_is_not_a_usable_codex_browser"
             ))?;
         ensure!(
-            valid_ws(browser, "browser"),
+            valid_ws(browser, port, "browser"),
             crate::tr!("cdp.invalid_codex_browser_debugging_address")
         );
         if self.browser.as_deref() != Some(browser) {
             self.sessions.clear();
             self.browser = Some(browser.into());
         }
-        let targets = get_json("/json/list")?;
+        self.port = Some(port);
+        super::verify_listener(port)?;
+        let targets = get_json(port, "/json/list")?;
         let targets = targets
             .as_array()
             .context(crate::tr!("cdp.invalid_codex_window_list_format"))?;
@@ -326,7 +357,7 @@ impl Runtime {
                         ws.ends_with(&format!("/devtools/page/{id}")),
                         crate::tr!("cdp.codex_window_debugging_ids_do_not_match")
                     );
-                    let session = Session::connect(ws)?;
+                    let session = Session::connect(ws, port)?;
                     self.sessions.insert(id.to_string(), session);
                 }
                 let session = self.sessions.get_mut(id).unwrap();
@@ -403,9 +434,9 @@ impl Runtime {
     }
 }
 
-fn valid_ws(url: &str, kind: &str) -> bool {
-    let prefix = format!("ws://127.0.0.1:{DEBUG_PORT}/devtools/{kind}/");
-    let alternate = format!("ws://localhost:{DEBUG_PORT}/devtools/{kind}/");
+fn valid_ws(url: &str, port: u16, kind: &str) -> bool {
+    let prefix = format!("ws://127.0.0.1:{port}/devtools/{kind}/");
+    let alternate = format!("ws://localhost:{port}/devtools/{kind}/");
     url.strip_prefix(&prefix)
         .or_else(|| url.strip_prefix(&alternate))
         .is_some_and(|id| {
@@ -416,19 +447,19 @@ fn valid_ws(url: &str, kind: &str) -> bool {
         })
 }
 
-fn connect() -> Result<TcpStream> {
-    let address = SocketAddr::from(([127, 0, 0, 1], DEBUG_PORT));
+fn connect(port: u16) -> Result<TcpStream> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
     let stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     Ok(stream)
 }
 
-fn get_json(path: &str) -> Result<Value> {
-    let mut stream = connect()?;
+fn get_json(port: u16, path: &str) -> Result<Value> {
+    let mut stream = connect(port)?;
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{DEBUG_PORT}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
     )?;
     read_http_json(stream)
 }
@@ -483,6 +514,116 @@ fn read_http_json(stream: impl Read) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_falls_back_to_dynamic_skin_without_changing_the_launch_port() {
+        let mut visited = Vec::new();
+        let endpoint = discover_on([DEBUG_PORT, 9335], |port| {
+            visited.push(port);
+            if port == DEBUG_PORT {
+                return Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into());
+            }
+            Ok(json!({"webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/devtools/browser/test")}))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(endpoint.0, 9335);
+        assert_eq!(visited, [9347, 9335]);
+        assert_eq!(DEBUG_PORT, 9347);
+    }
+
+    #[test]
+    fn discovery_rejects_cross_port_or_remote_urls_and_continues_to_other_candidates() {
+        let endpoint = discover_on([9347, 9335, 9400], |port| {
+            let url = match port {
+                9347 => "ws://127.0.0.1:9335/devtools/browser/wrong-port",
+                9335 => "ws://example.com:9335/devtools/browser/wrong-host",
+                _ => "ws://localhost:9400/devtools/browser/verified",
+            };
+            Ok(json!({"webSocketDebuggerUrl":url}))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(endpoint.0, 9400);
+        assert!(discover_on([9335], |_| Ok(json!({"Browser":"Not CDP"}))).is_err());
+        assert!(
+            discover_on([9335], |_| {
+                Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into())
+            })
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn http_discovery_connects_to_the_selected_port() {
+        use std::{net::TcpListener, thread};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+                assert!(request.len() < 4096);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /json/version HTTP/1.1\r\n"));
+            assert!(request.contains(&format!("Host: 127.0.0.1:{port}\r\n")));
+            let body = json!({"webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/devtools/browser/test")}).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let endpoint = discover_on([port], |port| get_json(port, "/json/version"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(endpoint.0, port);
+        server.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "read-only discovery against a running Codex; no theme injection or restart"]
+    fn live_codex_endpoint_discovery_is_read_only() -> Result<()> {
+        let (port, _) = discover(None)?.context("Codex debugging endpoint not found")?;
+        let targets = get_json(port, "/json/list")?;
+        ensure!(
+            targets
+                .as_array()
+                .is_some_and(|targets| targets.iter().any(|target| {
+                    target["type"] == "page"
+                        && target["url"]
+                            .as_str()
+                            .is_some_and(|url| url.starts_with("app://"))
+                })),
+            "No Codex app page on the verified endpoint"
+        );
+        ensure!(
+            is_available(),
+            "The application status must detect this endpoint"
+        );
+        #[cfg(target_os = "windows")]
+        {
+            let status = crate::desktop::inspect(&[String::new()])?
+                .into_iter()
+                .next()
+                .context("Codex desktop status not found")?;
+            ensure!(
+                status.has_debug_endpoint(),
+                "The desktop status must report debugging enabled"
+            );
+        }
+        eprintln!("Detected verified Codex CDP port: {port}; HTTP discovery only");
+        Ok(())
+    }
 
     fn service_with_applied_theme(
         state_path: &std::path::Path,
@@ -556,6 +697,7 @@ mod tests {
         runtime.sessions.insert(
             "test".into(),
             Session {
+                port: address.port(),
                 socket,
                 next_id: 0,
                 script_id: Some("future-script".into()),
@@ -573,7 +715,7 @@ mod tests {
             let mut library = service.inner.lock().unwrap();
             library.restored = true;
             library.selected = Some("saved-theme".into());
-            library.transparencies.insert("saved-theme".into(), 67);
+            library.effects.transparency = 67;
             *library.status.lock().unwrap() = ThemeStatus::Applied(1);
             library.save().unwrap();
             let (commands, receiver) = mpsc::channel();
@@ -602,7 +744,7 @@ mod tests {
                 let library = service.inner.lock().unwrap();
                 assert!(library.worker.is_none());
                 assert_eq!(library.selected.as_deref(), Some("saved-theme"));
-                assert_eq!(library.transparencies["saved-theme"], 67);
+                assert_eq!(library.effects.transparency, 67);
             }
             drop(service);
             assert!(
@@ -629,7 +771,7 @@ mod tests {
         );
         let saved: Value = serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
         assert!(saved["selected"].is_null());
-        assert_eq!(saved["transparency"]["saved-theme"], 67);
+        assert_eq!(saved["effects"]["panelTransparency"], 67);
     }
 
     #[test]
@@ -739,6 +881,7 @@ mod tests {
         let (socket, _) =
             tungstenite::client(format!("ws://{address}/devtools/page/test"), stream).unwrap();
         let mut session = Session {
+            port: address.port(),
             socket,
             next_id: 0,
             script_id: None,
@@ -760,12 +903,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a running Codex on port 9347 and CODEX_SWITCH_LIVE_THEME"]
+    #[ignore = "requires a running Codex debugging endpoint and CODEX_SWITCH_LIVE_THEME"]
     fn live_codex_payload_compiles() -> Result<()> {
-        super::super::verify_listener()?;
-        let version = get_json("/json/version")?;
+        let (port, version) = discover(None)?.context("Codex debugging endpoint not found")?;
         eprintln!("Browser: {}", version["Browser"]);
-        let targets = get_json("/json/list")?;
+        let targets = get_json(port, "/json/list")?;
         let target = targets
             .as_array()
             .unwrap()
@@ -777,7 +919,7 @@ mod tests {
                     })
             })
             .context("Codex 主页面不存在")?;
-        let mut session = Session::connect(target["webSocketDebuggerUrl"].as_str().unwrap())?;
+        let mut session = Session::connect(target["webSocketDebuggerUrl"].as_str().unwrap(), port)?;
         eprintln!("Probe: {}", session.evaluate(PROBE)?);
         let directory = std::env::var_os("CODEX_SWITCH_LIVE_THEME")
             .context("missing CODEX_SWITCH_LIVE_THEME")?;
@@ -796,9 +938,9 @@ mod tests {
     fn live_theme_switch_transparency_and_off_without_restart() -> Result<()> {
         use super::super::ThemeService;
         use std::{fs, path::Path};
-        super::super::verify_listener()?;
-        let browser = get_json("/json/version")?["webSocketDebuggerUrl"].clone();
-        let targets = get_json("/json/list")?;
+        let (port, version) = discover(None)?.context("Codex debugging endpoint not found")?;
+        let browser = version["webSocketDebuggerUrl"].clone();
+        let targets = get_json(port, "/json/list")?;
         let target = targets
             .as_array()
             .unwrap()
@@ -810,7 +952,8 @@ mod tests {
                     })
             })
             .context("Codex 主页面不存在")?;
-        let mut observer = Session::connect(target["webSocketDebuggerUrl"].as_str().unwrap())?;
+        let mut observer =
+            Session::connect(target["webSocketDebuggerUrl"].as_str().unwrap(), port)?;
         ensure!(
             observer.evaluate(PROBE)?["active"] != true,
             "实测前需要关闭主题，以便测试后恢复原状"
@@ -866,7 +1009,7 @@ mod tests {
                 "热切换未更新主题"
             );
             eprintln!("Hot switch completed in {:?}", started.elapsed());
-            eprintln!("Transparency: {}", service.set_transparency(67)?);
+            eprintln!("Transparency: {}", service.set_effects(67, 100, true)?);
             let alpha = observer.evaluate(
                 "document.documentElement.style.getPropertyValue('--ds-user-surface-alpha')",
             )?;
@@ -912,7 +1055,7 @@ mod tests {
                 observer.evaluate(PROBE)?["active"] == true,
                 "关闭后无法重新开启主题"
             );
-            service.set_transparency(67)?;
+            service.set_effects(67, 100, true)?;
             let saved = fs::read(temp.path().join("state.json"))?;
             service.shutdown()?;
             ensure!(
@@ -942,7 +1085,7 @@ mod tests {
             restored.select(root, None)?;
             service.select(root, None)?;
             ensure!(
-                get_json("/json/version")?["webSocketDebuggerUrl"] == browser,
+                get_json(port, "/json/version")?["webSocketDebuggerUrl"] == browser,
                 "测试期间 Codex 被重启"
             );
             Ok(())
@@ -962,6 +1105,12 @@ mod tests {
     fn websocket_never_connects_to_a_theme_provided_host() {
         assert!(valid_ws(
             &format!("ws://127.0.0.1:{DEBUG_PORT}/devtools/page/ABC-123"),
+            DEBUG_PORT,
+            "page"
+        ));
+        assert!(valid_ws(
+            "ws://127.0.0.1:9335/devtools/page/ABC-123",
+            9335,
             "page"
         ));
         for url in [
@@ -970,8 +1119,13 @@ mod tests {
             "ws://127.0.0.1:9347/devtools/page/../browser/a",
             "ws://127.0.0.1:9347/devtools/page/a?host=evil",
         ] {
-            assert!(!valid_ws(url, "page"), "{url}");
+            assert!(!valid_ws(url, DEBUG_PORT, "page"), "{url}");
         }
+        assert!(!valid_ws(
+            "ws://127.0.0.1:9335/devtools/page/ABC-123",
+            DEBUG_PORT,
+            "page"
+        ));
     }
 
     #[test]
@@ -1027,6 +1181,7 @@ mod tests {
         let (socket, _) =
             tungstenite::client(format!("ws://{address}/devtools/page/test"), stream).unwrap();
         let mut session = Session {
+            port: address.port(),
             socket,
             next_id: 0,
             script_id: None,
