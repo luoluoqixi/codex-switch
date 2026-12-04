@@ -597,8 +597,8 @@ impl Store {
         })
     }
 
-    pub(crate) fn start_hidden_to_tray(&self) -> Result<bool> {
-        Ok(self.settings()?.launch_hidden_to_tray)
+    pub(crate) fn start_hidden_to_tray(&self, launched_at_login: bool) -> Result<bool> {
+        Ok(launched_at_login && self.settings()?.launch_hidden_to_tray)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<String> {
@@ -1284,16 +1284,21 @@ mod tests {
     }
 
     #[test]
-    fn launch_hidden_to_tray_defaults_off_and_reads_saved_preference() {
+    fn launch_hidden_to_tray_only_applies_to_login_launches() {
         let (_directory, store) = fixture();
-        assert!(!store.start_hidden_to_tray().unwrap());
+        assert!(!store.start_hidden_to_tray(false).unwrap());
+        assert!(!store.start_hidden_to_tray(true).unwrap());
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
-        fs::write(
-            &path,
-            serde_json::to_vec(&json!({"maxVersions":10,"launchHiddenToTray":true})).unwrap(),
-        )
-        .unwrap();
-        assert!(store.start_hidden_to_tray().unwrap());
+        for enabled in [false, true] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({"maxVersions":10,"launchHiddenToTray":enabled}))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(!store.start_hidden_to_tray(false).unwrap());
+            assert_eq!(store.start_hidden_to_tray(true).unwrap(), enabled);
+        }
     }
 }

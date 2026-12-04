@@ -17,6 +17,7 @@ mod view;
 mod window_placement;
 
 use gpui_kit::*;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub(crate) const APP_NAME: &str = "Codex Switch";
@@ -27,17 +28,42 @@ pub(crate) fn app_title() -> String {
     format!("{APP_NAME} - {APP_VERSION}")
 }
 
-fn config_directory() -> anyhow::Result<PathBuf> {
-    let mut args = std::env::args_os().skip(1);
-    if let Some(arg) = args.next() {
-        anyhow::ensure!(
-            arg == "--codex-dir",
-            crate::tr!("main.usage_codex_switch_codex_dir_directory")
-        );
-        let path = args.next().map(PathBuf::from).ok_or_else(|| {
-            anyhow::anyhow!(crate::tr!("main.codex_dir_requires_a_directory_argument"))
-        })?;
-        anyhow::ensure!(args.next().is_none(), crate::tr!("main.too_many_arguments"));
+#[derive(Default)]
+struct StartupOptions {
+    config_directory: Option<PathBuf>,
+    launched_at_login: bool,
+}
+
+impl StartupOptions {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> anyhow::Result<Self> {
+        let mut options = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if arg == crate::startup::LAUNCH_AT_LOGIN_ARG {
+                anyhow::ensure!(
+                    !options.launched_at_login,
+                    crate::tr!("main.too_many_arguments")
+                );
+                options.launched_at_login = true;
+            } else if arg == "--codex-dir" {
+                anyhow::ensure!(
+                    options.config_directory.is_none(),
+                    crate::tr!("main.too_many_arguments")
+                );
+                options.config_directory =
+                    Some(args.next().map(PathBuf::from).ok_or_else(|| {
+                        anyhow::anyhow!(crate::tr!("main.codex_dir_requires_a_directory_argument"))
+                    })?);
+            } else {
+                anyhow::bail!(crate::tr!("main.usage_codex_switch_codex_dir_directory"));
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn config_directory(directory: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    if let Some(path) = directory {
         return Ok(std::path::absolute(path)?);
     }
     // Use the user's Codex directory unless an explicit directory was supplied.
@@ -57,7 +83,8 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let activation_requests = instance.activation_requests();
-    let store = store::Store::new(config_directory()?);
+    let options = StartupOptions::parse(std::env::args_os().skip(1))?;
+    let store = store::Store::new(config_directory(options.config_directory)?);
     i18n::set_language(store.initialize_language()?);
     // Windows otherwise quits when its last window closes, even if a tray icon
     // and application-owned state are still alive. Debug and release share this.
@@ -72,7 +99,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
         view::bind_keys(cx);
-        shell::start(store, cx);
+        shell::start(store, options.launched_at_login, cx);
         cx.spawn(async move |cx| {
             while activation_requests.recv().await.is_ok() {
                 cx.update(|cx| {
@@ -84,4 +111,74 @@ fn main() -> anyhow::Result<()> {
     });
     drop(instance);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StartupOptions;
+    use std::{ffi::OsString, path::PathBuf};
+
+    fn parse(args: &[&str]) -> anyhow::Result<StartupOptions> {
+        StartupOptions::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn manual_launch_does_not_set_login_marker() {
+        let options = parse(&[]).unwrap();
+        assert!(!options.launched_at_login);
+        assert!(options.config_directory.is_none());
+
+        let options = parse(&["--codex-dir", "custom codex directory"]).unwrap();
+        assert!(!options.launched_at_login);
+        assert_eq!(
+            options.config_directory,
+            Some(PathBuf::from("custom codex directory"))
+        );
+    }
+
+    #[test]
+    fn login_marker_supports_default_and_custom_directories_in_either_order() {
+        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        let options = parse(&[marker]).unwrap();
+        assert!(options.launched_at_login);
+        assert!(options.config_directory.is_none());
+
+        for args in [
+            [marker, "--codex-dir", "custom codex directory"],
+            ["--codex-dir", "custom codex directory", marker],
+        ] {
+            let options = parse(&args).unwrap();
+            assert!(options.launched_at_login);
+            assert_eq!(
+                options.config_directory,
+                Some(PathBuf::from("custom codex directory"))
+            );
+        }
+    }
+
+    #[test]
+    fn login_marker_as_directory_value_does_not_mark_a_manual_launch() {
+        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        let options = parse(&["--codex-dir", marker]).unwrap();
+        assert!(!options.launched_at_login);
+        assert_eq!(options.config_directory, Some(PathBuf::from(marker)));
+    }
+
+    #[test]
+    fn startup_options_reject_missing_duplicate_and_unknown_arguments() {
+        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        for args in [
+            vec!["--codex-dir"],
+            vec![marker, "--codex-dir"],
+            vec![marker, marker],
+            vec!["--codex-dir", "first", "--codex-dir", "second"],
+            vec!["--unknown"],
+            vec!["--codex-dir", "custom", "extra"],
+        ] {
+            assert!(
+                parse(&args).is_err(),
+                "accepted invalid arguments: {args:?}"
+            );
+        }
+    }
 }

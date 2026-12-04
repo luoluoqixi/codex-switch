@@ -26,9 +26,11 @@ enum Command {
     Quit,
 }
 
-pub(crate) fn start(store: Store, cx: &mut App) {
+pub(crate) fn start(store: Store, launched_at_login: bool, cx: &mut App) {
     let launch_hidden = cfg!(any(target_os = "windows", target_os = "macos"))
-        && store.start_hidden_to_tray().unwrap_or(false);
+        && store
+            .start_hidden_to_tray(launched_at_login)
+            .unwrap_or(false);
     let (main_window, owner) = open_window(main_options(cx, !launch_hidden), cx, |window, cx| {
         cx.new(|cx| Switcher::new(store, window, cx))
     })

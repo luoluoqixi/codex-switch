@@ -3,6 +3,8 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 
+pub(crate) const LAUNCH_AT_LOGIN_ARG: &str = "--launched-at-login";
+
 #[cfg(target_os = "windows")]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
@@ -38,7 +40,7 @@ pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> 
             ))?;
             // CommandLineToArgvW quoting, including a directory ending in '\'.
             let command = format!(
-                "{} --codex-dir {}",
+                "{} {LAUNCH_AT_LOGIN_ARG} --codex-dir {}",
                 quote_windows(&executable),
                 quote_windows(config_root)
             );
@@ -74,7 +76,7 @@ pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> 
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.luoluoqixi.codex-switch</string>
-<key>ProgramArguments</key><array><string>{}</string><string>--codex-dir</string><string>{}</string></array>
+<key>ProgramArguments</key><array><string>{}</string><string>{LAUNCH_AT_LOGIN_ARG}</string><string>--codex-dir</string><string>{}</string></array>
 <key>RunAtLoad</key><true/>
 <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
