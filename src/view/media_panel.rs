@@ -58,7 +58,7 @@ impl MediaPanel {
     fn entries(&self) -> &[MediaEntry] {
         self.snapshot.entries(self.mode)
     }
-    fn selected(&self) -> Option<&MediaEntry> {
+    pub(super) fn selected(&self) -> Option<&MediaEntry> {
         let selected = self.selected.get(&(self.mode as u8))?;
         self.entries()
             .iter()
@@ -1026,15 +1026,6 @@ impl Switcher {
                     .border_color(cx.theme().border)
                     .child(
                         div()
-                            .text_sm()
-                            .truncate()
-                            .child(media.selected().map_or_else(
-                                || crate::tr!("media.select_first").into(),
-                                |entry| entry.name.clone(),
-                            )),
-                    )
-                    .child(
-                        div()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1082,34 +1073,6 @@ impl Switcher {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.run(Operation::SelectTheme(None), window, cx)
                                             })),
-                                    )
-                                    .children(
-                                        (mode == MediaMode::Videos || mode == MediaMode::WallpaperEngine)
-                                            .then(|| {
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(self.render_video_progress(disabled || !self.theme_ui.synced, cx))
-                                                    .child(
-                                                        Checkbox::new("video-muted")
-                                                            .label(crate::tr!("media.video_muted"))
-                                                            .checked(self.themes.video_muted)
-                                                            .disabled(disabled || !self.theme_ui.synced)
-                                                            .on_click(cx.listener(|this, checked, window, cx| {
-                                                                this.run(
-                                                                    Operation::VideoMuted(*checked),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            })),
-                                                    )
-                                            }),
-                                    )
-                                    .children(
-                                        (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
-                                            && !self.themes.video_muted)
-                                            .then(|| self.render_video_volume(disabled || !self.theme_ui.synced, cx)),
                                     ),
                             )
                             .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
@@ -1138,6 +1101,31 @@ impl Switcher {
                                 },
                             )),
                     )
+                    .children(matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine).then(
+                        || {
+                            let disabled = disabled || !self.theme_ui.synced;
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .min_w_0()
+                                .gap_2()
+                                .child(self.render_video_progress(disabled, cx))
+                                .child(self.render_video_speed(disabled, cx))
+                                .child(
+                                    Checkbox::new("video-muted")
+                                        .label(crate::tr!("media.video_muted"))
+                                        .checked(self.themes.video_muted)
+                                        .disabled(disabled)
+                                        .on_click(cx.listener(|this, checked, window, cx| {
+                                            this.run(Operation::VideoMuted(*checked), window, cx);
+                                        })),
+                                )
+                                .children((!self.themes.video_muted).then(|| {
+                                    self.render_video_volume(disabled, cx)
+                                }))
+                        },
+                    ))
                     .children((mode != MediaMode::WallpaperEngine || can_apply).then(|| {
                         div()
                             .flex()
@@ -1157,12 +1145,6 @@ impl Switcher {
                                     || !self.theme_ui.synced,
                                 cx,
                             ))
-                    }))
-                    .children((mode == MediaMode::WallpaperEngine).then(|| {
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::tr!("media.playback_later"))
                     })),
             )
     }

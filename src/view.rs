@@ -49,6 +49,8 @@ actions!(
         SelectAllThemes,
         FirstTheme,
         LastTheme,
+        DecreaseVideoSpeed,
+        IncreaseVideoSpeed,
         PreviousTheme,
         NextTheme,
         ToggleThemeSelection,
@@ -73,6 +75,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextProfile, Some("Themes")),
         KeyBinding::new("left", PreviousTheme, Some("Themes")),
         KeyBinding::new("right", NextTheme, Some("Themes")),
+        KeyBinding::new("left", DecreaseVideoSpeed, Some("VideoSpeed")),
+        KeyBinding::new("down", DecreaseVideoSpeed, Some("VideoSpeed")),
+        KeyBinding::new("right", IncreaseVideoSpeed, Some("VideoSpeed")),
+        KeyBinding::new("up", IncreaseVideoSpeed, Some("VideoSpeed")),
         KeyBinding::new("home", FirstTheme, Some("Themes")),
         KeyBinding::new("end", LastTheme, Some("Themes")),
         KeyBinding::new("enter", SwitchProfile, Some("Themes")),
@@ -123,6 +129,7 @@ enum Operation {
     ThemeEffects(u8, u8, bool),
     VideoMuted(bool),
     VideoVolume(u8),
+    VideoSpeed(u8),
     ApplyImage(PathBuf, crate::media_library::Framing),
     ApplyVideo(PathBuf, crate::media_library::Framing, Option<PathBuf>),
     SaveFraming(PathBuf, crate::media_library::Framing),
@@ -392,6 +399,7 @@ impl Switcher {
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
+                | Operation::VideoSpeed(_)
                 | Operation::OpenThemes
                 | Operation::OpenTheme(_)
                 | Operation::DeleteThemes(_)
@@ -431,6 +439,7 @@ impl Switcher {
             Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
             Operation::VideoMuted(_) | Operation::VideoVolume(_) => crate::tr!("media.video_sound_saving").into(),
+            Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
             Operation::ThemeEffects(_, _, _) => {
                 crate::tr!("view.adjusting_theme_transparency").into()
@@ -459,6 +468,7 @@ impl Switcher {
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
+                | Operation::VideoSpeed(_)
                 | Operation::OpenThemes
                 | Operation::OpenTheme(_)
                 | Operation::DeleteThemes(_)
@@ -605,6 +615,8 @@ impl Switcher {
                     Operation::VideoMuted(muted) => theme_service.set_video_muted(muted)
                         .map(|message| Outcome { message, ..Default::default() }),
                     Operation::VideoVolume(volume) => theme_service.set_video_volume(volume)
+                        .map(|message| Outcome { message, ..Default::default() }),
+                    Operation::VideoSpeed(speed) => theme_service.set_video_speed(speed)
                         .map(|message| Outcome { message, ..Default::default() }),
                     Operation::OpenThemes => {
                         theme_service.directory(&theme_directory).and_then(|path| {
@@ -1101,13 +1113,6 @@ impl Switcher {
             || !self.loaded
             || selected.is_none_or(|p| p.problem.is_some() || (p.is_current && !p.is_dirty));
         let backup_disabled = !self.can_backup() || selected.is_none();
-        let target = if self.multi_select {
-            crate::tr!("view.profile_directories_selected"; arg0 = self.checked_profiles.len())
-        } else {
-            selected
-                .map(|p| crate::tr!("view.save_to"; arg0 = p.name))
-                .unwrap_or_else(|| crate::tr!("view.select_a_directory_or_create_a_backup").into())
-        };
         let problem = selected.and_then(|p| p.problem.clone());
         let current = if !self.loaded {
             crate::tr!("view.configuration_not_loaded").into()
@@ -1344,20 +1349,12 @@ impl Switcher {
                     .py_2()
                     .border_t_1()
                     .border_color(border)
-                    .child(
+                    .children(problem.map(|problem| {
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(div().truncate().child(target))
-                            .children(problem.map(|problem| {
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().warning)
-                                    .child(problem)
-                            })),
-                    )
+                            .text_xs()
+                            .text_color(cx.theme().warning)
+                            .child(problem)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -1444,6 +1441,16 @@ impl Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selection_status = match self.main_panel {
+            MainPanel::Themes => self.theme_selection_status(),
+            MainPanel::Profiles if self.multi_select => {
+                crate::tr!("view.profile_directories_selected"; arg0 = self.checked_profiles.len())
+            }
+            MainPanel::Profiles => self.selected_profile().map_or_else(
+                || crate::tr!("view.select_a_directory_or_create_a_backup").into(),
+                |profile| crate::tr!("view.save_to"; arg0 = profile.name),
+            ),
+        };
         div()
             .flex()
             .flex_col()
@@ -1477,7 +1484,7 @@ impl Render for Switcher {
                 MainPanel::Profiles => self.render_profiles_panel(cx).into_any_element(),
                 MainPanel::Themes => self.render_theme_panel(cx).into_any_element(),
             })
-            .children((!self.message.is_empty()).then(|| {
+            .child(
                 div()
                     .id("feedback")
                     .flex()
@@ -1502,6 +1509,20 @@ impl Render for Switcher {
                             .disabled(control.cancelled())
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_video_apply(cx)))
                     }))
-            }))
+                    .child({
+                        let detail = selection_status.clone();
+                        div()
+                            .id("selection-status")
+                            .min_w_0()
+                            .max_w(relative(0.45))
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            })
+                            .child(selection_status)
+                    }),
+            )
     }
 }

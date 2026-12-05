@@ -85,7 +85,7 @@ export async function runIntegrationTests(assetRoot) {
       wallpaperFraming: { mode: 'cover', zoom: 1, x: 0.5, y: 0.5 },
       ...changes,
       media: { type: 'video', localFile: true, localFileIdentity: 'file-one',
-        fileUrl: 'blob:original', muted: true, volume: 0.75, opacity: 1, ...changes.media },
+        fileUrl: 'blob:original', muted: true, volume: 0.75, playbackRate: 3, opacity: 1, ...changes.media },
     });
     let generation = 0;
     const sourceFor = changes => f.payloadFor(videoTheme(changes), css)
@@ -94,6 +94,7 @@ export async function runIntegrationTests(assetRoot) {
     const state = f.window.__CODEX_DREAM_SKIN_STATE__;
     const media = f.videoElements[0];
     assert.equal(media.volume, 0.75, 'Initial playback honors saved volume even while muted');
+    assert.equal(media.playbackRate, 3, 'A saved speed is applied when the player is created');
     media.readyState = 2;
     media.currentTime = 12.25;
     const loads = media.loadCount;
@@ -107,6 +108,8 @@ export async function runIntegrationTests(assetRoot) {
       { media: { muted: false, volume: 0.35 } },
       { media: { muted: false, volume: 0 } },
       { media: { muted: true, volume: 0.35 } },
+      { media: { playbackRate: 0.1 } },
+      { media: { playbackRate: 3 } },
       { media: { opacity: 0 } },
       { media: { opacity: 1 } },
     ].entries()) {
@@ -122,12 +125,15 @@ export async function runIntegrationTests(assetRoot) {
       assert.equal(f.videoElements.length, 1);
       assert.equal(media.src, 'blob:original');
       assert.equal(media.loadCount, loads);
-      assert.equal(media.currentTime, 12.25, 'Framing, transparency and sound edits keep the playhead');
+      assert.equal(media.currentTime, 12.25, 'Framing, transparency, sound and speed edits keep the playhead');
       assert.equal(media.paused, changes.media?.opacity === 0);
       assert.equal(media.muted, changes.media?.muted !== false);
       assert.equal(media.volume, changes.media?.volume ?? 0.75);
       assert.equal(state.config.volume, media.volume);
       assert.equal(state.config.muted, media.muted);
+      assert.equal(media.playbackRate, changes.media?.playbackRate ?? 3);
+      assert.equal(media.defaultPlaybackRate, media.playbackRate);
+      assert.equal(state.config.playbackRate, media.playbackRate);
       assert.equal(f.observers.length, observers, 'Edits keep existing observers and stylesheet ownership');
       assert.ok(f.revoked.includes(`blob:staged-${index}`), 'Unused staged URLs are released');
       if (changes.wallpaperFraming) {

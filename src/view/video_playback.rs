@@ -1,6 +1,6 @@
 use super::*;
 use crate::media_library::MediaMode;
-use crate::themes::{VideoPlayback, VideoSeek};
+use crate::themes::{VIDEO_SPEED_TENTHS, VideoPlayback, VideoSeek};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 
 pub(super) struct PlaybackControls {
@@ -12,6 +12,11 @@ pub(super) struct PlaybackControls {
     epoch: u64,
     monitor: Option<Task<()>>,
     _subscription: Subscription,
+    speed: Entity<SliderState>,
+    speed_focus: FocusHandle,
+    speed_adjusting: bool,
+    pending_speed: Option<u8>,
+    _speed_subscription: Subscription,
 }
 
 impl PlaybackControls {
@@ -28,6 +33,27 @@ impl PlaybackControls {
                 this.seek_video(cx);
             }
         });
+        let speed = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(*VIDEO_SPEED_TENTHS.start()) / 10.)
+                .max(f32::from(*VIDEO_SPEED_TENTHS.end()) / 10.)
+                .step(0.1)
+                .default_value(1.)
+        });
+        let speed_subscription = cx.subscribe(&speed, |this, _, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(_) if this.theme_ui.playback.speed_adjusting => {
+                    cx.notify();
+                    return;
+                }
+                SliderEvent::Change(value) => value,
+                SliderEvent::Release(value) => {
+                    this.theme_ui.playback.speed_adjusting = false;
+                    value
+                }
+            };
+            this.queue_video_speed((value.start() * 10.).round() as u8, cx);
+        });
         Self {
             slider,
             current: None,
@@ -37,6 +63,11 @@ impl PlaybackControls {
             epoch: 0,
             monitor: None,
             _subscription: subscription,
+            speed,
+            speed_focus: cx.focus_handle().tab_stop(true),
+            speed_adjusting: false,
+            pending_speed: None,
+            _speed_subscription: speed_subscription,
         }
     }
 
@@ -46,6 +77,14 @@ impl PlaybackControls {
         self.path = None;
         self.adjusting = false;
         self.seeking = false;
+    }
+
+    pub(super) fn sync_speed(&self, value: u8, window: &mut Window, cx: &mut App) {
+        if !self.speed_adjusting && self.pending_speed.is_none() {
+            self.speed.update(cx, |slider, cx| {
+                slider.set_value(f32::from(value) / 10., window, cx);
+            });
+        }
     }
 }
 
@@ -195,6 +234,104 @@ impl Switcher {
         cx.notify();
     }
 
+    fn queue_video_speed(&mut self, speed: u8, cx: &mut Context<Self>) {
+        self.theme_ui.playback.pending_speed = Some(speed);
+        self.flush_video_speed(cx);
+        cx.notify();
+    }
+
+    pub(super) fn flush_video_speed(&mut self, cx: &mut Context<Self>) {
+        if self.operation_pending() || !self.loaded {
+            return;
+        }
+        if let Some(speed) = self.theme_ui.playback.pending_speed.take()
+            && speed != self.themes.video_speed_tenths
+        {
+            self.theme_ui.synced = false;
+            self.run_with_origin(Operation::VideoSpeed(speed), None, cx);
+        }
+    }
+
+    fn step_video_speed(&mut self, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = &self.theme_ui.playback;
+        if self.operation_pending() || !self.theme_ui.synced || controls.speed_adjusting {
+            return;
+        }
+        let current = (controls.speed.read(cx).value().start() * 10.).round() as u8;
+        let speed = current.saturating_add_signed(delta);
+        if VIDEO_SPEED_TENTHS.contains(&speed) {
+            controls.speed.update(cx, |slider, cx| {
+                slider.set_value(f32::from(speed) / 10., window, cx);
+            });
+            self.queue_video_speed(speed, cx);
+        }
+    }
+
+    pub(super) fn render_video_speed(&self, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+        let controls = &self.theme_ui.playback;
+        let tenths = (controls.speed.read(cx).value().start() * 10.).round() as u8;
+        let ring = cx.theme().ring;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_48()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w_20()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(crate::tr!("media.video_speed_value"; value = speed_label(tenths))),
+            )
+            .child(
+                div()
+                    .id("video-speed")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .track_focus(&controls.speed_focus)
+                    .key_context("VideoSpeed")
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().transparent)
+                    .focus_visible(move |style| style.border_color(ring))
+                    .on_action(cx.listener(|this, _: &DecreaseVideoSpeed, window, cx| {
+                        this.step_video_speed(-1, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &IncreaseVideoSpeed, window, cx| {
+                        this.step_video_speed(1, window, cx);
+                    }))
+                    .when(!disabled, |this| {
+                        this.capture_any_mouse_down(cx.listener(
+                            |this, event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Left {
+                                    this.theme_ui.playback.speed_adjusting = true;
+                                    this.theme_ui.playback.speed_focus.focus(window, cx);
+                                }
+                            },
+                        ))
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.theme_ui.playback.speed_adjusting = false;
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.theme_ui.playback.speed_adjusting = false;
+                            }),
+                        )
+                    })
+                    .child(
+                        Slider::new(&controls.speed)
+                            .disabled(disabled)
+                            .accessibility_label(crate::tr!("media.video_speed")),
+                    ),
+            )
+    }
+
     pub(super) fn render_video_progress(&self, disabled: bool, cx: &App) -> impl IntoElement {
         let controls = &self.theme_ui.playback;
         let current = controls
@@ -243,6 +380,10 @@ impl Switcher {
                     .child(time),
             )
     }
+}
+
+fn speed_label(tenths: u8) -> String {
+    format!("{}.{:01}×", tenths / 10, tenths % 10)
 }
 
 fn playback_time(seconds: f64) -> String {

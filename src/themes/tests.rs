@@ -896,10 +896,11 @@ fn video_sound_is_opt_in_shared_between_libraries_and_persistent() {
 }
 
 #[test]
-fn video_volume_is_independent_persistent_and_shared_between_libraries() {
+fn video_volume_and_speed_persist_and_are_shared_between_libraries() {
     use crate::media_library::Framing;
     assert_eq!(Effects::default().video_volume, 100);
     assert_eq!(ThemeSnapshot::default().video_volume, 100);
+    assert_eq!(Effects::from_saved(&json!({"effects":{"videoSpeedTenths":31}})).video_speed_tenths, 10);
     for invalid in [Value::Null, json!(-1), json!(101), json!("35"), json!(true)] {
         assert_eq!(Effects::from_saved(&json!({"effects":{"videoVolume":invalid}})).video_volume, 100);
     }
@@ -916,9 +917,11 @@ fn video_volume_is_independent_persistent_and_shared_between_libraries() {
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
     service.set_video_volume(35).unwrap();
-    assert!(scripts.lock().unwrap().is_empty(), "Volume without an active video only saves");
+    service.set_video_speed(1).unwrap();
+    assert!(scripts.lock().unwrap().is_empty(), "Video preferences without an active video only save");
     service.apply_video(movie.clone(), Framing::default()).unwrap();
     assert!(scripts.lock().unwrap().last().unwrap().contains(r#""volume":0.35"#));
+    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""playbackRate":0.1"#));
     service.set_video_muted(false).unwrap();
     service.set_effects(65, 75, true).unwrap();
     assert_eq!(service.snapshot(root.to_str().unwrap()).unwrap().video_volume, 35);
@@ -932,19 +935,24 @@ fn video_volume_is_independent_persistent_and_shared_between_libraries() {
     service.apply_video_source(movie, Framing::default(), Some(project.clone())).unwrap();
     service.set_video_muted(true).unwrap();
     service.set_video_volume(60).unwrap();
+    service.set_video_speed(30).unwrap();
     service.set_video_muted(false).unwrap();
     service.shutdown().unwrap();
     let restored = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&restored);
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.video_volume, 60);
+    assert_eq!(snapshot.video_speed_tenths, 30);
     assert!(!snapshot.video_muted);
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
     assert!(scripts.lock().unwrap().last().unwrap().contains(r#""volume":0.6"#));
+    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""playbackRate":3.0"#));
     restored.set_video_muted(true).unwrap();
     assert_eq!(restored.snapshot(root.to_str().unwrap()).unwrap().video_volume, 60);
     let before = fs::read(&state).unwrap();
     assert!(restored.set_video_volume(101).is_err());
+    assert!(restored.set_video_speed(0).is_err());
+    assert!(restored.set_video_speed(31).is_err());
     assert_eq!(fs::read(&state).unwrap(), before);
     let saved: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(saved["effects"]["videoVolume"], 60);

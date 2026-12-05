@@ -136,7 +136,8 @@ pub(super) fn build_video(path: &Path, framing: crate::media_library::Framing, e
         "image": format!("data:image/png;base64,{}", STANDARD.encode(poster.into_inner())),
         "appearance": "auto", "wallpaperFraming": framing.json(),
         "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
-            "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.},
+            "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
+            "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
     }), super::Effects { full_ui: false, ..effects }, None)?;
     Ok(format!("{}{script}", source.header()?))
 }

@@ -16,6 +16,8 @@ pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use editor::ThemeDocument;
 pub(crate) use preview::ThemePreview;
+pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
+const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -167,6 +169,7 @@ pub(crate) struct ThemeSnapshot {
     pub full_ui: bool,
     pub video_muted: bool,
     pub video_volume: u8,
+    pub video_speed_tenths: u8,
     pub status: ThemeStatus,
     pub image: Option<PathBuf>,
     pub video: Option<PathBuf>,
@@ -182,6 +185,7 @@ impl Default for ThemeSnapshot {
             full_ui: false,
             video_muted: true,
             video_volume: 100,
+            video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
             status: ThemeStatus::Off,
             image: None,
             video: None,
@@ -209,6 +213,7 @@ struct Effects {
     full_ui: bool,
     video_muted: bool,
     video_volume: u8,
+    video_speed_tenths: u8,
 }
 
 impl Default for Effects {
@@ -219,6 +224,7 @@ impl Default for Effects {
             full_ui: false,
             video_muted: true,
             video_volume: 100,
+            video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
         }
     }
 }
@@ -241,6 +247,9 @@ impl Effects {
                 full_ui: get("fullUi").as_bool().unwrap_or(defaults.full_ui),
                 video_muted: get("videoMuted").as_bool().unwrap_or(defaults.video_muted),
                 video_volume: percent(get("videoVolume")).unwrap_or(defaults.video_volume),
+                video_speed_tenths: percent(get("videoSpeedTenths"))
+                    .filter(|speed| VIDEO_SPEED_TENTHS.contains(speed))
+                    .unwrap_or(defaults.video_speed_tenths),
             };
         }
         // Previous releases stored overrides per theme. Adopt the selected
@@ -263,6 +272,7 @@ impl Effects {
             "fullUi": self.full_ui,
             "videoMuted": self.video_muted,
             "videoVolume": self.video_volume,
+            "videoSpeedTenths": self.video_speed_tenths,
         })
     }
 }
@@ -415,6 +425,7 @@ impl ThemeService {
             full_ui: library.effects.full_ui,
             video_muted: library.effects.video_muted,
             video_volume: library.effects.video_volume,
+            video_speed_tenths: library.effects.video_speed_tenths,
             image: library.image.as_ref().map(|image| image.path.clone()),
             video: library.video.as_ref().map(|video| video.path.clone()),
             library_error,
@@ -515,15 +526,23 @@ impl ThemeService {
     }
 
     pub(crate) fn set_video_muted(&self, muted: bool) -> Result<String> {
-        self.set_video_sound(Some(muted), None)
+        self.update_video_preferences(|effects| effects.video_muted = muted)?;
+        Ok(crate::tr!("media.video_sound_saved").into())
     }
 
     pub(crate) fn set_video_volume(&self, volume: u8) -> Result<String> {
         ensure!(volume <= 100, crate::tr!("media.video_volume_range"));
-        self.set_video_sound(None, Some(volume))
+        self.update_video_preferences(|effects| effects.video_volume = volume)?;
+        Ok(crate::tr!("media.video_sound_saved").into())
     }
 
-    fn set_video_sound(&self, muted: Option<bool>, volume: Option<u8>) -> Result<String> {
+    pub(crate) fn set_video_speed(&self, tenths: u8) -> Result<String> {
+        ensure!(VIDEO_SPEED_TENTHS.contains(&tenths), crate::tr!("media.video_speed_range"));
+        self.update_video_preferences(|effects| effects.video_speed_tenths = tenths)?;
+        Ok(crate::tr!("media.video_speed_saved"; value = format!("{:.1}", f64::from(tenths) / 10.)))
+    }
+
+    fn update_video_preferences(&self, update: impl FnOnce(&mut Effects)) -> Result<()> {
         let mut library = self.inner.lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
         if !library.restored {
@@ -533,11 +552,8 @@ impl ThemeService {
             library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
             library.restored = true;
         }
-        let effects = Effects {
-            video_muted: muted.unwrap_or(library.effects.video_muted),
-            video_volume: volume.unwrap_or(library.effects.video_volume),
-            ..library.effects
-        };
+        let mut effects = library.effects;
+        update(&mut effects);
         let script = if library.video.is_some() {
             library.selected.as_deref().map(|id| library.build_active(id, effects)).transpose()?
         } else { None };
@@ -551,7 +567,7 @@ impl ThemeService {
             library.save()?;
             return Err(error);
         }
-        Ok(crate::tr!("media.video_sound_saved").into())
+        Ok(())
     }
 
     pub(crate) fn import_zip(&self, directory: &str, path: &Path) -> Result<String> {

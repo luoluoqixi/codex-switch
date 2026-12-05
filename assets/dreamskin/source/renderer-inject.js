@@ -246,13 +246,15 @@
     const numeric = Number(value);
     return Number.isFinite(numeric) && numeric >= min && numeric <= max ? numeric : fallback;
   };
+  const localPlaybackRate = (value) => numberIn(value, 0.1, 3, 1);
   const videoConfig = {
     mediaType: rawMedia.type === "video" ? "video" : "image",
     transport: rawMedia.transport === "poster" ? "poster" : "video",
     posterTime: numberIn(rawMedia.posterTime, 0, 7200, 2),
     mediaMime: typeof rawMedia.mime === "string" ? rawMedia.mime : null,
     mediaSize: Number.isSafeInteger(rawMedia.size) ? rawMedia.size : -1,
-    playbackRate: numberIn(rawMedia.playbackRate, 0.25, 2, 1),
+    playbackRate: rawMedia.localFile ? localPlaybackRate(rawMedia.playbackRate)
+      : numberIn(rawMedia.playbackRate, 0.25, 2, 1),
     muted: rawMedia.muted !== false,
     volume: numberIn(rawMedia.volume, 0, 1, 1),
     streamUrl: typeof rawMedia.streamUrl === "string" ? rawMedia.streamUrl : null,
@@ -977,12 +979,14 @@
     THEME.userTransparency = next.userTransparency;
     videoConfig.muted = next.media.muted !== false;
     videoConfig.volume = numberIn(next.media.volume, 0, 1, 1);
+    videoConfig.playbackRate = localPlaybackRate(next.media.playbackRate);
     videoConfig.wallpaperReveal = numberIn(next.media.opacity, 0, 1, 1);
     confirmAudioPlayback = !videoConfig.muted;
     const state = window[STATE_KEY];
     state.revision = revision;
     Object.assign(state.config, {
       muted: videoConfig.muted, volume: videoConfig.volume,
+      playbackRate: videoConfig.playbackRate,
       wallpaperReveal: videoConfig.wallpaperReveal,
     });
     state.playbackReady = null;
@@ -1158,6 +1162,9 @@
     if (media.volume !== videoConfig.volume) media.volume = videoConfig.volume;
     const shouldLoop = !videoConfig.streamUrl;
     if (media.loop !== shouldLoop) media.loop = shouldLoop;
+    if (rawMedia.localFile && media.defaultPlaybackRate !== videoConfig.playbackRate) {
+      media.defaultPlaybackRate = videoConfig.playbackRate;
+    }
     if (media.playbackRate !== videoConfig.playbackRate) media.playbackRate = videoConfig.playbackRate;
     if (mediaUrl && media.src !== mediaUrl) {
       media.src = mediaUrl;

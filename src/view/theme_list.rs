@@ -155,6 +155,7 @@ impl Switcher {
             && self.themes.full_ui == snapshot.full_ui
             && self.themes.video_muted == snapshot.video_muted
             && self.themes.video_volume == snapshot.video_volume
+            && self.themes.video_speed_tenths == snapshot.video_speed_tenths
             && self.themes.themes == snapshot.themes;
         if unchanged && self.theme_ui.synced {
             return;
@@ -209,6 +210,7 @@ impl Switcher {
                             slider.set_value(this.themes.video_volume as f32, window, cx)
                         });
                     }
+                    this.theme_ui.playback.sync_speed(this.themes.video_speed_tenths, window, cx);
                     this.theme_ui.synced = true;
                     cx.notify();
                 });
@@ -223,6 +225,7 @@ impl Switcher {
         }
         let Some((panel, wallpaper, full_ui)) = self.take_pending_theme_effects(cx) else {
             self.flush_video_volume(cx);
+            self.flush_video_speed(cx);
             return;
         };
         self.run_with_origin(Operation::ThemeEffects(panel, wallpaper, full_ui), None, cx);
@@ -634,14 +637,33 @@ impl Switcher {
             .child(self.render_theme_actions(cx)).into_any_element()
     }
 
+    fn selected_theme(&self) -> Option<&ThemeEntry> {
+        self.themes
+            .themes
+            .iter()
+            .find(|theme| Some(&theme.id) == self.theme_ui.selected.as_ref())
+    }
+
+    pub(super) fn theme_selection_status(&self) -> String {
+        let media = &self.theme_ui.media;
+        if media.mode != crate::media_library::MediaMode::Themes {
+            return media.selected().map_or_else(
+                || crate::tr!("media.select_first").into(),
+                |entry| crate::tr!("theme_panel.selected"; name = entry.name),
+            );
+        }
+        if self.theme_ui.multi_select {
+            return crate::tr!("theme_panel.selected_count"; count = self.theme_ui.checked.len());
+        }
+        self.selected_theme().map_or_else(
+            || crate::tr!("theme_panel.select_first").into(),
+            |theme| crate::tr!("theme_panel.selected"; name = theme.name),
+        )
+    }
+
     fn render_theme_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.operation_pending() || !self.loaded;
         let effects_disabled = disabled || self.themes.selected.is_none() || !self.theme_ui.synced;
-        let selected = self
-            .themes
-            .themes
-            .iter()
-            .find(|theme| Some(&theme.id) == self.theme_ui.selected.as_ref());
         div()
             .flex()
             .flex_col()
@@ -651,14 +673,6 @@ impl Switcher {
             .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(div().truncate().child(if self.theme_ui.multi_select {
-                crate::tr!("theme_panel.selected_count"; count = self.theme_ui.checked.len())
-            } else {
-                selected.map_or_else(
-                    || crate::tr!("theme_panel.select_first").into(),
-                    |theme| crate::tr!("theme_panel.selected"; name = theme.name),
-                )
-            }))
             .child(
                 div()
                     .flex()
@@ -672,7 +686,7 @@ impl Switcher {
                             .disabled(
                                 disabled
                                     || self.theme_ui.multi_select
-                                    || selected.is_none()
+                                    || self.selected_theme().is_none()
                                     || self.theme_ui.selected == self.themes.selected,
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
