@@ -5,6 +5,7 @@
 
 mod animation;
 mod app_assets;
+mod appearance;
 mod desktop;
 mod i18n;
 mod library_order;
@@ -94,6 +95,7 @@ fn main() -> anyhow::Result<()> {
     let store = store::Store::new(config_directory(options.config_directory)?);
     i18n::set_language(store.initialize_language()?);
     let animation_effects = store.animation_effects().unwrap_or_default();
+    let appearance = store.appearance().unwrap_or_default();
     let startup_page = store.startup_page().unwrap_or_default();
     // Windows otherwise quits when its last window closes, even if a tray icon
     // and application-owned state are still alive. Debug and release share this.
@@ -106,6 +108,7 @@ fn main() -> anyhow::Result<()> {
     app.run(move |cx| {
         init(cx);
         animation::apply(animation_effects, cx);
+        appearance::apply(appearance, cx);
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
         view::bind_keys(cx);

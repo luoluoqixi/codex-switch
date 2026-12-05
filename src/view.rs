@@ -680,6 +680,11 @@ impl Switcher {
                         {
                             crate::animation::apply(snapshot.settings.animation_effects, cx);
                         }
+                        if !this.loaded
+                            || this.snapshot.settings.appearance != snapshot.settings.appearance
+                        {
+                            crate::appearance::apply(snapshot.settings.appearance, cx);
+                        }
                         this.profile_order.apply(&mut snapshot.profiles);
                         if !snapshot
                             .profiles

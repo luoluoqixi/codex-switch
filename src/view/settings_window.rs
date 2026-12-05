@@ -2,6 +2,7 @@ use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
 mod thumbnail_cache;
 use crate::animation::AnimationEffects;
+use crate::appearance::Appearance;
 use crate::i18n::Language;
 use gpui_kit::component::{
     radio::{Radio, RadioGroup},
@@ -58,6 +59,7 @@ pub(super) struct SettingsForm {
     exit_on_close: bool,
     auto_check_updates: bool,
     language: Language,
+    appearance: Appearance,
     animation_effects: AnimationEffects,
     startup_page: MainPanel,
     resetting_window_size: bool,
@@ -78,6 +80,7 @@ impl SettingsForm {
             exit_on_close: settings.exit_on_close,
             auto_check_updates: settings.auto_check_updates,
             language: settings.language,
+            appearance: settings.appearance,
             animation_effects: settings.animation_effects,
             startup_page: settings.startup_page,
             resetting_window_size: false,
@@ -203,6 +206,7 @@ impl AuxiliaryWindow {
                     .to_string();
                 let settings = Settings {
                     language: form.language,
+                    appearance: form.appearance,
                     animation_effects: form.animation_effects,
                     video_progress_interval,
                     startup_page: form.startup_page,
@@ -427,6 +431,30 @@ impl AuxiliaryWindow {
                     })))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.language_help")))
+                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.appearance")))
+                .child(RadioGroup::new("appearance").layout(Axis::Horizontal)
+                    .selected_index(Some(match form.appearance {
+                        Appearance::System => 0,
+                        Appearance::Light => 1,
+                        Appearance::Dark => 2,
+                    }))
+                    .children([
+                        Radio::new("appearance-system").label(crate::tr!("settings_window.appearance_system")),
+                        Radio::new("appearance-light").label(crate::tr!("settings_window.appearance_light")),
+                        Radio::new("appearance-dark").label(crate::tr!("settings_window.appearance_dark")),
+                    ])
+                    .disabled(busy)
+                    .on_change(cx.listener(|this, index, _, cx| {
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.appearance = match *index {
+                                1 => Appearance::Light,
+                                2 => Appearance::Dark,
+                                _ => Appearance::System,
+                            };
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })))
                 .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.animation_effects")))
                 .child(RadioGroup::new("animation-effects").layout(Axis::Horizontal)
                     .selected_index(Some(match form.animation_effects {

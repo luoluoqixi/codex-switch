@@ -1,5 +1,80 @@
 use super::*;
 use gpui_kit::component::{WindowExt, scroll::ScrollableElement};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct FolderFilter {
+    selected: Option<PathBuf>,
+    matches: Vec<usize>,
+}
+
+impl FolderFilter {
+    pub(super) fn matches(&self) -> Option<&[usize]> {
+        self.selected.as_ref().map(|_| self.matches.as_slice())
+    }
+
+    pub(super) fn update(&mut self, snapshot: &MediaSnapshot, mode: MediaMode) {
+        self.matches.clear();
+        let Some(root) = &self.selected else { return };
+        if !snapshot.file_sources(mode).contains(root) {
+            self.selected = None;
+            return;
+        }
+        self.matches.extend(snapshot.entries(mode).iter().enumerate().filter_map(
+            |(index, entry)| entry.path.starts_with(root).then_some(index),
+        ));
+    }
+}
+
+fn folder_labels(paths: &[PathBuf]) -> Vec<String> {
+    let names: Vec<_> = paths
+        .iter()
+        .map(|path| path.file_name().map_or_else(|| display_path(path), |name| {
+            name.to_string_lossy().into_owned()
+        }))
+        .collect();
+    let mut counts = BTreeMap::new();
+    for name in &names {
+        *counts.entry(name.to_lowercase()).or_insert(0) += 1;
+    }
+    let mut used: BTreeSet<_> = counts.keys().cloned().collect();
+    let mut numbers = BTreeMap::new();
+    names.into_iter().map(|name| {
+        let key = name.to_lowercase();
+        if counts[&key] == 1 {
+            return name;
+        }
+        let number = numbers.entry(key).or_insert(0);
+        loop {
+            *number += 1;
+            let label = format!("{name} ({number})");
+            if used.insert(label.to_lowercase()) {
+                return label;
+            }
+        }
+    }).collect()
+}
+
+impl MediaPanel {
+    pub(super) fn source_filter(&self, mode: MediaMode) -> Option<&Path> {
+        match mode {
+            MediaMode::Images => self.image_sources.selected.as_deref(),
+            MediaMode::Videos => self.video_sources.selected.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_source_filter(&mut self, mode: MediaMode, source: Option<PathBuf>) {
+        let filter = match mode {
+            MediaMode::Images => &mut self.image_sources,
+            MediaMode::Videos => &mut self.video_sources,
+            _ => return,
+        };
+        filter.selected = source;
+        filter.update(&self.snapshot, mode);
+        self.checked.clear();
+    }
+}
 
 #[derive(Clone)]
 enum SourceTarget {
@@ -15,6 +90,75 @@ struct SourceManager {
 }
 
 impl Switcher {
+    pub(super) fn render_source_filter(
+        &self,
+        mode: MediaMode,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let media = &self.theme_ui.media;
+        let paths = media.snapshot.file_sources(mode);
+        let labels = folder_labels(paths);
+        let selected = media.source_filter(mode);
+        let all = crate::tr!("media.source_filter_all");
+        let folder = paths.iter().position(|path| Some(path.as_path()) == selected)
+            .map_or(all, |index| labels[index].as_str());
+        let label = crate::tr!("media.source_filter"; folder = folder);
+        let tooltip = selected.map_or_else(|| label.clone(), display_path);
+        let choices: Vec<_> = std::iter::once((None, all.to_owned()))
+            .chain(paths.iter().cloned().map(Some).zip(labels))
+            .collect();
+        let selected = selected.map(Path::to_owned);
+        let owner = cx.entity().downgrade();
+        Button::new("media-source-filter")
+            .outline()
+            .small()
+            .max_w_48()
+            .label(label)
+            .tooltip(tooltip)
+            .icon(IconName::ChevronDown)
+            .disabled(disabled || paths.is_empty())
+            .dropdown_menu(move |mut menu, _, _| {
+                for (source, label) in &choices {
+                    let checked = source == &selected;
+                    let item = if let Some(path) = source {
+                        let detail = display_path(path);
+                        let text = label.clone();
+                        PopupMenuItem::element(move |_, _| {
+                            let detail = detail.clone();
+                            div()
+                                .id("source-filter-label")
+                                .flex_1()
+                                .min_w_0()
+                                .max_w(rems(15.))
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+                                })
+                                .child(text.clone())
+                        })
+                    } else {
+                        PopupMenuItem::new(label.clone())
+                    };
+                    let owner = owner.clone();
+                    let source = source.clone();
+                    menu = menu.item(item.checked(checked).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if this.operation_pending() || this.theme_ui.media.busy {
+                                return;
+                            }
+                            let media = &mut this.theme_ui.media;
+                            if media.mode == mode && media.source_filter(mode) != source.as_deref() {
+                                media.set_source_filter(mode, source.clone());
+                                this.media_filter_changed(cx);
+                            }
+                        });
+                    }));
+                }
+                menu
+            })
+    }
+
     pub(super) fn manage_media_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_pending() || self.theme_ui.media.busy || window.has_active_dialog(cx) {
             return;

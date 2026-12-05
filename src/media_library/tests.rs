@@ -11,20 +11,64 @@ fn deletion_checks_the_complete_batch_and_only_accepts_library_files() {
     let second = extra.join("two.jpg");
     let outside = temp.path().join("outside.png");
     let video = images.join("movie.mp4");
-    for path in [&first, &second, &outside, &video] { fs::write(path, b"keep").unwrap(); }
+    for path in [&first, &second, &outside, &video] {
+        fs::write(path, b"keep").unwrap();
+    }
     let library = MediaLibrary::new(temp.path().join("preferences.json"));
     library.set_source(MediaMode::Images, extra, true).unwrap();
     let configured = images.to_str().unwrap();
-    let valid = library.deletion_paths(MediaMode::Images, configured, &[first.clone(), second.clone(), first.clone()]).unwrap();
-    assert_eq!(valid, vec![fs::canonicalize(&first).unwrap(), fs::canonicalize(&second).unwrap()]);
+    let valid = library
+        .deletion_paths(
+            MediaMode::Images,
+            configured,
+            &[first.clone(), second.clone(), first.clone()],
+        )
+        .unwrap();
+    assert_eq!(
+        valid,
+        vec![
+            fs::canonicalize(&first).unwrap(),
+            fs::canonicalize(&second).unwrap()
+        ]
+    );
     for invalid in [&outside, &video, &images, &images.join("missing.png")] {
-        assert!(library.deletion_paths(MediaMode::Images, configured, &[first.clone(), invalid.clone()]).is_err());
+        assert!(
+            library
+                .deletion_paths(
+                    MediaMode::Images,
+                    configured,
+                    &[first.clone(), invalid.clone()]
+                )
+                .is_err()
+        );
         assert!(first.is_file());
     }
-    assert!(library.deletion_paths(MediaMode::WallpaperEngine, configured, std::slice::from_ref(&video)).is_err());
-    assert!(library.deletion_paths(MediaMode::Themes, configured, std::slice::from_ref(&first)).is_err());
-    assert!(library.deletion_paths(MediaMode::Images, configured, &[]).is_err());
-    assert_eq!(library.deletion_paths(MediaMode::Videos, configured, std::slice::from_ref(&video)).unwrap().len(), 1);
+    assert!(
+        library
+            .deletion_paths(
+                MediaMode::WallpaperEngine,
+                configured,
+                std::slice::from_ref(&video)
+            )
+            .is_err()
+    );
+    assert!(
+        library
+            .deletion_paths(MediaMode::Themes, configured, std::slice::from_ref(&first))
+            .is_err()
+    );
+    assert!(
+        library
+            .deletion_paths(MediaMode::Images, configured, &[])
+            .is_err()
+    );
+    assert_eq!(
+        library
+            .deletion_paths(MediaMode::Videos, configured, std::slice::from_ref(&video))
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(second.is_file());
 }
 
@@ -49,12 +93,21 @@ fn scanning_recurses_deduplicates_overlaps_and_keeps_video_separate() {
     assert_eq!(snapshot.videos.len(), 1);
     assert_eq!(snapshot.videos[0].bytes, Some(5));
     let metadata = fs::metadata(images.join("movie.mp4")).unwrap();
-    assert_eq!(snapshot.videos[0].modified, crate::library_order::timestamp(metadata.modified()));
-    assert_eq!(snapshot.videos[0].created, crate::library_order::timestamp(metadata.created()));
+    assert_eq!(
+        snapshot.videos[0].modified,
+        crate::library_order::timestamp(metadata.modified())
+    );
+    assert_eq!(
+        snapshot.videos[0].created,
+        crate::library_order::timestamp(metadata.created())
+    );
     let video_preview = snapshot.videos[0].preview.as_ref().unwrap();
     assert!(video_preview.is_video());
     assert_eq!(video_preview.library(), MediaMode::Videos);
-    assert_eq!(snapshot.images[0].preview.as_ref().unwrap().library(), MediaMode::Images);
+    assert_eq!(
+        snapshot.images[0].preview.as_ref().unwrap().library(),
+        MediaMode::Images
+    );
     assert_eq!(snapshot.sources(MediaMode::Images).len(), 1);
     library
         .set_source(MediaMode::Images, temp.path().join("images/sub"), false)
@@ -71,10 +124,22 @@ fn scanning_recurses_deduplicates_overlaps_and_keeps_video_separate() {
 #[test]
 fn startup_mode_uses_the_active_background_kind() {
     assert_eq!(MediaMode::from_selection(None), MediaMode::Themes);
-    assert_eq!(MediaMode::from_selection(Some("E:/Themes/one")), MediaMode::Themes);
-    assert_eq!(MediaMode::from_selection(Some("image:E:/Pictures/background.png")), MediaMode::Images);
-    assert_eq!(MediaMode::from_selection(Some("video:E:/Movies/background.mp4")), MediaMode::Videos);
-    assert_eq!(MediaMode::from_selection(Some("wallpaper-engine:12345")), MediaMode::WallpaperEngine);
+    assert_eq!(
+        MediaMode::from_selection(Some("E:/Themes/one")),
+        MediaMode::Themes
+    );
+    assert_eq!(
+        MediaMode::from_selection(Some("image:E:/Pictures/background.png")),
+        MediaMode::Images
+    );
+    assert_eq!(
+        MediaMode::from_selection(Some("video:E:/Movies/background.mp4")),
+        MediaMode::Videos
+    );
+    assert_eq!(
+        MediaMode::from_selection(Some("wallpaper-engine:12345")),
+        MediaMode::WallpaperEngine
+    );
 }
 
 #[test]
@@ -106,12 +171,23 @@ fn framing_and_sources_survive_reopening_and_keep_unknown_preferences() {
         Framing::from_json(&json!({"x": -1, "zoom": 9})),
         Framing::default()
     );
-    let contain = Framing { contain: true, ..frame };
+    let contain = Framing {
+        contain: true,
+        ..frame
+    };
     library.save_framing(&image, contain).unwrap();
     let reloaded = library.read().unwrap();
-    assert_eq!(Framing::from_json(&reloaded["framing"][framing_key(&image)]), contain);
-    assert_eq!(Framing::from_json(&json!({"mode":"contain", "zoom":9, "x":-1, "y":2})),
-        Framing { contain: true, ..Default::default() });
+    assert_eq!(
+        Framing::from_json(&reloaded["framing"][framing_key(&image)]),
+        contain
+    );
+    assert_eq!(
+        Framing::from_json(&json!({"mode":"contain", "zoom":9, "x":-1, "y":2})),
+        Framing {
+            contain: true,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]
@@ -122,19 +198,44 @@ fn wallpaper_video_resolves_only_the_declared_local_video() {
     let video = project.join("assets/background.mp4");
     fs::write(&video, b"video").unwrap();
     let metadata = project.join("project.json");
-    fs::write(&metadata, "\u{feff}{\"type\":\"Video\",\"file\":\"assets\\\\background.mp4\"}").unwrap();
-    assert_eq!(wallpaper_video(&project).unwrap(), fs::canonicalize(&video).unwrap());
-    let entry = MediaEntry { path: project.clone(), name: "Video".into(), kind: "video".into(), preview: None, dimensions: None, bytes: None, modified: 0, created: 0 };
+    fs::write(
+        &metadata,
+        "\u{feff}{\"type\":\"Video\",\"file\":\"assets\\\\background.mp4\"}",
+    )
+    .unwrap();
+    assert_eq!(
+        wallpaper_video(&project).unwrap(),
+        fs::canonicalize(&video).unwrap()
+    );
+    let entry = MediaEntry {
+        path: project.clone(),
+        name: "Video".into(),
+        kind: "video".into(),
+        preview: None,
+        dimensions: None,
+        bytes: None,
+        modified: 0,
+        created: 0,
+    };
     assert!(entry.can_apply(MediaMode::WallpaperEngine));
-    assert_eq!(entry.playback_path(MediaMode::WallpaperEngine).unwrap(), fs::canonicalize(&video).unwrap());
+    assert_eq!(
+        entry.playback_path(MediaMode::WallpaperEngine).unwrap(),
+        fs::canonicalize(&video).unwrap()
+    );
     for (kind, file) in [
-        ("scene", "assets/background.mp4"), ("web", "assets/background.mp4"),
-        ("video", "../outside.mp4"), ("video", "assets/missing.mp4"), ("video", ""),
+        ("scene", "assets/background.mp4"),
+        ("web", "assets/background.mp4"),
+        ("video", "../outside.mp4"),
+        ("video", "assets/missing.mp4"),
+        ("video", ""),
     ] {
         fs::write(&metadata, json!({"type":kind,"file":file}).to_string()).unwrap();
         assert!(wallpaper_video(&project).is_err(), "{kind}: {file}");
     }
-    let scene = MediaEntry { kind: "scene".into(), ..entry };
+    let scene = MediaEntry {
+        kind: "scene".into(),
+        ..entry
+    };
     assert!(!scene.can_apply(MediaMode::WallpaperEngine));
     assert!(scene.playback_path(MediaMode::WallpaperEngine).is_err());
 }
@@ -188,10 +289,56 @@ fn workshop_projects_use_metadata_not_embedded_media_and_find_secondary_librarie
     assert_eq!(projects[0].kind, "scene");
     assert_eq!(projects[0].bytes, None);
     assert!(safe_child(&project, "../outside.mp4").is_err());
-    fs::write(project.join("project.json"), r#"{"title":"Video","type":"video","file":"loop.mp4"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"title":"Video","type":"video","file":"loop.mp4"}"#,
+    )
+    .unwrap();
     let projects = scan_wallpapers(&[project.parent().unwrap().to_owned()], &mut warnings);
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].bytes, Some(4));
+}
+
+#[test]
+fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let workshop = temp.path().join("431960");
+    for (id, kind, file, has_package) in [
+        ("1", "Scene", "scene.json", true),
+        ("2", "scene", "scene.json", false),
+        ("3", "web", "index.html", true),
+        ("4", "scene", "../scene.json", true),
+    ] {
+        let project = workshop.join(id);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("project.json"),
+            json!({
+                "title": "Workshop wallpaper", "type": kind, "file": file, "preview": "preview.gif"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(project.join("preview.gif"), b"preview").unwrap();
+        if has_package {
+            fs::write(project.join("scene.pkg"), b"scene").unwrap();
+        }
+    }
+
+    let mut warnings = vec![];
+    let projects = scan_wallpapers(std::slice::from_ref(&workshop), &mut warnings);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Invalid wallpaper media path"));
+    let [scene] = projects.as_slice() else {
+        panic!("Expected one packed scene");
+    };
+    assert_eq!(scene.path, fs::canonicalize(workshop.join("1")).unwrap());
+    assert_eq!(scene.kind, "scene");
+    assert_eq!(
+        scene.preview.as_ref().unwrap().path(),
+        scene.path.join("preview.gif")
+    );
+    assert!(!scene.can_apply(MediaMode::WallpaperEngine));
 }
 
 #[test]

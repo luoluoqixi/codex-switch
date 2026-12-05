@@ -132,6 +132,7 @@ pub(crate) struct MediaSnapshot {
     pub wallpapers: Vec<MediaEntry>,
     pub sources: BTreeMap<String, Vec<PathBuf>>,
     pub default_sources: BTreeMap<String, Vec<PathBuf>>,
+    file_sources: BTreeMap<String, Vec<PathBuf>>,
     pub framing: BTreeMap<String, Framing>,
     pub warnings: BTreeMap<String, Vec<String>>,
 }
@@ -151,6 +152,9 @@ impl MediaSnapshot {
         self.default_sources
             .get(mode.key())
             .map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn file_sources(&self, mode: MediaMode) -> &[PathBuf] {
+        self.file_sources.get(mode.key()).map_or(&[], Vec::as_slice)
     }
     pub(crate) fn warnings(&self, mode: MediaMode) -> &[String] {
         self.warnings.get(mode.key()).map_or(&[], Vec::as_slice)
@@ -361,14 +365,21 @@ impl MediaLibrary {
             roots.extend_from_slice(snapshot.sources(mode));
             let mut entries = Vec::new();
             let mut seen = BTreeSet::new();
+            let mut file_sources = Vec::new();
             for root in roots {
+                // Use the same canonical paths as the entries when filtering by source.
+                let resolved = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+                if file_sources.contains(&resolved) {
+                    continue;
+                }
+                file_sources.push(resolved.clone());
                 if !root.exists()
                     && configured.trim().is_empty()
                     && root == default_directory(mode, "")?
                 {
                     continue;
                 }
-                if let Err(error) = scan_files(&root, mode, &mut seen, &mut entries) {
+                if let Err(error) = scan_files(&resolved, mode, &mut seen, &mut entries) {
                     snapshot
                         .warnings
                         .entry(mode.key().into())
@@ -376,6 +387,7 @@ impl MediaLibrary {
                         .push(format!("{}: {error:#}", root.display()));
                 }
             }
+            snapshot.file_sources.insert(mode.key().into(), file_sources);
             sort_entries(&mut entries);
             if mode == MediaMode::Images {
                 snapshot.images = entries;
@@ -657,12 +669,21 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
                     return Ok(None);
                 }
                 // One project is one wallpaper; never list the scene's embedded loop videos.
-                let media = safe_child(
-                    &path,
-                    raw["file"]
-                        .as_str()
-                        .unwrap_or(if kind == "scene" { "scene.pkg" } else { "" }),
-                )?;
+                let declared_file = raw["file"]
+                    .as_str()
+                    .unwrap_or(if kind == "scene" { "scene.pkg" } else { "" });
+                let media = match safe_child(&path, declared_file) {
+                    // Published scenes can retain their unpacked entry in project.json.
+                    Err(error)
+                        if kind == "scene"
+                            && declared_file != "scene.pkg"
+                            && error.downcast_ref::<std::io::Error>()
+                                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        safe_child(&path, "scene.pkg")?
+                    }
+                    result => result?,
+                };
                 if !media.is_file() {
                     return Ok(None);
                 }

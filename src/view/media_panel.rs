@@ -18,6 +18,33 @@ fn display_path(path: &Path) -> String {
         .unwrap_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WorkshopFilter {
+    #[default]
+    All,
+    Video,
+    Scene,
+    Web,
+}
+
+impl WorkshopFilter {
+    const OPTIONS: [Self; 4] = [Self::All, Self::Video, Self::Scene, Self::Web];
+
+    fn kind(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Video => Some("video"),
+            Self::Scene => Some("scene"),
+            Self::Web => Some("web"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        self.kind()
+            .unwrap_or_else(|| crate::tr!("media.workshop_filter_all"))
+    }
+}
+
 pub(super) struct MediaPanel {
     pub(super) mode: MediaMode,
     library: MediaLibrary,
@@ -33,6 +60,10 @@ pub(super) struct MediaPanel {
     initial_mode_pending: bool,
     cache_busy: bool,
     hovered_workshop_preview: Option<PathBuf>,
+    workshop_filter: WorkshopFilter,
+    workshop_matches: Vec<usize>,
+    image_sources: sources::FolderFilter,
+    video_sources: sources::FolderFilter,
     multi_select: bool,
     checked: BTreeSet<String>,
 }
@@ -53,19 +84,51 @@ impl MediaPanel {
             initial_mode_pending: true,
             cache_busy: false,
             hovered_workshop_preview: None,
+            workshop_filter: WorkshopFilter::default(),
+            workshop_matches: Vec::new(),
+            image_sources: Default::default(),
+            video_sources: Default::default(),
             multi_select: false,
             checked: BTreeSet::new(),
         }
     }
-    fn entries(&self) -> &[MediaEntry] {
-        self.snapshot.entries(self.mode)
+    fn entries(&self) -> impl ExactSizeIterator<Item = &MediaEntry> {
+        let entries = self.snapshot.entries(self.mode);
+        let matches = match self.mode {
+            MediaMode::Images => self.image_sources.matches(),
+            MediaMode::Videos => self.video_sources.matches(),
+            MediaMode::WallpaperEngine if self.workshop_filter != WorkshopFilter::All => {
+                Some(self.workshop_matches.as_slice())
+            }
+            _ => None,
+        };
+        (0..matches.map_or(entries.len(), <[usize]>::len))
+            .map(move |index| &entries[matches.map_or(index, |matches| matches[index])])
     }
     pub(super) fn selected(&self) -> Option<&MediaEntry> {
         let selected = self.selected.get(&(self.mode as u8))?;
         self.entries()
-            .iter()
             .find(|entry| entry.path.to_string_lossy() == selected.as_str())
     }
+
+    fn set_workshop_filter(&mut self, filter: WorkshopFilter) {
+        self.workshop_filter = filter;
+        self.update_workshop_matches();
+    }
+
+    fn update_workshop_matches(&mut self) {
+        self.workshop_matches.clear();
+        if let Some(kind) = self.workshop_filter.kind() {
+            self.workshop_matches.extend(
+                self.snapshot
+                    .wallpapers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| (entry.kind == kind).then_some(index)),
+            );
+        }
+    }
+
     pub(super) fn sort(&mut self, order: crate::library_order::LibraryOrder) {
         for entries in [
             &mut self.snapshot.images,
@@ -81,6 +144,9 @@ impl MediaPanel {
                 )
             });
         }
+        self.update_workshop_matches();
+        self.image_sources.update(&self.snapshot, MediaMode::Images);
+        self.video_sources.update(&self.snapshot, MediaMode::Videos);
     }
 }
 
@@ -140,10 +206,16 @@ impl Switcher {
         if mode == MediaMode::Themes {
             self.select_applied_theme();
         } else if let Some(path) = self.themes.media_path() {
-            self.theme_ui
-                .media
-                .selected
+            let media = &mut self.theme_ui.media;
+            media.selected
                 .insert(mode as u8, path.to_string_lossy().into_owned());
+            if media.selected().is_none() {
+                match mode {
+                    MediaMode::Images | MediaMode::Videos => media.set_source_filter(mode, None),
+                    MediaMode::WallpaperEngine => media.set_workshop_filter(WorkshopFilter::All),
+                    MediaMode::Themes => {}
+                }
+            }
         }
         self.refresh_media(cx);
         self.scroll_to_selected_theme();
@@ -195,7 +267,8 @@ impl Switcher {
         } else {
             self.theme_ui
                 .media
-                .entries()
+                .snapshot
+                .entries(mode)
                 .iter()
                 .filter_map(|e| e.preview.clone())
                 .collect()
@@ -283,8 +356,7 @@ impl Switcher {
                     Ok(snapshot) => {
                         media.snapshot = snapshot;
                         media.sort(this.theme_ui.order);
-                        let present: BTreeSet<_> =
-                            media.entries().iter().map(MediaEntry::id).collect();
+                        let present: BTreeSet<_> = media.entries().map(MediaEntry::id).collect();
                         media.checked.retain(|id| present.contains(id));
                         media.loaded = true;
                         media.error.clear();
@@ -348,7 +420,6 @@ impl Switcher {
                 .theme_ui
                 .media
                 .entries()
-                .iter()
                 .position(|e| e.path == entry.path)
         {
             self.theme_ui
@@ -356,6 +427,16 @@ impl Switcher {
                 .scroll
                 .scroll_to_item(ix / self.theme_columns(), ScrollStrategy::Nearest);
         }
+    }
+
+    fn media_filter_changed(&self, cx: &mut Context<Self>) {
+        let media = &self.theme_ui.media;
+        if media.selected().is_some() {
+            self.scroll_to_selected_media();
+        } else if media.entries().len() > 0 {
+            media.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+        }
+        cx.notify();
     }
 
     pub(super) fn render_library_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -563,17 +644,23 @@ impl Switcher {
 
     fn media_move(&mut self, direction: isize, cx: &mut Context<Self>) {
         let media = &mut self.theme_ui.media;
-        if media.entries().is_empty() {
+        let count = media.entries().len();
+        if count == 0 {
             return;
         }
-        let ix = media
+        let selected = media
             .selected()
-            .and_then(|entry| media.entries().iter().position(|e| e.path == entry.path))
-            .unwrap_or(0);
-        let next = ix
-            .saturating_add_signed(direction)
-            .min(media.entries().len() - 1);
-        let id = media.entries()[next].id();
+            .and_then(|entry| media.entries().position(|e| e.path == entry.path));
+        let next = match selected {
+            Some(index) => index.saturating_add_signed(direction).min(count - 1),
+            None if direction == isize::MAX => count - 1,
+            None => 0,
+        };
+        let id = media
+            .entries()
+            .nth(next)
+            .expect("visible media index")
+            .id();
         media.selected.insert(media.mode as u8, id);
         self.scroll_to_selected_media();
         cx.notify();
@@ -865,12 +952,50 @@ impl Switcher {
         .detach();
     }
 
+    fn render_workshop_filter(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.theme_ui.media.workshop_filter;
+        let view = cx.entity().downgrade();
+        Button::new("workshop-type-filter")
+            .outline()
+            .small()
+            .label(crate::tr!("media.workshop_filter"; kind = filter.label()))
+            .icon(IconName::ChevronDown)
+            .disabled(disabled)
+            .dropdown_menu(move |mut menu, _, _| {
+                for choice in WorkshopFilter::OPTIONS {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(choice.label())
+                            .checked(choice == filter)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    let media = &mut this.theme_ui.media;
+                                    if media.mode != MediaMode::WallpaperEngine
+                                        || media.workshop_filter == choice
+                                    {
+                                        return;
+                                    }
+                                    media.set_workshop_filter(choice);
+                                    media.hovered_workshop_preview = None;
+                                    this.media_filter_changed(cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     pub(super) fn render_media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let media = &self.theme_ui.media;
         let mode = media.mode;
         let disabled = self.operation_pending() || media.busy;
         let (grid, columns, list_height, grid_height, size) = self.media_geometry();
         let count = media.entries().len();
+        let no_workshop_matches = mode == MediaMode::WallpaperEngine
+            && count == 0
+            && !media.snapshot.wallpapers.is_empty();
+        let no_source_matches = count == 0 && media.source_filter(mode).is_some();
         let entity = cx.entity();
         let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
         let error = if !media.error.is_empty() {
@@ -911,6 +1036,10 @@ impl Switcher {
                         matches!(mode, MediaMode::Images | MediaMode::Videos)
                             .then(|| self.render_media_selection(disabled, cx)),
                     )
+                    .children((mode == MediaMode::WallpaperEngine)
+                        .then(|| self.render_workshop_filter(disabled, cx)))
+                    .children(matches!(mode, MediaMode::Images | MediaMode::Videos)
+                        .then(|| self.render_source_filter(mode, disabled, cx)))
                     .child(self.render_theme_sort(cx))
                     .child(self.render_source_button(disabled, cx))
                     .children((mode != MediaMode::WallpaperEngine)
@@ -984,10 +1113,14 @@ impl Switcher {
                             .gap_2()
                             .child(if media.busy {
                                 crate::tr!("media.loading")
+                            } else if no_workshop_matches {
+                                crate::tr!("media.workshop_filter_empty")
+                            } else if no_source_matches {
+                                crate::tr!("media.source_filter_empty")
                             } else {
                                 crate::tr!("media.empty")
                             })
-                            .child(
+                            .children((!no_workshop_matches && !no_source_matches).then(|| {
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
@@ -995,8 +1128,8 @@ impl Switcher {
                                         crate::tr!("media.steam_help")
                                     } else {
                                         crate::tr!("media.empty_help")
-                                    }),
-                            )
+                                    })
+                            }))
                             .into_any_element()
                     } else {
                         uniform_list(
@@ -1022,8 +1155,8 @@ impl Switcher {
                                                     list_height + 0.5
                                                 }))
                                                 .children(
-                                                    this.theme_ui.media.entries()[row * columns..]
-                                                        .iter()
+                                                    this.theme_ui.media.entries()
+                                                        .skip(row * columns)
                                                         .take(columns)
                                                         .map(|entry| {
                                                             this.render_media_item(

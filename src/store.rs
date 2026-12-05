@@ -68,6 +68,7 @@ impl StartupPage {
 #[derive(Clone)]
 pub(crate) struct Settings {
     pub language: crate::i18n::Language,
+    pub appearance: crate::appearance::Appearance,
     pub animation_effects: crate::animation::AnimationEffects,
     pub video_progress_interval: Duration,
     pub startup_page: StartupPage,
@@ -88,6 +89,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::detect(),
+            appearance: crate::appearance::Appearance::default(),
             animation_effects: crate::animation::AnimationEffects::default(),
             video_progress_interval: Self::DEFAULT_VIDEO_PROGRESS_INTERVAL,
             startup_page: StartupPage::default(),
@@ -132,6 +134,7 @@ impl Settings {
         object.remove("codexAppPath");
         object.insert("maxVersions".into(), json!(self.max_versions));
         object.insert("language".into(), json!(self.language.code()));
+        object.insert("appearance".into(), json!(self.appearance.code()));
         object.insert(
             "animationEffects".into(),
             json!(self.animation_effects.code()),
@@ -670,6 +673,9 @@ impl Store {
                 .as_str()
                 .and_then(crate::i18n::Language::from_code)
                 .unwrap_or_else(crate::i18n::Language::detect),
+            appearance: crate::appearance::Appearance::from_code(
+                value["appearance"].as_str().unwrap_or_default(),
+            ),
             animation_effects: crate::animation::AnimationEffects::from_code(
                 value["animationEffects"].as_str().unwrap_or_default(),
             ),
@@ -698,6 +704,10 @@ impl Store {
 
     pub(crate) fn animation_effects(&self) -> Result<crate::animation::AnimationEffects> {
         Ok(self.settings()?.animation_effects)
+    }
+
+    pub(crate) fn appearance(&self) -> Result<crate::appearance::Appearance> {
+        Ok(self.settings()?.appearance)
     }
 
     pub(crate) fn startup_page(&self) -> Result<StartupPage> {
@@ -1493,18 +1503,21 @@ mod tests {
     #[test]
     fn animation_preferences_survive_reopening_without_losing_other_settings() {
         use crate::animation::AnimationEffects;
+        use crate::appearance::Appearance;
         let (_directory, store) = fixture();
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         fs::write(&path, r#"{"maxVersions":10}"#).unwrap();
         assert!(!store.settings().unwrap().wallpaper_preview_hover_only);
-        for effects in [
-            AnimationEffects::Enabled,
-            AnimationEffects::Disabled,
-            AnimationEffects::System,
+        assert_eq!(store.appearance().unwrap(), Appearance::System);
+        for (effects, appearance) in [
+            (AnimationEffects::Enabled, Appearance::Dark),
+            (AnimationEffects::Disabled, Appearance::Light),
+            (AnimationEffects::System, Appearance::System),
         ] {
             let settings = Settings {
                 animation_effects: effects,
+                appearance,
                 video_progress_interval: Duration::from_millis(1250),
                 startup_page: StartupPage::Themes,
                 max_versions: 25,
@@ -1523,6 +1536,7 @@ mod tests {
             let mut value = json!({"futureSetting":{"preserve":true},"codexAppPath":"obsolete"});
             settings.update_json(&mut value).unwrap();
             assert_eq!(value["animationEffects"], effects.code());
+            assert_eq!(value["appearance"], appearance.code());
             assert_eq!(value["futureSetting"], json!({"preserve":true}));
             assert!(value.get("codexAppPath").is_none());
             // Exercise the production serializer and atomic writer in a temp
@@ -1534,6 +1548,7 @@ mod tests {
             .unwrap();
             let reopened = Store::new(store.root().to_path_buf());
             assert_eq!(reopened.animation_effects().unwrap(), effects);
+            assert_eq!(reopened.appearance().unwrap(), appearance);
             let loaded = reopened.settings().unwrap();
             assert_eq!(loaded.startup_page, settings.startup_page);
             assert_eq!(loaded.video_progress_interval, settings.video_progress_interval);

@@ -97,6 +97,7 @@ pub(crate) fn main_window_handle(cx: &App) -> Option<AnyWindowHandle> {
 
 fn attach_main_state(handle: AnyWindowHandle, state: &Entity<MainWindowState>, cx: &mut App) {
     let _ = cx.update_window(handle, |_, window, cx| {
+        crate::appearance::watch(window, cx);
         state.update(cx, |state, cx| state.attach(window, cx));
     });
 }

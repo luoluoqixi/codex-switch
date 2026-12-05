@@ -168,6 +168,7 @@ pub(super) fn open_auxiliary_window_at(
     let child_owner = owner.clone();
     let window_kind = kind.clone();
     let opened = open_window(options, cx, move |window, cx| {
+        crate::appearance::watch(window, cx);
         cx.new(|cx| AuxiliaryWindow::new(child_owner, window_kind, config, settings, window, cx))
     })
     .and_then(|(handle, child)| {

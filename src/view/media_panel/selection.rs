@@ -9,7 +9,6 @@ impl Switcher {
         let selected = media.selected().map(|entry| &entry.path);
         media
             .entries()
-            .iter()
             .filter(|entry| {
                 if media.multi_select {
                     media.checked.contains(&entry.id())
@@ -51,7 +50,7 @@ impl Switcher {
         }
         let media = &mut self.theme_ui.media;
         media.multi_select = true;
-        media.checked = media.entries().iter().map(MediaEntry::id).collect();
+        media.checked = media.entries().map(MediaEntry::id).collect();
         cx.notify();
     }
 
@@ -75,7 +74,7 @@ impl Switcher {
                     } else {
                         crate::tr!("view.select")
                     })
-                    .disabled(disabled || (!media.multi_select && media.entries().is_empty()))
+                    .disabled(disabled || (!media.multi_select && media.entries().len() == 0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.theme_ui.media.multi_select = !this.theme_ui.media.multi_select;
                         this.theme_ui.media.checked.clear();
