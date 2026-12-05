@@ -10,14 +10,14 @@ fn grid_columns(width_rem: f32, card_width: f32) -> usize {
 }
 
 impl Switcher {
-    pub(super) fn theme_columns(&self) -> usize {
+    pub(in crate::view) fn theme_columns(&self) -> usize {
         match self.theme_ui.view.layout() {
             ThemeLayout::List => 1,
             ThemeLayout::Grid => self.theme_ui.grid_columns,
         }
     }
 
-    pub(super) fn theme_grid_observer(
+    pub(in crate::view) fn theme_grid_observer(
         &self,
         cx: &Context<Self>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
@@ -48,7 +48,7 @@ impl Switcher {
         }
     }
 
-    pub(super) fn render_theme_layout(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::view) fn render_theme_layout(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let buttons = ButtonGroup::new("theme-layout").outline().small().children(
             [ThemeLayout::List, ThemeLayout::Grid].map(|layout| {
                 let (id, icon, label) = match layout {

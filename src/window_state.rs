@@ -16,7 +16,7 @@ struct SaveRequest {
 }
 
 pub(crate) fn default_size() -> Size<Pixels> {
-    size(px(800.), px(480.))
+    size(px(1000.), px(650.))
 }
 
 pub(crate) fn minimum_size() -> Size<Pixels> {

@@ -9,6 +9,8 @@ mod settings_window;
 mod theme_controls;
 mod theme_list;
 mod theme_editor;
+mod media_panel;
+mod video_playback;
 mod update_controls;
 
 use crate::desktop::{self, AppAction, AppStatus, DesktopApp};
@@ -80,6 +82,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, SelectAllThemes, Some("Themes")),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveTheme, Some("ThemeEditor")),
         KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
+        KeyBinding::new("enter", SaveTheme, Some("ImageAdjustment")),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveTheme, Some("ImageAdjustment")),
+        KeyBinding::new("escape", CloseAuxiliary, Some("ImageAdjustment")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
         KeyBinding::new(
             if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
@@ -116,6 +121,12 @@ enum Operation {
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
     ThemeEffects(u8, u8, bool),
+    VideoMuted(bool),
+    VideoVolume(u8),
+    ApplyImage(PathBuf, crate::media_library::Framing),
+    ApplyVideo(PathBuf, crate::media_library::Framing, Option<PathBuf>),
+    SaveFraming(PathBuf, crate::media_library::Framing),
+    DeleteMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     OpenThemes,
     OpenTheme(String),
     DeleteThemes(Vec<String>),
@@ -188,6 +199,7 @@ pub(crate) struct Switcher {
     pending_theme_error: Option<String>,
     loaded: bool,
     busy: bool,
+    video_apply: Option<crate::themes::VideoApply>,
     selected: Option<String>,
     profile_order: ProfileOrder,
     auxiliary_windows: Vec<(WindowKind, AnyWindowHandle)>,
@@ -274,6 +286,7 @@ impl Switcher {
             pending_theme_error: None,
             loaded: false,
             busy: false,
+            video_apply: None,
             selected: None,
             profile_order: ProfileOrder::default(),
             auxiliary_windows: Vec::new(),
@@ -318,12 +331,22 @@ impl Switcher {
                 }
             }
         }));
+        this.start_video_playback_monitor(cx);
         this.run(Operation::Refresh, window, cx);
         this
     }
 
     fn run(&mut self, operation: Operation, window: &mut Window, cx: &mut Context<Self>) {
         self.run_with_origin(operation, Some(window.window_handle()), cx);
+    }
+
+    fn cancel_video_apply(&mut self, cx: &mut Context<Self>) {
+        if let Some(control) = &self.video_apply {
+            control.cancel();
+            if control.cancelled() { self.message = crate::tr!("media.video_cancelling").into(); }
+            cx.notify();
+            cx.refresh_windows();
+        }
     }
 
     fn run_with_origin(
@@ -335,8 +358,25 @@ impl Switcher {
         if self.operation_pending() {
             return;
         }
+        if let Operation::ApplyVideo(path, _, _) = &operation
+            && self.themes.video.as_ref() != Some(path)
+        {
+            self.prepare_video_operation(operation, origin, cx);
+            return;
+        }
+        self.run_approved_operation(operation, origin, cx);
+    }
+
+    fn run_approved_operation(
+        &mut self, operation: Operation, origin: Option<AnyWindowHandle>, cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() { return; }
+        self.video_apply = matches!(operation, Operation::ApplyVideo(_, _, _))
+            .then(crate::themes::VideoApply::default);
+        let video_apply = self.video_apply.clone();
+        if matches!(operation, Operation::Refresh | Operation::DeleteMedia(_, _)) { self.invalidate_media(); }
         // A quick switch/off/delete must not discard a just-adjusted slider value.
-        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_)) {
+        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_) | Operation::DeleteMedia(_, _) | Operation::ApplyImage(_, _) | Operation::ApplyVideo(_, _, _)) {
             self.take_pending_theme_effects(cx)
         } else { None };
         self.busy = true;
@@ -345,11 +385,16 @@ impl Switcher {
             Operation::Refresh
                 | Operation::Settings(_)
                 | Operation::SelectTheme(_)
+                | Operation::ApplyImage(_, _)
+                | Operation::ApplyVideo(_, _, _)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
+                | Operation::VideoMuted(_)
+                | Operation::VideoVolume(_)
                 | Operation::OpenThemes
                 | Operation::OpenTheme(_)
                 | Operation::DeleteThemes(_)
+                | Operation::DeleteMedia(_, _)
                 | Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         ) {
             self.last_theme_error = None;
@@ -380,6 +425,11 @@ impl Switcher {
             Operation::ReadConfig => crate::tr!("view.reading_config_toml").into(),
             Operation::SaveConfig(_, _) => crate::tr!("view.saving_config_toml").into(),
             Operation::SelectTheme(_) => crate::tr!("view.switching_theme").into(),
+            Operation::ApplyImage(_, _) => crate::tr!("media.applying_image").into(),
+            Operation::ApplyVideo(_, _, _) => crate::tr!("media.applying_video").into(),
+            Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
+            Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
+            Operation::VideoMuted(_) | Operation::VideoVolume(_) => crate::tr!("media.video_sound_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
             Operation::ThemeEffects(_, _, _) => {
                 crate::tr!("view.adjusting_theme_transparency").into()
@@ -392,14 +442,26 @@ impl Switcher {
         let app_paths = self.snapshot.settings.app_paths();
         let theme_service = self.theme_service.clone();
         let theme_directory = self.snapshot.settings.theme_directory.clone();
+        let image_directory = self.snapshot.settings.theme_image_directory.clone();
+        let video_directory = self.snapshot.settings.theme_video_directory.clone();
+        let applied_image = match &operation {
+            Operation::ApplyImage(path, framing) | Operation::ApplyVideo(path, framing, _) | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
+            _ => None,
+        };
+        let image_editor = applied_image.is_some() && crate::native_modal::active(cx).is_some();
         let theme_operation = matches!(
             operation,
             Operation::SelectTheme(_)
+                | Operation::ApplyImage(_, _)
+                | Operation::ApplyVideo(_, _, _)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
+                | Operation::VideoMuted(_)
+                | Operation::VideoVolume(_)
                 | Operation::OpenThemes
                 | Operation::OpenTheme(_)
                 | Operation::DeleteThemes(_)
+                | Operation::DeleteMedia(_, _)
         );
         let debug_launch = matches!(
             operation,
@@ -409,8 +471,9 @@ impl Switcher {
             if let Some((panel, wallpaper, full_ui)) = pending_effects
                 && let Err(error) = theme_service.set_effects(panel, wallpaper, full_ui)
             {
-                return (Err(error), store.load());
+                return (Err(error), store.load(), false);
             }
+            let mut image_framing_saved = false;
             let result =
                 match operation {
                     Operation::Refresh => Ok(Outcome::default()),
@@ -494,6 +557,38 @@ impl Switcher {
                                 ..Default::default()
                             })
                     }
+                    Operation::ApplyImage(path, framing) => {
+                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
+                            .save_framing(&path, framing)
+                            .and_then(|_| {
+                                image_framing_saved = true;
+                                theme_service.apply_image(path, framing)
+                            })
+                            .map(|message| Outcome { message, ..Default::default() })
+                    }
+                    Operation::SaveFraming(path, framing) => {
+                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
+                            .save_framing(&path, framing)
+                            .map(|_| {
+                                image_framing_saved = true;
+                                Outcome { message: crate::tr!("media.framing_saved").into(), ..Default::default() }
+                            })
+                    }
+                    Operation::DeleteMedia(mode, paths) => {
+                        let media = crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"));
+                        let configured = if mode == crate::media_library::MediaMode::Images { &image_directory } else { &video_directory };
+                        theme_service.delete_media(&media, mode, configured, &paths)
+                            .map(|message| Outcome { message, ..Default::default() })
+                    }
+                    Operation::ApplyVideo(path, framing, project) => {
+                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
+                            .save_framing(&path, framing)
+                            .and_then(|_| {
+                                image_framing_saved = true;
+                                theme_service.apply_video_controlled(path, framing, project, video_apply)
+                            })
+                            .map(|message| Outcome { message, ..Default::default() })
+                    }
                     Operation::ImportThemes(paths) => theme_service
                         .import_files(&theme_directory, &paths)
                         .map(|message| Outcome {
@@ -506,6 +601,10 @@ impl Switcher {
                             message,
                             ..Default::default()
                         }),
+                    Operation::VideoMuted(muted) => theme_service.set_video_muted(muted)
+                        .map(|message| Outcome { message, ..Default::default() }),
+                    Operation::VideoVolume(volume) => theme_service.set_video_volume(volume)
+                        .map(|message| Outcome { message, ..Default::default() }),
                     Operation::OpenThemes => {
                         theme_service.directory(&theme_directory).and_then(|path| {
                             std::fs::create_dir_all(&path)?;
@@ -520,19 +619,24 @@ impl Switcher {
                     Operation::DeleteThemes(ids) => theme_service.delete_themes(&theme_directory, &ids)
                         .map(|message| Outcome { message, ..Default::default() }),
                 };
-            (result, store.load())
+            (result, store.load(), image_framing_saved)
         });
         // Tray actions can outlive all windows. Complete against the retained
         // application state instead of binding this task to a native window.
         cx.spawn(async move |this, cx| {
-            let (result, snapshot) = job.await;
+            let (result, snapshot, image_framing_saved) = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.snapshot.settings.language != crate::i18n::language() {
                     this.theme_ui.synced = false;
                     this.app_error.clear();
                 }
                 this.busy = false;
+                this.video_apply = None;
+                let cancelled = result.as_ref().is_err_and(|error| error.is::<crate::themes::VideoApplyCancelled>());
                 let success = result.is_ok();
+                if image_framing_saved && let Some((path, framing)) = applied_image {
+                    this.remember_image_framing(path, framing);
+                }
                 let mut saved_config = None;
                 match result {
                     Ok(outcome) => {
@@ -552,7 +656,7 @@ impl Switcher {
                         }
                     }
                     Err(error) => {
-                        this.is_error = true;
+                        this.is_error = !cancelled;
                         this.message = format!("{error:#}");
                     }
                 }
@@ -578,7 +682,12 @@ impl Switcher {
                         }
                         this.checked_profiles
                             .retain(|name| snapshot.profiles.iter().any(|p| &p.key == name));
+                        let playback_interval_changed = this.snapshot.settings.video_progress_interval
+                            != snapshot.settings.video_progress_interval;
                         this.snapshot = snapshot;
+                        if playback_interval_changed {
+                            this.start_video_playback_monitor(cx);
+                        }
                         this.scroll_to_selected();
                         this.loaded = true;
                     }
@@ -593,9 +702,10 @@ impl Switcher {
                 this.flush_theme_effects(cx);
                 this.refresh_apps(cx);
                 this.refresh_themes(cx);
+                this.refresh_media(cx);
                 this.check_updates_on_startup(cx);
                 this.show_pending_update_notice(cx);
-                if (theme_operation || debug_launch) && !success {
+                if (theme_operation || debug_launch) && !success && !image_editor && !cancelled {
                     this.show_theme_error(this.message.clone(), cx);
                 }
                 cx.emit(OperationFinished {
@@ -1344,7 +1454,7 @@ impl Render for Switcher {
             .key_context("Switcher")
             .on_action(cx.listener(|this, _: &Refresh, window, cx| {
                 if !this.prompt_open {
-                    this.run(Operation::Refresh, window, cx);
+                    this.refresh_current_panel(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveBackup, window, cx| {
@@ -1357,6 +1467,10 @@ impl Render for Switcher {
                     this.show_new_window(cx);
                 }
             }))
+            .child(
+                crate::window_chrome::title_bar(crate::app_title())
+                    .on_close_window(|_, window, cx| crate::shell::request_main_close(window, cx)),
+            )
             .child(self.render_header(cx))
             .child(match self.main_panel {
                 MainPanel::Profiles => self.render_profiles_panel(cx).into_any_element(),
@@ -1365,6 +1479,9 @@ impl Render for Switcher {
             .children((!self.message.is_empty()).then(|| {
                 div()
                     .id("feedback")
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .role(Role::Status)
                     .px_3()
                     .py_1()
@@ -1376,7 +1493,14 @@ impl Render for Switcher {
                     } else {
                         cx.theme().muted_foreground
                     })
-                    .child(self.message.clone())
+                    .child(div().flex_1().min_w_0().child(self.message.clone()))
+                    .children(self.video_apply.as_ref().map(|control| {
+                        Button::new("cancel-video-apply")
+                            .outline().small()
+                            .label(crate::tr!("media.cancel_apply"))
+                            .disabled(control.cancelled())
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_video_apply(cx)))
+                    }))
             }))
     }
 }

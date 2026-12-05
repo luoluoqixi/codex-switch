@@ -44,6 +44,12 @@ Only renderer assets and their development helpers/tests are vendored. Codex
 Switch retains its own Rust theme loading, ZIP extraction, preferences, and
 CDP transport. The fork's manager, launcher, Node runtime, gallery, updater,
 artwork, video serving, and Wallpaper Engine infrastructure are not included.
+Local video files use Codex Switch's Rust CDP chunk transport and a page-owned
+Blob, with decode preflight, muted looping, and Blob reuse for effect/framing
+changes. File URLs never require upstream scene-stream CSP bypass or reload.
+The small localFile/fileUrl renderer bridge is maintained in source/ and
+generated for both platforms. Video browsing previews use the app's separate
+per-library thumbnail cache and platform thumbnail provider.
 
 See ../../docs/theme-renderer-migration.md for the comparison, integration
 choices, and validation limits.

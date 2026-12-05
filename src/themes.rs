@@ -6,6 +6,14 @@ mod image_import;
 mod payload;
 mod editor;
 mod preview;
+mod image_wallpaper;
+mod video_wallpaper;
+mod video_transfer;
+mod video_apply;
+mod playback;
+pub(crate) use playback::{VideoPlayback, VideoSeek};
+pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
+pub(crate) const LARGE_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) use editor::ThemeDocument;
 pub(crate) use preview::ThemePreview;
 
@@ -146,6 +154,7 @@ pub(crate) struct ThemeEntry {
     pub name: String,
     pub version: String,
     pub modified: u128,
+    pub created: u128,
     pub preview: Option<ThemePreview>,
 }
 
@@ -156,7 +165,12 @@ pub(crate) struct ThemeSnapshot {
     pub transparency: u8,
     pub wallpaper_reveal: u8,
     pub full_ui: bool,
+    pub video_muted: bool,
+    pub video_volume: u8,
     pub status: ThemeStatus,
+    pub image: Option<PathBuf>,
+    pub video: Option<PathBuf>,
+    pub library_error: Option<String>,
 }
 impl Default for ThemeSnapshot {
     fn default() -> Self {
@@ -166,7 +180,24 @@ impl Default for ThemeSnapshot {
             transparency: 30,
             wallpaper_reveal: 100,
             full_ui: false,
+            video_muted: true,
+            video_volume: 100,
             status: ThemeStatus::Off,
+            image: None,
+            video: None,
+            library_error: None,
+        }
+    }
+}
+
+impl ThemeSnapshot {
+    /// The library item may be a Wallpaper Engine project, while video holds
+    /// the actual media file needed by the shared video player.
+    pub(crate) fn media_path(&self) -> Option<&Path> {
+        if let Some(project) = self.selected.as_deref().and_then(|id| id.strip_prefix("wallpaper-engine:")) {
+            Some(Path::new(project))
+        } else {
+            self.image.as_deref().or(self.video.as_deref())
         }
     }
 }
@@ -176,6 +207,8 @@ struct Effects {
     transparency: u8,
     wallpaper_reveal: u8,
     full_ui: bool,
+    video_muted: bool,
+    video_volume: u8,
 }
 
 impl Default for Effects {
@@ -184,6 +217,8 @@ impl Default for Effects {
             transparency: 30,
             wallpaper_reveal: 100,
             full_ui: false,
+            video_muted: true,
+            video_volume: 100,
         }
     }
 }
@@ -204,6 +239,8 @@ impl Effects {
                 wallpaper_reveal: percent(get("wallpaperReveal"))
                     .unwrap_or(defaults.wallpaper_reveal),
                 full_ui: get("fullUi").as_bool().unwrap_or(defaults.full_ui),
+                video_muted: get("videoMuted").as_bool().unwrap_or(defaults.video_muted),
+                video_volume: percent(get("videoVolume")).unwrap_or(defaults.video_volume),
             };
         }
         // Previous releases stored overrides per theme. Adopt the selected
@@ -224,6 +261,8 @@ impl Effects {
             "panelTransparency": self.transparency,
             "wallpaperReveal": self.wallpaper_reveal,
             "fullUi": self.full_ui,
+            "videoMuted": self.video_muted,
+            "videoVolume": self.video_volume,
         })
     }
 }
@@ -236,13 +275,17 @@ struct Library {
     state_path: PathBuf,
     restored: bool,
     selected: Option<String>,
+    image: Option<image_wallpaper::ImageWallpaper>,
+    video: Option<video_wallpaper::VideoWallpaper>,
     effects: Effects,
     worker: Option<Worker>,
     errors: Arc<Mutex<Option<String>>>,
     status: Arc<Mutex<ThemeStatus>>,
 }
 enum WorkerCommand {
-    Update(String, mpsc::Sender<Result<ThemeStatus>>),
+    Update(String, mpsc::Sender<Result<ThemeStatus>>, Option<VideoApply>),
+    Effects(Effects, mpsc::Sender<Result<Option<ThemeStatus>>>),
+    Playback(String, Option<VideoSeek>, mpsc::Sender<Result<Option<VideoPlayback>>>),
     Stop,
     Detach,
 }
@@ -251,10 +294,20 @@ struct Worker {
     thread: Option<JoinHandle<Result<()>>>,
 }
 impl Worker {
-    fn update(&self, script: String) -> Result<ThemeStatus> {
+    fn effects(&self, effects: Effects) -> Result<Option<ThemeStatus>> {
         let (reply, receiver) = mpsc::channel();
         self.commands
-            .send(WorkerCommand::Update(script, reply))
+            .send(WorkerCommand::Effects(effects, reply))
+            .context(crate::tr!("themes.the_theme_worker_exited"))?;
+        receiver.recv().context(crate::tr!(
+            "themes.the_theme_worker_returned_no_application_result"
+        ))?
+    }
+
+    fn update(&self, script: String, control: Option<VideoApply>) -> Result<ThemeStatus> {
+        let (reply, receiver) = mpsc::channel();
+        self.commands
+            .send(WorkerCommand::Update(script, reply, control))
             .context(crate::tr!("themes.the_theme_worker_exited"))?;
         receiver.recv().context(crate::tr!(
             "themes.the_theme_worker_returned_no_application_result"
@@ -290,6 +343,8 @@ impl ThemeService {
                 state_path,
                 restored: false,
                 selected: None,
+                image: None,
+                video: None,
                 effects: Effects::default(),
                 worker: None,
                 errors: Arc::new(Mutex::new(None)),
@@ -309,14 +364,24 @@ impl ThemeService {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_read_theme_state")))?;
+        let mut library_error = None;
         let themes = match scan_result {
             Ok(themes) => themes,
             Err(error) => {
-                if library.selected.is_some() {
-                    library.disable()?;
-                    library.save()?;
+                if !library.restored && let Ok(saved) = library.load_saved() {
+                    library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
+                    library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
                 }
-                return Err(error);
+                if library.image.is_some() || library.video.is_some() {
+                    library_error = Some(format!("{error:#}"));
+                    Vec::new()
+                } else {
+                    if library.selected.is_some() {
+                        library.disable()?;
+                        library.save()?;
+                    }
+                    return Err(error);
+                }
             }
         };
         if !library.restored {
@@ -329,7 +394,7 @@ impl ThemeService {
         if library
             .selected
             .as_ref()
-            .is_some_and(|id| !themes.iter().any(|theme| &theme.id == id))
+            .is_some_and(|id| library.image.is_none() && library.video.is_none() && !themes.iter().any(|theme| &theme.id == id))
         {
             library.disable()?;
             library.save()?;
@@ -348,6 +413,11 @@ impl ThemeService {
             wallpaper_reveal: library.effects.wallpaper_reveal,
             selected: library.selected.clone(),
             full_ui: library.effects.full_ui,
+            video_muted: library.effects.video_muted,
+            video_volume: library.effects.video_volume,
+            image: library.image.as_ref().map(|image| image.path.clone()),
+            video: library.video.as_ref().map(|video| video.path.clone()),
+            library_error,
             themes,
         })
     }
@@ -366,12 +436,20 @@ impl ThemeService {
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
         if !library.restored {
-            library.load_saved()?;
+            let saved = library.load_saved()?;
+            library.selected = saved["selected"].as_str().map(str::to_owned);
+            library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
+            library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
             library.restored = true;
         }
         if let Some(id) = id {
             let script = payload::build_with_effects(Path::new(&id), library.effects)?;
-            let status = library.activate(id, script)?;
+            let previous_id = library.selected.clone();
+            let previous = library.image.take();
+            let previous_video = library.video.take();
+            let result = library.activate(id, script);
+            if result.is_err() { library.image = previous; library.video = previous_video; library.selected = previous_id; library.save()?; }
+            let status = result?;
             Ok(status.message())
         } else {
             library.disable()?;
@@ -402,10 +480,26 @@ impl ThemeService {
             transparency: value,
             wallpaper_reveal,
             full_ui,
+            ..library.effects
         };
-        let script = payload::build_with_effects(Path::new(&id), effects)?;
         let previous = std::mem::replace(&mut library.effects, effects);
-        let status = match library.activate(id.clone(), script) {
+        let result = (|| {
+            if previous.full_ui == effects.full_ui
+                && let Some(worker) = &library.worker
+                && worker
+                    .thread
+                    .as_ref()
+                    .is_some_and(|thread| !thread.is_finished())
+            {
+                library.save()?;
+                if let Some(status) = worker.effects(effects)? {
+                    return Ok(status);
+                }
+            }
+            let script = library.build_active(&id, effects)?;
+            library.activate(id.clone(), script)
+        })();
+        let status = match result {
             Ok(status) => status,
             Err(error) => {
                 library.effects = previous;
@@ -418,6 +512,46 @@ impl ThemeService {
         } else {
             crate::tr!("themes.background_transparency_saved_as"; value = value, wallpaper = wallpaper_reveal, arg0 = status.message())
         })
+    }
+
+    pub(crate) fn set_video_muted(&self, muted: bool) -> Result<String> {
+        self.set_video_sound(Some(muted), None)
+    }
+
+    pub(crate) fn set_video_volume(&self, volume: u8) -> Result<String> {
+        ensure!(volume <= 100, crate::tr!("media.video_volume_range"));
+        self.set_video_sound(None, Some(volume))
+    }
+
+    fn set_video_sound(&self, muted: Option<bool>, volume: Option<u8>) -> Result<String> {
+        let mut library = self.inner.lock()
+            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
+        if !library.restored {
+            let saved = library.load_saved()?;
+            library.selected = saved["selected"].as_str().map(str::to_owned);
+            library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
+            library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
+            library.restored = true;
+        }
+        let effects = Effects {
+            video_muted: muted.unwrap_or(library.effects.video_muted),
+            video_volume: volume.unwrap_or(library.effects.video_volume),
+            ..library.effects
+        };
+        let script = if library.video.is_some() {
+            library.selected.as_deref().map(|id| library.build_active(id, effects)).transpose()?
+        } else { None };
+        let previous = std::mem::replace(&mut library.effects, effects);
+        let result = if let Some(script) = script {
+            let id = library.selected.clone().context(crate::tr!("themes.enable_a_theme_first"))?;
+            library.activate(id, script).map(|_| ())
+        } else { library.save() };
+        if let Err(error) = result {
+            library.effects = previous;
+            library.save()?;
+            return Err(error);
+        }
+        Ok(crate::tr!("media.video_sound_saved").into())
     }
 
     pub(crate) fn import_zip(&self, directory: &str, path: &Path) -> Result<String> {
@@ -491,12 +625,17 @@ impl Library {
 
     fn restore(&mut self, themes: &[ThemeEntry]) -> Result<()> {
         let saved = self.load_saved()?;
+        self.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
+        self.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         if let Some(id) = saved["selected"].as_str() {
-            if !themes.iter().any(|theme| theme.id == id) {
+            if self.image.is_none() && self.video.is_none() && !themes.iter().any(|theme| theme.id == id) {
                 self.save()?;
                 return Ok(());
             }
-            let script = payload::build_with_effects(Path::new(id), self.effects)?;
+            let script = match self.build_active(id, self.effects) {
+                Ok(script) => script,
+                Err(error) => { self.image = None; self.video = None; return Err(error); }
+            };
             self.activate(id.into(), script)?;
         }
         Ok(())
@@ -510,7 +649,7 @@ impl Library {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(
             &mut file,
-            &json!({"selected": self.selected, "effects": self.effects.saved()}),
+            &json!({"selected": self.selected, "effects": self.effects.saved(), "image": self.image.as_ref().map(|image| image.saved()), "video": self.video.as_ref().map(|video| video.saved())}),
         )?;
         file.flush()?;
         file.persist(&self.state_path)
@@ -521,6 +660,8 @@ impl Library {
     fn disable(&mut self) -> Result<()> {
         // Even when renderer cleanup reports an error, no worker may survive Off.
         self.selected = None;
+        self.image = None;
+        self.video = None;
         let result = self.worker.take().map(Worker::stop).transpose();
         *self.status.lock().map_err(|_| {
             anyhow::anyhow!(crate::tr!(
@@ -537,6 +678,10 @@ impl Library {
         Ok(())
     }
     fn activate(&mut self, id: String, script: String) -> Result<ThemeStatus> {
+        self.activate_controlled(id, script, None)
+    }
+    fn activate_controlled(&mut self, id: String, script: String, control: Option<VideoApply>) -> Result<ThemeStatus> {
+        if let Some(control) = &control { control.check()?; }
         let previous = self.selected.clone();
         // Persist first so a disk failure cannot leave an unrecorded new theme.
         self.selected = Some(id);
@@ -563,7 +708,7 @@ impl Library {
                 }
             }
         }
-        self.worker.as_ref().unwrap().update(script)
+        self.worker.as_ref().unwrap().update(script, control)
     }
 }
 
@@ -590,28 +735,94 @@ fn run_worker(
 ) -> Result<()> {
     let mut last_error = None;
     let mut script = None;
+    let mut next_refresh = std::time::Instant::now() + Duration::from_millis(1500);
     loop {
-        let reply = match receiver.recv_timeout(Duration::from_millis(1500)) {
-            Ok(WorkerCommand::Update(source, reply)) => {
-                script = Some(source);
-                Some(reply)
+        let previous_status = status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or(ThemeStatus::Off);
+        let (reply, previous_script, control) = match receiver
+            .recv_timeout(next_refresh.saturating_duration_since(std::time::Instant::now()))
+        {
+            Ok(WorkerCommand::Update(source, reply, control)) => {
+                let previous = script.replace(source);
+                (Some(reply), previous, control)
+            }
+            Ok(WorkerCommand::Playback(theme, seek, reply)) => {
+                let _ = reply.send(connection.video_playback(&theme, seek.as_ref()));
+                // Frequent telemetry must not starve the normal recovery scan.
+                if std::time::Instant::now() < next_refresh {
+                    continue;
+                }
+                (None, None, None)
+            }
+            Ok(WorkerCommand::Effects(effects, reply)) => {
+                let result = if let Some(previous) = script.as_deref()
+                    && let Some(next) = payload::update_effects(previous, effects)
+                {
+                    match connection.update_effects(&next) {
+                        Ok(next_status) => {
+                            if let Ok(mut status) = status.lock() {
+                                *status = next_status.clone();
+                            }
+                            if let Ok(mut error) = errors.lock() {
+                                *error = None;
+                            }
+                            last_error = None;
+                            script = Some(next);
+                            Ok(Some(next_status))
+                        }
+                        Err(error) => {
+                            let _ = connection.replace(previous);
+                            Err(error)
+                        }
+                    }
+                } else {
+                    Ok(None)
+                };
+                let _ = reply.send(result);
+                if std::time::Instant::now() < next_refresh {
+                    continue;
+                }
+                (None, None, None)
             }
             Ok(WorkerCommand::Stop) => break,
             // Closing a CDP socket does not undo styles already in the page.
             // Only an explicit Off command should execute renderer cleanup.
             Ok(WorkerCommand::Detach) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => (None, None, None),
         };
-        let Some(script) = script.as_deref() else {
+        next_refresh = std::time::Instant::now() + Duration::from_millis(1500);
+        let Some(source) = script.as_deref() else {
             continue;
         };
         let result = if reply.is_some() {
-            connection.replace(script)
+            connection.replace_controlled(source, control.as_ref())
         } else {
-            connection.refresh(script)
+            connection.refresh(source)
         };
+        if result.is_err() && reply.is_some() {
+            // A rejected video preflight must not leave its failed source in
+            // the recovery loop or in future-document registrations.
+            if let Some(previous) = previous_script.as_deref() {
+                if control.is_some() {
+                    connection.prepare_video_rollback();
+                }
+                let _ = connection.replace(previous);
+            } else {
+                if control.is_some() {
+                    connection.finish_video_operation();
+                }
+                connection.discard_failed_update();
+            }
+            script = previous_script;
+        }
+        if control.is_some() {
+            connection.finish_video_operation();
+        }
         let next_status = match &result {
             Ok(status) => status.clone(),
+            Err(error) if error.is::<VideoApplyCancelled>() => previous_status,
             Err(error) => ThemeStatus::Failed(format!("{error:#}")),
         };
         let next_error = match &next_status {
@@ -651,7 +862,7 @@ fn theme_directory(configured: &str) -> Result<PathBuf> {
     }
 }
 
-fn default_theme_directory(executable: &Path) -> Result<PathBuf> {
+pub(crate) fn default_theme_directory(executable: &Path) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if executable
         .parent()
@@ -703,10 +914,8 @@ fn scan(root: &Path) -> Result<Vec<ThemeEntry>> {
                 version: raw.as_ref()
                     .and_then(|raw| raw["version"].as_str().map(str::to_owned))
                     .unwrap_or_default(),
-                modified: fs::metadata(path.join("theme.json"))
-                    .and_then(|metadata| metadata.modified()).ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |time| time.as_millis()),
+                modified: crate::library_order::timestamp(fs::metadata(path.join("theme.json")).and_then(|metadata| metadata.modified())),
+                created: crate::library_order::timestamp(fs::metadata(&path).and_then(|metadata| metadata.created())),
                 preview: raw.as_ref().and_then(|raw| ThemePreview::from_theme(&path, raw)),
             });
         }

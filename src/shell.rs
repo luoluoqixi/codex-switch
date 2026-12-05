@@ -86,11 +86,7 @@ fn main_options(cx: &App, show: bool, state: &MainWindowState) -> WindowOptions 
         ))),
         window_min_size: Some(crate::window_state::minimum_size()),
         display_id,
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::app_title().into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+        ..crate::window_chrome::options(crate::app_title())
     }
 }
 
@@ -116,29 +112,42 @@ fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut
     let owner = owner.downgrade();
     let _ = cx.update_window(handle, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| {
-            if crate::native_modal::active(cx).is_some() {
-                cx.defer(|cx| {
-                    crate::native_modal::activate(cx);
-                });
-                return false;
-            }
-            if window.has_active_dialog(cx) {
-                return false;
-            }
-            let Some(owner) = owner.upgrade() else {
-                return true;
-            };
-            if owner.read(cx).operation_pending() {
-                return false;
-            }
-            if owner.read(cx).exit_on_close() || !tray_available(cx) {
-                owner.update(cx, |owner, cx| owner.request_exit(window, cx));
-                false
-            } else {
-                true
-            }
+            allow_main_close(owner.upgrade(), window, cx)
         });
     });
+}
+
+// Linux TitleBar controls are client-side callbacks. Windows and macOS use
+// the platform close event above; both routes must honor the same policy.
+pub(crate) fn request_main_close(window: &mut Window, cx: &mut App) {
+    let owner = cx.try_global::<AppShell>().map(|shell| shell.owner.clone());
+    if allow_main_close(owner, window, cx) {
+        window.remove_window();
+    }
+}
+
+fn allow_main_close(owner: Option<Entity<Switcher>>, window: &mut Window, cx: &mut App) -> bool {
+    if crate::native_modal::active(cx).is_some() {
+        cx.defer(|cx| {
+            crate::native_modal::activate(cx);
+        });
+        return false;
+    }
+    if window.has_active_dialog(cx) {
+        return false;
+    }
+    let Some(owner) = owner else {
+        return true;
+    };
+    if owner.read(cx).operation_pending() {
+        return false;
+    }
+    if owner.read(cx).exit_on_close() || !tray_available(cx) {
+        owner.update(cx, |owner, cx| owner.request_exit(window, cx));
+        false
+    } else {
+        true
+    }
 }
 
 fn tray_available(cx: &App) -> bool {

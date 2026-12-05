@@ -1,6 +1,7 @@
 use gpui_kit::{AppContext, Context, Task};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use crate::library_order::LibraryOrder;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ThemeLayout {
@@ -23,6 +24,7 @@ pub(super) struct ThemeView {
     layout: ThemeLayout,
     list_size: u8,
     grid_size: u8,
+    order: LibraryOrder,
 }
 
 impl Default for ThemeView {
@@ -31,11 +33,16 @@ impl Default for ThemeView {
             layout: ThemeLayout::Grid,
             list_size: 0,
             grid_size: 25,
+            order: LibraryOrder::default(),
         }
     }
 }
 
 impl ThemeView {
+    pub(super) fn order(self) -> LibraryOrder { self.order }
+
+    pub(super) fn set_order(&mut self, order: LibraryOrder) { self.order = order; }
+
     pub(super) fn layout(self) -> ThemeLayout {
         self.layout
     }
@@ -79,7 +86,10 @@ impl ThemeView {
     }
 
     fn from_json(value: &Value) -> Self {
-        let mut view = Self::default();
+        let mut view = Self {
+            order: LibraryOrder::from_key(value["sort"].as_str().unwrap_or_default()),
+            ..Self::default()
+        };
         if value["layout"].as_str() == Some("list") {
             view.layout = ThemeLayout::List;
         }
@@ -113,6 +123,7 @@ impl ThemeView {
         });
         value["listSize"] = json!(self.list_size);
         value["gridSize"] = json!(self.grid_size);
+        value["sort"] = json!(self.order.key());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -183,6 +194,8 @@ mod tests {
         let path = directory.path().join("backups/theme-view.json");
         let mut view = ThemeView::load(&path);
         assert_eq!(view.layout(), ThemeLayout::Grid);
+        assert_eq!(view.order(), crate::library_order::LibraryOrder::NameAsc);
+        view.set_order(crate::library_order::LibraryOrder::CreatedDesc);
         view.set_size(ThemeLayout::Grid, 72.);
         view.set_layout(ThemeLayout::List);
         view.set_size(ThemeLayout::List, 38.);
@@ -193,6 +206,7 @@ mod tests {
         view.save(&path).unwrap();
         let restored = ThemeView::load(&path);
         assert_eq!(restored.layout(), ThemeLayout::Grid);
+        assert_eq!(restored.order(), crate::library_order::LibraryOrder::CreatedDesc);
         assert_eq!(restored.size(ThemeLayout::List), 38);
     }
 

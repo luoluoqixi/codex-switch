@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
+import { makeFixture, fixture } from './renderer-runtime.test.mjs';
+
+export async function runPlaybackEffectsTests(assetRoot) {
+  fixture.template = await fs.readFile(new URL('renderer-inject.js', assetRoot), 'utf8');
+  const css = await fs.readFile(new URL('dream-skin.css', assetRoot), 'utf8');
+  const rust = await fs.readFile(new URL('../../src/themes/payload.rs', import.meta.url), 'utf8');
+  const playbackRust = await fs.readFile(new URL('../../src/themes/playback.rs', import.meta.url), 'utf8');
+  const patchTemplate = rust.match(/Some\(format!\(\s*r#"(\(\(\) => .*?const effects = \{value\};.*?)"#\s*\)\)/s)?.[1];
+  const playbackTemplate = playbackRust.match(/Ok\(format!\(\s*r#"(.*?)"#\s*\)\)/s)?.[1];
+  assert.ok(patchTemplate, 'Test the actual effects patch used by the CDP worker');
+  assert.ok(playbackTemplate, 'Test the actual playback query/seek expression');
+  const unescape = source => source.replaceAll('{{', '{').replaceAll('}}', '}');
+  const patch = value => unescape(patchTemplate).replace('{value}', JSON.stringify(value));
+  const playback = (theme = 'fixture', seek = null) => unescape(playbackTemplate)
+    .replace('{theme}', JSON.stringify(theme)).replace('{seek}', JSON.stringify(seek));
+  const preferences = (userTransparency, opacity) => ({ generation: 'payload-rev', userTransparency, opacity });
+
+  for (const options of [{ initialRoute: '/avatar-overlay' }, { pathname: '/avatar-overlay-composition-surface.html' }]) {
+    const f = makeFixture(options);
+    assert.equal(vm.runInNewContext(patch(preferences(50, 0.5)), f.context), false);
+    assert.equal(f.window.__CODEX_SWITCH_EFFECTS__, undefined, 'Startup overrides respect excluded surfaces');
+  }
+
+  for (const ui of ['full', 'wallpaper-only']) {
+    for (const adopted of [true, false]) {
+      const f = makeFixture({ adopted });
+      const evaluate = source => vm.runInNewContext(source, f.context);
+      evaluate(f.payloadFor({ ui, userTransparency: 30, media: { opacity: 1 } }, css));
+      const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+      const art = state.artUrl;
+      const style = state.styleSheet || state.styleNode;
+      const observers = f.observers.length;
+      for (const [panel, opacity] of [[65, 0.4], [0, 0], [100, 1], [30, 0.75]]) {
+        assert.equal(evaluate(patch(preferences(panel, opacity))), true);
+        assert.equal(f.window.__CODEX_DREAM_SKIN_STATE__, state);
+        assert.equal(state.artUrl, art, 'Transparency preserves decoded artwork');
+        assert.equal(state.styleSheet || state.styleNode, style);
+        assert.equal(f.observers.length, observers);
+        assert.equal(Number(f.rootStyle.values.get('--ds-user-surface-alpha')), (100 - panel) / 100);
+        assert.equal(Number(f.rootStyle.values.get('--dream-wallpaper-reveal')), opacity);
+        assert.equal(state.config.wallpaperReveal, opacity);
+        state.ensure({ root: true });
+        assert.equal(Number(f.rootStyle.values.get('--dream-wallpaper-reveal')), opacity, 'Maintenance retains effects');
+      }
+      for (const value of [{ ...preferences(80, 0.1), generation: 'old-theme' }, preferences(-1, 1), preferences(50, 2)]) {
+        assert.equal(evaluate(patch(value)), false);
+        assert.equal(Number(f.rootStyle.values.get('--dream-wallpaper-reveal')), 0.75);
+      }
+    }
+  }
+
+  // Replay the real Rust outer wrapper and config builder. The lightweight
+  // startup registration runs while the original script awaits image decode.
+  const literal = pattern => {
+    const match = rust.match(pattern);
+    assert.ok(match, 'Rust payload format remains covered by the replay test');
+    return JSON.parse(match[1]);
+  };
+  const outer = literal(/let mut script = format!\(\s*("(?:[^"\\]|\\.)*"),/s);
+  const config = literal(/let config = format!\(("(?:[^"\\]|\\.)*")\);/s);
+  const imagePreflight = literal(/format!\(("const picture = (?:[^"\\]|\\.)*"),/s);
+  for (const afterDecode of [true, false]) {
+    const f = makeFixture();
+    f.context.Image = class { async decode() {} };
+    const evaluate = source => vm.runInNewContext(source, f.context);
+    const theme = { id: 'fixture', appearance: 'auto', ui: 'wallpaper-only', userTransparency: 30, media: { opacity: 1 } };
+    const configExpression = unescape(config).replace('{config_json}', JSON.stringify(theme)).replace('{video_url}', '');
+    const payload = f.payloadFor(theme, css).replace(JSON.stringify(theme), () => configExpression);
+    const defaults = afterDecode ? preferences(30, 1) : preferences(85, 0.3);
+    const source = unescape(outer.replace('{}', '"payload-rev"').replace('{}', '"data:image/png;base64,AA=="'))
+      .replace('{media_guard}', '').replace('{preflight}', unescape(imagePreflight).replace('{}', '"Decode failed"'))
+      .replace('{effect_defaults}', JSON.stringify(defaults)).replace('{payload}', () => payload);
+    const installing = evaluate(source);
+    if (afterDecode) evaluate(patch(preferences(85, 0.3)));
+    await installing;
+    assert.equal(Number(f.rootStyle.values.get('--ds-user-surface-alpha')), 0.15);
+    assert.equal(Number(f.rootStyle.values.get('--dream-wallpaper-reveal')), 0.3, 'Reload/reconnect retains latest preferences');
+  }
+
+  {
+    const f = makeFixture();
+    const evaluate = source => vm.runInNewContext(source, f.context);
+    assert.equal(evaluate(playback()), null, 'No player is an unavailable control');
+    evaluate(f.payloadFor({ ui: 'wallpaper-only', userTransparency: 30,
+      media: { type: 'video', localFile: true, localFileIdentity: 'video-one', fileUrl: 'blob:one' } }, css));
+    const media = f.videoElements[0];
+    const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+    assert.equal(evaluate(playback()), null, 'Wait for metadata before enabling seek');
+    media.readyState = 2;
+    media.currentTime = 6;
+    const current = evaluate(playback());
+    assert.equal(current.position, 6);
+    assert.equal(current.duration, 30);
+    const seek = position => ({ ...current, position });
+    const loads = media.loadCount;
+    assert.equal(evaluate(playback('fixture', seek(12.5))).position, 12.5);
+    assert.equal(evaluate(playback('fixture', seek(-2))).position, 0);
+    assert.equal(evaluate(playback('fixture', seek(40))).position, 30);
+    media.currentTime = 9;
+    assert.equal(evaluate(playback('another-video', seek(10))), null);
+    assert.equal(evaluate(playback('fixture', { ...seek(10), revision: 'old-apply' })), null);
+    assert.equal(evaluate(playback('fixture', { ...seek(10), identity: 'replaced-file' })), null);
+    assert.equal(media.currentTime, 9, 'Stale seeks cannot affect a different apply/file');
+    assert.equal(media.loadCount, loads);
+    assert.equal(f.videoElements.length, 1);
+    assert.equal(evaluate(patch(preferences(60, 0.4))), true);
+    assert.equal(media.currentTime, 9, 'Lightweight video effects also preserve progress');
+    assert.equal(f.window.__CODEX_DREAM_SKIN_STATE__, state);
+    assert.equal(media.loadCount, loads);
+    media.duration = Infinity;
+    assert.equal(evaluate(playback()), null);
+    media.duration = 30;
+    media.error = { code: 3 };
+    assert.equal(evaluate(playback()), null);
+    media.error = null;
+    state.cleanup();
+    assert.equal(evaluate(playback()), null);
+  }
+  console.log(`PASS: lightweight effects and playback controls (${assetRoot.pathname})`);
+}

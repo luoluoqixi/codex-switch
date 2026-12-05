@@ -1,54 +1,145 @@
 # Codex Switch
 
-A local Codex configuration manager built with Rust and GPUI Kit for Windows and macOS. Switch between accounts, providers, and model configurations, manage backups, and customize themes.
+[简体中文](./README.md)
+
+A local Codex configuration and background manager built with Rust and GPUI Kit for Windows and macOS. Switch accounts, providers, and models, manage backups, and customize Codex with themes, images, or videos.
 
 <img src="./docs/screenshot.png" alt="Codex Switch application screenshot" width="1000" />
 
-## Download
+## Download and get started
 
-Get the latest version from [GitHub Releases](https://github.com/luoluoqixi/codex-switch/releases/latest), or use the direct download links:
+Get an installer from [GitHub Releases](https://github.com/luoluoqixi/codex-switch/releases/latest):
 
-| Platform | Download |
+| Platform | Installer |
 | --- | --- |
-| Windows | [MSI installer](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
-| macOS | [DMG installer](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
+| Windows | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
+| macOS | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
 
-## Build on Windows
+1. In Profiles, create a named backup of your current `config.toml` and `auth.json`.
+2. Select another profile and switch, or double-click it. After confirmation, your current files are backed up before switching.
+3. Open Themes, choose a library, and double-click a background or use its Apply button. Themes require a local Codex debugging connection; open or reopen Codex through this tool if disconnected.
+
+The default configuration directory is `.codex` in your home directory. To manage another location, launch with `codex-switch --codex-dir "configuration directory"`.
+
+## Profile management
+
+- **Named backups:** View providers, models, and current status; sort by name or backup time. Context menus, batch deletion, and folder shortcuts are available.
+- **Version history:** View, restore, or delete individual versions. The latest 10 are kept by default; change the limit in Settings.
+- **Configuration editor:** A separate TOML editor with syntax highlighting, search, and validation, plus an option to open an external editor.
+- **App controls:** View ChatGPT status, open, close, restart, or reveal the installation folder. Closing and restarting require confirmation.
+- **Tray menu:** Show the main window, switch profiles and themes, import themes, open related folders, and control ChatGPT.
+
+## Themes and media libraries
+
+The theme page contains four libraries:
+
+| Library | Sources and support | Available actions |
+| --- | --- | --- |
+| Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
+| Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
+| Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
+| Wallpaper Engine | Existing Steam Workshop projects; video can be applied, scene/web playback is not supported yet | Browse, apply video, adjust framing, open folder; no deletion or multi-select |
+
+### Browse, sort, and delete
+
+- All four libraries share list/grid views and item sizing. Grid is the default. The view, independent list/grid sizes, and sort order persist across restarts.
+- Sort by name A–Z/Z–A, modified newest/oldest first, or created newest/oldest first. Theme modification time comes from `theme.json`, Wallpaper Engine from `project.json`; creation time comes from the theme/project folder. Ordinary media uses file timestamps. Unavailable timestamps appear last.
+- Locate current background switches to the applied background’s library, selects it, and scrolls it into view. The library subtab also follows the background at startup; the main startup page follows Settings.
+- In Images and Videos, choose Select to enter multi-select mode, select all, clear selection, or batch delete. The context menu can delete a single item. With the list focused, Ctrl/Command+A selects all, Space toggles a checkbox, and Delete requests deletion.
+- **Deleting images or videos permanently deletes the source files after confirmation.** If an affected file is in use, its background is turned off first. Removing a source folder only stops scanning it. Wallpaper Engine resources remain externally managed and have no deletion action here.
+- Video cards in Videos and Wallpaper Engine show the original resolution and file size in hover details, list rows, and tooltips. Sizes are labeled MB and calculated using 1024² bytes; unavailable metadata is omitted.
+
+### Manage sources
+
+Images and Videos default to `ThemeImages` and `ThemeVideos`. Change their default locations in Settings or Manage sources. Each library can also add, remove, change, and open additional source folders. The default source can be changed but not removed. Scans include subfolders and deduplicate overlapping sources.
+
+Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources. Scene and web are separate project types; attempting to apply either shows a not-yet-supported dialog.
+
+### Effects and framing
+
+- **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages can enable full styling; standalone images, videos, and Wallpaper Engine videos always use wallpaper-only mode.
+- Panel transparency and background intensity are independent: panels range from opaque (0%) to transparent (100%), and backgrounds from hidden (0%) to their original intensity (100%). Sliders apply on release. Effects and full-styling preferences persist locally across backgrounds and restarts without modifying theme packages.
+- Transparency-only changes update the existing renderer directly, without rereading artwork or rebuilding theme styles or the player. Changing full theme styling still reapplies the theme.
+- Adjust framing supports Fill window / Show entire frame, followed by additional zoom and horizontal/vertical positioning. Switching fit preserves all three slider values.
+- Selecting a fit or releasing a slider saves automatically. **The applied background updates immediately; adjusting an inactive background only saves its settings and does not switch backgrounds.** Editing an inactive theme also only saves that theme’s files.
+- Image/video adjustments follow only the file path and survive restarts or replacement at the same path. Reset framing removes that path’s record. Theme package adjustments are stored in the package’s `theme.json`.
+- Videos are muted by default. Unmute to adjust volume independently (0–100%, default 100%); releasing the slider saves and applies it. Videos and Wallpaper Engine share mute and volume preferences across restarts. Sound may be blocked by Codex’s autoplay policy.
+- Framing, transparency, mute and volume edits reuse the current video player and playback position. Changing the video file or recovering failed playback reloads the player.
+- The progress slider to the left of Mute shows the current video's playback position and duration. Release the slider to seek; it controls the applied video without switching to a merely selected item. Playback position is not persisted.
+
+The theme editor provides basic parameters, JSON/CSS editing, a folder shortcut, and autosave enabled by default. Text saves about one second after typing stops; choices save when changed, and sliders on release. Only the currently applied theme is reapplied after editing.
+
+### Thumbnail cache
+
+All four libraries generate previews in the background as needed, with separate `themes`, `images`, `videos`, and `wallpaper-engine` caches. Images are proportionally reduced to fit 480 × 320; changing card size does not regenerate them. Video previews depend on platform thumbnail providers, with placeholders when no decoder is available.
+
+Rebuild thumbnails clears and regenerates the current library’s cache. Settings can open the cache folder, clear all thumbnail caches, or calculate disk usage. Cache operations preserve originals; cleared previews regenerate as you browse.
+
+The top-right refresh button and Ctrl+R (⌘R on macOS) / F5 refresh the current panel: profiles on the configuration page, or resources in the active theme/media library.
+
+## Settings and local data
+
+Settings includes language, startup page, animations (Follow system / On / Off, default Follow system), launch at login, hide to tray, close behavior, application paths, and library folders. Press Ctrl+S in Settings to save. Main window size is saved after resizing stops and restored next time; Settings can reset it. Separate windows share GPUI Kit title bars.
+
+On first launch, Chinese system locales use Simplified Chinese; other locales use English. Later launches use the saved choice. Configuration and library state are stored locally:
+
+| Data | Default location |
+| --- | --- |
+| Current Codex configuration | `~/.codex/config.toml` and `~/.codex/auth.json` |
+| Backups, settings, and state | `backups/` under the configuration directory, including `settings.json`, `theme-state.json`, `theme-view.json`, `media-library.json`, and `window-state.json` |
+| Windows resource libraries | `Themes/`, `ThemeImages/`, and `ThemeVideos/` beside the executable |
+| macOS .app resource libraries | The same folder names under `~/Library/Application Support/Codex Switch/` |
+| Windows thumbnail cache | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
+| macOS thumbnail cache | `~/Library/Caches/codex-switch/thumbnails/` |
+
+`~` is your home directory. With `--codex-dir`, backups and state follow that configuration directory. Images, videos, and theme packages remain in their respective source folders.
+
+## Compatibility and video performance
+
+Themes use a local CDP debugging connection. Windows detects existing ports owned by Codex, including Dynamic Skin’s default port. If disconnected, open or reopen Codex through this tool. Multiple theme managers controlling the same session can overwrite each other.
+
+Local videos are transferred through CDP in chunks: Rust reads 1 MiB at a time, Base64-encodes it, and sends it to Codex. After receiving the entire file, Codex creates a Blob URL and loops it in an HTML video element. **This is not streaming from the original file.** Large videos must finish transferring before initial playback; adjustments can reuse the existing Blob when the video is unchanged.
+
+- H.264 MP4 and VP9 WebM are recommended. Other codecs depend on Codex.
+- 512 MiB is a recommendation, **not a hard limit**. Switching to a larger video prompts about its size, memory, and loading time; you can continue or cancel. Adjustments to the current video do not repeat the prompt.
+- Cancel apply interrupts transfer or playback waits and restores the previous theme selection. It keeps the video and saved adjustments.
+- The transport does not write a complete temporary video copy or put originals in the thumbnail cache. Chromium manages Blob storage, so memory-only storage is not guaranteed.
+- Release builds reduce Rust encoding and message-processing overhead but cannot eliminate full-file transfer or browser-side conversion costs.
+
+## Development and packaging
+
+The project uses Rust. Current macOS dependency configuration requires nightly; the commands below use nightly throughout. Windows requires an MSVC build environment.
 
 ```sh
-cargo bundle --release --format wxsmsi
+cargo +nightly run
+cargo +nightly clippy --bin codex-switch --tests -- -D warnings
+cargo +nightly test --bin codex-switch
+cargo +nightly build --release
 ```
 
-## Build on macOS
+Use an isolated configuration directory for development:
 
-`cargo build --release` produces a Unix executable. Use `cargo bundle --release` to create the `.app` bundle:
+```sh
+cargo +nightly run -- --codex-dir "test configuration directory"
+```
+
+Package with cargo-bundle:
 
 ```sh
 cargo install cargo-bundle --version 0.12.0 --locked
-cargo bundle --release
+# Windows
+cargo +nightly bundle --release --format wxsmsi
+# macOS
+cargo +nightly bundle --release
 open "target/release/bundle/osx/Codex Switch.app"
 ```
 
-## Features
+`cargo build --release` only creates an executable. Use the packaging command to produce a macOS `.app` bundle.
 
-- **Languages:** English and Simplified Chinese. On first launch, Chinese system locales use Simplified Chinese; all other locales use English. Choose a language in Settings and save to apply it immediately. The choice is remembered for future launches.
-- **Profile management:** View profiles, their current status, providers, and models. Sort by name or backup time.
-- **Backups and switching:** Manage named backups of `config.toml` and `auth.json`. Current files are backed up automatically before switching. Switching profiles and backing up to a different profile require confirmation.
-- **Version history:** View, restore, or delete individual backup versions. The latest 10 versions are kept by default; adjust the limit in Settings.
-- **Configuration editor:** Edit TOML with syntax highlighting, search, and validation, or open it in an external application.
-- **Quick actions:** Context menus, double-click switching, batch deletion, and shortcuts to configuration and backup folders.
-- **ChatGPT controls:** View app status, open, close, or restart the app, and reveal its installation location.
-- **Tray and settings:** Quickly switch profiles from the tray with confirmation. Keep the tool in the tray, enable launch at login, and configure the ChatGPT path and window closing behavior.
-- **DreamSkin themes:** Switch or disable themes, import multiple ZIPs or background images, open the theme folder, and adjust background transparency and full theme styling.
+## Credits and maintenance
 
-## Themes
+Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin) and integrates the shared renderer, newer Codex compatibility, and wallpaper mode from [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin).
 
-Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin) and now integrates the shared renderer from [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin), including newer Codex compatibility and wallpaper mode. Download themes from the [DreamSkin gallery](https://dreamskin.cc/gallery), also accessible from the theme gallery button in the main window.
-
-Themes are off by default. Set a theme directory in Settings, or leave it blank to use `Themes` beside the executable on Windows. The macOS app bundle uses `~/Library/Application Support/Codex Switch/Themes` by default.
-
-ZIP import creates a folder using `themeId` from `manifest.json`, found at the archive root or in its first folder whose name does not start with a dot. It skips version and hash checks. Themes extracted manually into the theme directory are also recognized. Select a theme from the dropdown, then use **Effects…** to adjust wallpaper intensity and panel transparency independently, or toggle **Apply full theme styling**. Full styling is off by default. Wallpaper mode preserves native Codex colors, fonts, and layout and omits custom theme CSS. Apply saves the switch and both sliders locally for all themes, including future launches, without changing theme packages. Wallpaper intensity runs from hidden (0%) to the original image (100%); panel transparency runs from opaque (0%) to transparent (100%). Explicit preferences for the previously selected theme migrate from older state files.
-
-See the [renderer migration notes](./docs/theme-renderer-migration.md) (Chinese) for the comparison and maintenance commands.
-
-Themes require a local Codex debugging connection. On Windows, existing ports owned by the identified Codex process are detected, including Dynamic Skin's default port. If no debugging connection exists, open or reopen Codex through this tool. Multiple theme managers controlling the same session may overwrite each other's themes.
+- [DreamSkin gallery](https://dreamskin.cc/gallery)
+- [Renderer migration and maintenance notes](./docs/theme-renderer-migration.md) (Chinese)
+- [License](./LICENSE)

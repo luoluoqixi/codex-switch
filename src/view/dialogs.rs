@@ -2,11 +2,61 @@ use super::*;
 
 enum ConfirmAction {
     Operation(Operation),
+    LargeVideo(Operation),
     CloseChatGpt,
     Exit,
 }
 
 impl Switcher {
+    pub(super) fn confirm_delete_media(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.theme_ui.media.mode;
+        if paths.is_empty() || !self.loaded || self.operation_pending()
+            || !matches!(mode, crate::media_library::MediaMode::Images | crate::media_library::MediaMode::Videos) { return; }
+        let names = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
+        self.confirm(
+            crate::tr!("media.delete_title"; count = paths.len()),
+            crate::tr!("media.delete_detail"; paths = names),
+            crate::tr!("view.delete_2"),
+            ConfirmAction::Operation(Operation::DeleteMedia(mode, paths)), window, cx,
+        );
+    }
+
+    pub(super) fn prepare_video_operation(
+        &mut self, operation: Operation, origin: Option<AnyWindowHandle>, cx: &mut Context<Self>,
+    ) {
+        let Operation::ApplyVideo(path, _, _) = &operation else { return; };
+        let path = path.clone();
+        self.prompt_open = true;
+        let job = cx.background_spawn(async move {
+            std::fs::metadata(&path).map(|metadata| (path, metadata.len()))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.prompt_open = false;
+                match result {
+                    Ok((path, bytes)) if bytes > crate::themes::LARGE_VIDEO_BYTES => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        this.confirm_with_origin(
+                            crate::tr!("media.large_video_title").into(),
+                            crate::tr!("media.large_video_detail"; name = name, size = format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))),
+                            crate::tr!("media.large_video_continue"),
+                            ConfirmAction::LargeVideo(operation), origin, cx,
+                        );
+                    }
+                    Ok(_) => this.run_approved_operation(operation, origin, cx),
+                    Err(error) => {
+                        this.report_shell_error(format!("{error:#}"), cx);
+                        cx.emit(OperationFinished { origin, success: false, close_window: false,
+                            message: this.message.clone(), saved_config: None });
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     pub(super) fn confirm_delete_themes(
         &mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>,
     ) {
@@ -348,9 +398,18 @@ impl Switcher {
                         cx.notify();
                     });
                     if !confirmed {
+                        if matches!(&action, ConfirmAction::LargeVideo(_)) {
+                            owner.update(cx, |owner, cx| {
+                                cx.emit(OperationFinished { origin, success: false, close_window: false,
+                                    message: owner.message.clone(), saved_config: None });
+                            });
+                        }
                         return;
                     }
                     match action {
+                        ConfirmAction::LargeVideo(operation) => {
+                            owner.update(cx, |owner, cx| owner.run_approved_operation(operation, origin, cx));
+                        }
                         ConfirmAction::CloseChatGpt => {
                             owner.update(cx, |owner, cx| owner.close_chatgpt_if_running(cx));
                         }

@@ -1,0 +1,746 @@
+//! Local media discovery and preferences. No playback or process control lives here.
+use crate::themes::ThemePreview;
+mod video_metadata;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MediaMode {
+    #[default]
+    Themes,
+    Images,
+    Videos,
+    WallpaperEngine,
+}
+
+impl MediaMode {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Themes,
+        Self::Images,
+        Self::Videos,
+        Self::WallpaperEngine,
+    ];
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Themes => crate::tr!("media.themes"),
+            Self::Images => crate::tr!("media.images"),
+            Self::Videos => crate::tr!("media.videos"),
+            Self::WallpaperEngine => "Wallpaper Engine",
+        }
+    }
+    pub(crate) fn from_selection(selected: Option<&str>) -> Self {
+        match selected {
+            Some(id) if id.starts_with("image:") => Self::Images,
+            Some(id) if id.starts_with("video:") => Self::Videos,
+            Some(id) if id.starts_with("wallpaper-engine:") || id.starts_with("wallpaper:") => Self::WallpaperEngine,
+            _ => Self::Themes,
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Images => "imageSources",
+            Self::Videos => "videoSources",
+            _ => "steamSources",
+        }
+    }
+}
+
+/// Fractions refer to the current Codex viewport; zoom never changes the source aspect ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Framing {
+    pub contain: bool,
+    pub zoom: f32,
+    pub x: f32,
+    pub y: f32,
+}
+impl Default for Framing {
+    fn default() -> Self {
+        Self {
+            contain: false,
+            zoom: 1.,
+            x: 0.5,
+            y: 0.5,
+        }
+    }
+}
+impl Framing {
+    pub(crate) fn from_json(v: &Value) -> Self {
+        let bounded = |key: &str, default: f32, min: f32, max: f32| {
+            v[key]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= f64::from(min) && *n <= f64::from(max))
+                .map_or(default, |n| n as f32)
+        };
+        Self {
+            contain: v["mode"] == "contain",
+            zoom: bounded("zoom", 1., 1., 3.),
+            x: bounded("x", 0.5, 0., 1.),
+            y: bounded("y", 0.5, 0., 1.),
+        }
+    }
+    pub(crate) fn json(self) -> Value {
+        json!({"mode": if self.contain { "contain" } else { "cover" },
+            "zoom": self.zoom.clamp(1., 3.),
+            "x": self.x.clamp(0., 1.),
+            "y": self.y.clamp(0., 1.)})
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MediaEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: String,
+    pub preview: Option<ThemePreview>,
+    pub dimensions: Option<(u32, u32)>,
+    pub bytes: Option<u64>,
+    pub modified: u128,
+    pub created: u128,
+}
+impl MediaEntry {
+    pub(crate) fn id(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+    pub(crate) fn can_apply(&self, mode: MediaMode) -> bool {
+        matches!(mode, MediaMode::Images | MediaMode::Videos)
+            || (mode == MediaMode::WallpaperEngine && self.kind == "video")
+    }
+    pub(crate) fn playback_path(&self, mode: MediaMode) -> Result<PathBuf> {
+        ensure!(self.can_apply(mode), "Only video Wallpaper Engine projects can be applied");
+        if mode == MediaMode::WallpaperEngine {
+            wallpaper_video(&self.path)
+        } else {
+            Ok(self.path.clone())
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct MediaSnapshot {
+    pub images: Vec<MediaEntry>,
+    pub videos: Vec<MediaEntry>,
+    pub wallpapers: Vec<MediaEntry>,
+    pub sources: BTreeMap<String, Vec<PathBuf>>,
+    pub default_sources: BTreeMap<String, Vec<PathBuf>>,
+    pub framing: BTreeMap<String, Framing>,
+    pub warnings: BTreeMap<String, Vec<String>>,
+}
+impl MediaSnapshot {
+    pub(crate) fn entries(&self, mode: MediaMode) -> &[MediaEntry] {
+        match mode {
+            MediaMode::Images => &self.images,
+            MediaMode::Videos => &self.videos,
+            MediaMode::WallpaperEngine => &self.wallpapers,
+            _ => &[],
+        }
+    }
+    pub(crate) fn sources(&self, mode: MediaMode) -> &[PathBuf] {
+        self.sources.get(mode.key()).map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn default_sources(&self, mode: MediaMode) -> &[PathBuf] {
+        self.default_sources
+            .get(mode.key())
+            .map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn warnings(&self, mode: MediaMode) -> &[String] {
+        self.warnings.get(mode.key()).map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn framing(&self, path: &Path) -> Framing {
+        self.framing
+            .get(&framing_key(path))
+            .copied()
+            .unwrap_or_default()
+    }
+    pub(crate) fn remember_framing(&mut self, path: &Path, framing: Framing) {
+        let key = framing_key(path);
+        if framing == Framing::default() {
+            self.framing.remove(&key);
+        } else {
+            self.framing.insert(key, framing);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MediaLibrary {
+    path: PathBuf,
+}
+impl MediaLibrary {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+    fn read(&self) -> Result<Value> {
+        match read_bounded(&self.path, 4 * 1024 * 1024) {
+            Ok(bytes) => Ok(serde_json::from_slice(
+                bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
+            )?),
+            Err(error) if !self.path.exists() => {
+                let _ = error;
+                Ok(json!({}))
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn save(&self, value: &Value) -> Result<()> {
+        let parent = self
+            .path
+            .parent()
+            .context("Missing media preferences directory")?;
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, value)?;
+        file.flush()?;
+        file.persist(&self.path).map_err(|e| e.error)?;
+        Ok(())
+    }
+    pub(crate) fn set_source(&self, mode: MediaMode, path: PathBuf, add: bool) -> Result<()> {
+        if add {
+            self.update_sources(mode, None, Some(path))
+        } else {
+            self.update_sources(mode, Some(&path), None)
+        }
+    }
+    pub(crate) fn replace_source(
+        &self,
+        mode: MediaMode,
+        previous: &Path,
+        path: PathBuf,
+    ) -> Result<()> {
+        self.update_sources(mode, Some(previous), Some(path))
+    }
+    fn update_sources(
+        &self,
+        mode: MediaMode,
+        remove: Option<&Path>,
+        add: Option<PathBuf>,
+    ) -> Result<()> {
+        // Validate a replacement before removing the old source, then persist once.
+        let add = add
+            .map(|path| -> Result<PathBuf> {
+                let path = fs::canonicalize(path)?;
+                ensure!(path.is_dir(), "Select a directory");
+                Ok(path)
+            })
+            .transpose()?;
+        let mut raw = self.read()?;
+        ensure!(raw.is_object(), "Invalid media library settings");
+        let mut sources: Vec<PathBuf> = raw[mode.key()]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .collect();
+        if let Some(path) = remove {
+            sources.retain(|p| path_key(p) != path_key(path));
+        }
+        if let Some(path) = add
+            && !sources.iter().any(|p| path_key(p) == path_key(&path))
+        {
+            sources.push(path);
+        }
+        raw[mode.key()] = json!(sources);
+        self.save(&raw)
+    }
+    pub(crate) fn save_framing(&self, path: &Path, framing: Framing) -> Result<()> {
+        let mut raw = self.read()?;
+        ensure!(raw.is_object(), "Invalid media library settings");
+        if !raw["framing"].is_object() {
+            raw["framing"] = json!({});
+        }
+        let key = framing_key(path);
+        let frames = raw["framing"]
+            .as_object_mut()
+            .expect("framing is an object");
+        // Accept records written by earlier versions with Windows extended paths.
+        frames.retain(|saved, _| framing_key(Path::new(saved)) != key);
+        if framing != Framing::default() {
+            frames.insert(key, framing.json());
+        }
+        self.save(&raw)
+    }
+    /// Validate the whole batch against the configured library before deleting anything.
+    pub(crate) fn deletion_paths(&self, mode: MediaMode, configured: &str, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        ensure!(matches!(mode, MediaMode::Images | MediaMode::Videos), crate::tr!("media.delete_unmanaged"));
+        ensure!(!paths.is_empty(), crate::tr!("media.select_first"));
+        let raw = self.read()?;
+        let mut roots = vec![default_directory(mode, configured)?];
+        roots.extend(raw[mode.key()].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from));
+        let roots: Vec<_> = roots.into_iter().filter_map(|path| fs::canonicalize(path).ok()).collect();
+        let mut validated = Vec::new();
+        let mut seen = BTreeSet::new();
+        for path in paths {
+            let meta = fs::symlink_metadata(path).with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
+            ensure!(meta.is_file() && !is_link(&meta), crate::tr!("media.delete_invalid"; path = path.display()));
+            let path = fs::canonicalize(path)?;
+            ensure!(roots.iter().any(|root| path.starts_with(root))
+                && if mode == MediaMode::Images { image_extension(&path) } else { video_extension(&path) },
+                crate::tr!("media.delete_invalid"; path = path.display()));
+            if seen.insert(path_key(&path)) { validated.push(path); }
+        }
+        Ok(validated)
+    }
+    pub(crate) fn scan(
+        &self,
+        image_root: &str,
+        video_root: &str,
+        wallpaper_root: &str,
+    ) -> Result<MediaSnapshot> {
+        let roots = if wallpaper_root.trim().is_empty() {
+            steam_paths()
+        } else {
+            vec![std::path::absolute(
+                wallpaper_root.trim().trim_matches('"'),
+            )?]
+        };
+        let mut snapshot = self.scan_with_steam(image_root, video_root, roots)?;
+        if !wallpaper_root.trim().is_empty() {
+            let root = workshop_directory(Path::new(wallpaper_root.trim().trim_matches('"')));
+            snapshot
+                .default_sources
+                .insert(MediaMode::WallpaperEngine.key().into(), vec![root.clone()]);
+            if !root.is_dir() {
+                snapshot
+                    .warnings
+                    .entry(MediaMode::WallpaperEngine.key().into())
+                    .or_default()
+                    .push(crate::tr!("media.source_unavailable"; path = root.display()));
+            }
+        }
+        Ok(snapshot)
+    }
+    fn scan_with_steam(
+        &self,
+        image_root: &str,
+        video_root: &str,
+        mut steam: Vec<PathBuf>,
+    ) -> Result<MediaSnapshot> {
+        let raw = self.read()?;
+        ensure!(raw.is_object(), "Invalid media library settings");
+        let mut snapshot = MediaSnapshot::default();
+        for mode in [
+            MediaMode::Images,
+            MediaMode::Videos,
+            MediaMode::WallpaperEngine,
+        ] {
+            let sources = raw[mode.key()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from)
+                .collect();
+            snapshot.sources.insert(mode.key().into(), sources);
+        }
+        if let Some(frames) = raw["framing"].as_object() {
+            for (key, value) in frames {
+                snapshot
+                    .framing
+                    .insert(framing_key(Path::new(key)), Framing::from_json(value));
+            }
+        }
+        for (mode, configured) in [
+            (MediaMode::Images, image_root),
+            (MediaMode::Videos, video_root),
+        ] {
+            let default = default_directory(mode, configured)?;
+            snapshot
+                .default_sources
+                .insert(mode.key().into(), vec![default.clone()]);
+            let mut roots = vec![default];
+            roots.extend_from_slice(snapshot.sources(mode));
+            let mut entries = Vec::new();
+            let mut seen = BTreeSet::new();
+            for root in roots {
+                if !root.exists()
+                    && configured.trim().is_empty()
+                    && root == default_directory(mode, "")?
+                {
+                    continue;
+                }
+                if let Err(error) = scan_files(&root, mode, &mut seen, &mut entries) {
+                    snapshot
+                        .warnings
+                        .entry(mode.key().into())
+                        .or_default()
+                        .push(format!("{}: {error:#}", root.display()));
+                }
+            }
+            sort_entries(&mut entries);
+            if mode == MediaMode::Images {
+                snapshot.images = entries;
+            } else {
+                snapshot.videos = entries;
+            }
+        }
+        let defaults: Vec<_> = library_paths(&steam)
+            .iter()
+            .map(|root| workshop_directory(root))
+            .filter(|root| root.is_dir())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        snapshot
+            .default_sources
+            .insert(MediaMode::WallpaperEngine.key().into(), defaults);
+        let extra = snapshot.sources(MediaMode::WallpaperEngine).to_vec();
+        for root in &extra {
+            if !workshop_directory(root).is_dir() {
+                snapshot
+                    .warnings
+                    .entry(MediaMode::WallpaperEngine.key().into())
+                    .or_default()
+                    .push(crate::tr!("media.source_unavailable"; path = root.display()));
+            }
+        }
+        steam.extend(extra);
+        snapshot.wallpapers = scan_wallpapers(
+            &steam,
+            snapshot
+                .warnings
+                .entry(MediaMode::WallpaperEngine.key().into())
+                .or_default(),
+        );
+        Ok(snapshot)
+    }
+}
+
+pub(crate) fn default_directory(mode: MediaMode, configured: &str) -> Result<PathBuf> {
+    let configured = configured.trim().trim_matches('"');
+    if !configured.is_empty() {
+        return Ok(std::path::absolute(configured)?);
+    }
+    Ok(
+        crate::themes::default_theme_directory(&std::env::current_exe()?)?.with_file_name(
+            if mode == MediaMode::Videos {
+                "ThemeVideos"
+            } else {
+                "ThemeImages"
+            },
+        ),
+    )
+}
+
+fn path_key(path: &Path) -> String {
+    let path = fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_owned())
+        .to_string_lossy()
+        .into_owned();
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path
+    }
+}
+// Image preferences are keyed only by the absolute path, never by metadata or contents.
+fn framing_key(path: &Path) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let key = absolute.to_string_lossy();
+    if cfg!(windows) {
+        let key = key
+            .strip_prefix(r"\\?\UNC\")
+            .map(|key| format!(r"\\{key}"))
+            .unwrap_or_else(|| key.strip_prefix(r"\\?\").unwrap_or(&key).to_owned());
+        key.replace('/', "\\").to_lowercase()
+    } else {
+        key.into_owned()
+    }
+}
+pub(crate) fn image_extension(path: &Path) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp"
+    )
+}
+pub(crate) fn video_extension(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi")
+}
+fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    ensure!(file.metadata()?.len() <= max, "File exceeds the size limit");
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= max, "File exceeds the size limit");
+    Ok(bytes)
+}
+fn scan_files(
+    root: &Path,
+    mode: MediaMode,
+    seen: &mut BTreeSet<String>,
+    entries: &mut Vec<MediaEntry>,
+) -> Result<()> {
+    let mut pending = vec![root.to_owned()];
+    // Iterate directories without following junctions/symlinks. A broken source cannot block the others.
+    let mut visited = 0;
+    let mut problem = None;
+    while let Some(directory) = pending.pop() {
+        visited += 1;
+        ensure!(
+            visited <= 10000 && entries.len() < 50000,
+            "Media library scan limit reached"
+        );
+        let children = match fs::read_dir(directory) {
+            Ok(children) => children,
+            Err(error) => {
+                problem = Some(error);
+                continue;
+            }
+        };
+        for item in children {
+            ensure!(entries.len() < 50000, "Media library scan limit reached");
+            let item = match item {
+                Ok(item) => item,
+                Err(error) => {
+                    problem = Some(error);
+                    continue;
+                }
+            };
+            let meta = match fs::symlink_metadata(item.path()) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    problem = Some(error);
+                    continue;
+                }
+            };
+            if is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                pending.push(item.path());
+                continue;
+            }
+            let path = item.path();
+            let supported = if mode == MediaMode::Images {
+                image_extension(&path)
+            } else {
+                video_extension(&path)
+            };
+            if !meta.is_file() || !supported || !seen.insert(path_key(&path)) {
+                continue;
+            }
+            let path = match fs::canonicalize(path) {
+                Ok(path) => path,
+                Err(error) => {
+                    problem = Some(error);
+                    continue;
+                }
+            };
+            let preview = Some(ThemePreview::from_file(path.clone()).for_library(mode));
+            entries.push(MediaEntry {
+                bytes: (mode == MediaMode::Videos).then_some(meta.len()),
+                modified: crate::library_order::timestamp(meta.modified()),
+                created: crate::library_order::timestamp(meta.created()),
+                dimensions: (mode == MediaMode::Videos).then(|| video_metadata::dimensions(&path)).flatten(),
+                name: path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: extension(&path).to_uppercase(),
+                path,
+                preview,
+            });
+        }
+    }
+    problem.map_or(Ok(()), |error| Err(error.into()))
+}
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+fn sort_entries(entries: &mut [MediaEntry]) {
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+fn steam_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(key) = windows_registry::CURRENT_USER.open(r"Software\Valve\Steam")
+            && let Ok(path) = key.get_string("SteamPath")
+        {
+            paths.push(PathBuf::from(path));
+        }
+        paths.extend([
+            PathBuf::from(r"C:\Program Files (x86)\Steam"),
+            PathBuf::from(r"C:\Program Files\Steam"),
+        ]);
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join(if cfg!(target_os = "macos") {
+                "Library/Application Support/Steam"
+            } else {
+                ".local/share/Steam"
+            }));
+        }
+    }
+    paths
+}
+fn library_paths(source: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = source.to_vec();
+    for root in source {
+        if let Ok(bytes) = read_bounded(&root.join("steamapps/libraryfolders.vdf"), 1024 * 1024) {
+            // Only quoted path values matter; don't execute or interpret any VDF content.
+            let tokens: Vec<_> = String::from_utf8_lossy(&bytes)
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect();
+            for pair in tokens.windows(2) {
+                if pair[0] == "path" {
+                    paths.push(PathBuf::from(pair[1].replace("\\\\", "\\")));
+                }
+            }
+        }
+    }
+    paths
+}
+fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaEntry> {
+    let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
+    for library in library_paths(source) {
+        let root = workshop_directory(&library);
+        let items = match fs::read_dir(&root) {
+            Ok(items) => items,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                warnings.push(format!("{}: {error}", root.display()));
+                continue;
+            }
+        };
+        for item in items.flatten() {
+            let path = item.path();
+            let id = item.file_name().to_string_lossy().into_owned();
+            if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let result = (|| -> Result<Option<MediaEntry>> {
+                let meta = fs::symlink_metadata(&path)?;
+                if !meta.is_dir() || is_link(&meta) {
+                    return Ok(None);
+                }
+                let bytes = read_bounded(&path.join("project.json"), 1024 * 1024)?;
+                let raw: Value = serde_json::from_slice(
+                    bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
+                )?;
+                let kind = raw["type"].as_str().unwrap_or_default().to_lowercase();
+                if !matches!(kind.as_str(), "video" | "scene" | "web") {
+                    return Ok(None);
+                }
+                // One project is one wallpaper; never list the scene's embedded loop videos.
+                let media = safe_child(
+                    &path,
+                    raw["file"]
+                        .as_str()
+                        .unwrap_or(if kind == "scene" { "scene.pkg" } else { "" }),
+                )?;
+                if !media.is_file() {
+                    return Ok(None);
+                }
+                let preview = raw["preview"]
+                    .as_str()
+                    .and_then(|name| safe_child(&path, name).ok())
+                    .filter(|p| p.is_file())
+                    .or_else(|| {
+                        ["preview.jpg", "preview.png", "preview.gif"]
+                            .iter()
+                            .map(|n| path.join(n))
+                            .find(|p| p.is_file())
+                    })
+                    .map(|path| ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine));
+                let path = fs::canonicalize(&path)?;
+                let metadata = fs::metadata(path.join("project.json"))?;
+                Ok(Some(MediaEntry {
+                    bytes: if kind == "video" { fs::metadata(&media).ok().map(|meta| meta.len()) } else { None },
+                    modified: crate::library_order::timestamp(metadata.modified()),
+                    created: crate::library_order::timestamp(fs::metadata(&path).and_then(|meta| meta.created())),
+                    dimensions: (kind == "video").then(|| video_metadata::dimensions(&media)).flatten(),
+                    name: raw["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&id)
+                        .trim()
+                        .into(),
+                    path,
+                    kind,
+                    preview,
+                }))
+            })();
+            match result {
+                Ok(Some(entry)) if seen.insert(path_key(&entry.path)) => entries.push(entry),
+                // Steam keeps empty/unsubscribed or partially downloaded workshop folders.
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+                Err(error) => warnings.push(format!("{}: {error:#}", path.display())),
+                _ => {}
+            }
+        }
+    }
+    sort_entries(&mut entries);
+    entries
+}
+fn workshop_directory(library: &Path) -> PathBuf {
+    if library.file_name().is_some_and(|n| n == "431960") {
+        library.to_owned()
+    } else {
+        library.join("steamapps/workshop/content/431960")
+    }
+}
+/// Resolve the project's declared video again at application time. Never play
+/// an embedded scene asset or follow a project file outside its own directory.
+pub(crate) fn wallpaper_video(project: &Path) -> Result<PathBuf> {
+    let bytes = read_bounded(&project.join("project.json"), 1024 * 1024)?;
+    let raw: Value = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
+    ensure!(raw["type"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("video")),
+        "Only video Wallpaper Engine projects can be applied");
+    let path = safe_child(project, raw["file"].as_str().unwrap_or_default())?;
+    ensure!(path.is_file() && video_extension(&path), "Unsupported wallpaper video file");
+    Ok(path)
+}
+
+fn safe_child(root: &Path, relative: &str) -> Result<PathBuf> {
+    let relative = PathBuf::from(relative.replace('\\', "/"));
+    ensure!(
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid wallpaper media path"
+    );
+    let path = fs::canonicalize(root.join(relative))?;
+    ensure!(
+        path.starts_with(fs::canonicalize(root)?),
+        "Wallpaper media escaped its project"
+    );
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests;

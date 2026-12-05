@@ -1,47 +1,24 @@
 use super::*;
 use crate::themes::ThemeEntry;
+use crate::library_order::LibraryOrder as ThemeOrder;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::menu::PopupMenu;
 use preferences::{PreferenceWriter, ThemeLayout, ThemeView};
 mod grid;
 mod preferences;
-mod thumbnail;
+pub(super) mod thumbnail;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ThemeOrder {
-    #[default]
-    Name,
-    Newest,
-    Oldest,
-}
-
-impl ThemeOrder {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Name => crate::tr!("view.name_a_z"),
-            Self::Newest => crate::tr!("theme_panel.newest"),
-            Self::Oldest => crate::tr!("theme_panel.oldest"),
-        }
-    }
-
-    fn apply(self, themes: &mut [ThemeEntry]) {
-        themes.sort_by(|a, b| {
-            let time = match self {
-                Self::Name => std::cmp::Ordering::Equal,
-                Self::Newest => b.modified.cmp(&a.modified),
-                Self::Oldest => a.modified.cmp(&b.modified),
-            };
-            time.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-    }
+fn sort_themes(order: ThemeOrder, themes: &mut [ThemeEntry]) {
+    order.sort(themes, |entry| (&entry.name, &entry.id, entry.modified, entry.created));
 }
 
 pub(super) struct ThemePanel {
+    pub(super) media: super::media_panel::MediaPanel,
+    pub(super) playback: super::video_playback::PlaybackControls,
     selected: Option<String>,
     multi_select: bool,
     checked: BTreeSet<String>,
-    order: ThemeOrder,
+    pub(super) order: ThemeOrder,
     view: ThemeView,
     preference_writer: PreferenceWriter,
     list_size_slider: Entity<SliderState>,
@@ -50,6 +27,9 @@ pub(super) struct ThemePanel {
     scroll: UniformListScrollHandle,
     panel_slider: Entity<SliderState>,
     wallpaper_slider: Entity<SliderState>,
+    video_volume_slider: Entity<SliderState>,
+    video_volume_dirty: bool,
+    video_volume_adjusting: bool,
     full_ui: bool,
     dirty: bool,
     adjusting: bool,
@@ -60,6 +40,7 @@ pub(super) struct ThemePanel {
 
 impl ThemePanel {
     pub(super) fn new(path: PathBuf, cx: &mut Context<Switcher>) -> Self {
+        let media = super::media_panel::MediaPanel::new(path.with_file_name("media-library.json"));
         let (view, preference_writer) = PreferenceWriter::new(path, cx);
         let slider = |value| {
             SliderState::new()
@@ -70,6 +51,7 @@ impl ThemePanel {
         };
         let panel_slider = cx.new(|_| slider(30.));
         let wallpaper_slider = cx.new(|_| slider(100.));
+        let video_volume_slider = cx.new(|_| slider(100.));
         let list_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::List))));
         let grid_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::Grid))));
         let mut subscriptions: Vec<_> = [&panel_slider, &wallpaper_slider]
@@ -87,6 +69,19 @@ impl ThemePanel {
                 })
             })
             .collect();
+        subscriptions.push(cx.subscribe(&video_volume_slider, |this, _, event: &SliderEvent, cx| {
+            match event {
+                SliderEvent::Change(_) => {
+                    this.theme_ui.video_volume_dirty = true;
+                    this.theme_ui.video_volume_adjusting = true;
+                    cx.notify();
+                }
+                SliderEvent::Release(_) => {
+                    this.theme_ui.video_volume_adjusting = false;
+                    this.flush_video_volume(cx);
+                }
+            }
+        }));
         for (layout, slider) in [(ThemeLayout::List, &list_size_slider), (ThemeLayout::Grid, &grid_size_slider)] {
             subscriptions.push(cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
                 match event {
@@ -110,10 +105,12 @@ impl ThemePanel {
             }
         }));
         Self {
+            media,
+            playback: super::video_playback::PlaybackControls::new(cx),
             selected: None,
             multi_select: false,
             checked: BTreeSet::new(),
-            order: ThemeOrder::default(),
+            order: view.order(),
             view,
             preference_writer,
             list_size_slider,
@@ -122,6 +119,9 @@ impl ThemePanel {
             scroll: UniformListScrollHandle::new(),
             panel_slider,
             wallpaper_slider,
+            video_volume_slider,
+            video_volume_dirty: false,
+            video_volume_adjusting: false,
             full_ui: false,
             dirty: false,
             adjusting: false,
@@ -133,18 +133,28 @@ impl ThemePanel {
 }
 
 impl Switcher {
+    pub(super) fn media_geometry(&self) -> (bool, usize, f32, f32, u8) {
+        let grid = self.theme_ui.view.layout() == ThemeLayout::Grid;
+        (grid, self.theme_columns(), self.theme_ui.view.list_height(), self.theme_ui.view.grid_height(),
+            self.theme_ui.view.size(self.theme_ui.view.layout()))
+    }
     pub(super) fn accept_theme_snapshot(
         &mut self,
         mut snapshot: ThemeSnapshot,
         revision: u64,
         cx: &mut Context<Self>,
     ) {
-        self.theme_ui.order.apply(&mut snapshot.themes);
+        sort_themes(self.theme_ui.order, &mut snapshot.themes);
         let unchanged = self.themes.selected == snapshot.selected
+            && self.themes.image == snapshot.image
+            && self.themes.video == snapshot.video
+            && self.themes.library_error == snapshot.library_error
             && self.themes.status == snapshot.status
             && self.themes.transparency == snapshot.transparency
             && self.themes.wallpaper_reveal == snapshot.wallpaper_reveal
             && self.themes.full_ui == snapshot.full_ui
+            && self.themes.video_muted == snapshot.video_muted
+            && self.themes.video_volume == snapshot.video_volume
             && self.themes.themes == snapshot.themes;
         if unchanged && self.theme_ui.synced {
             return;
@@ -166,7 +176,11 @@ impl Switcher {
         self.theme_ui
             .checked
             .retain(|id| snapshot.themes.iter().any(|theme| &theme.id == id));
+        if self.themes.video != snapshot.video || self.themes.selected != snapshot.selected {
+            self.theme_ui.playback.reset();
+        }
         self.themes = snapshot;
+        self.initialize_media_mode(cx);
         if selection_changed {
             self.scroll_to_selected_theme();
         }
@@ -190,6 +204,11 @@ impl Switcher {
                         });
                         this.theme_ui.full_ui = this.themes.full_ui;
                     }
+                    if !this.theme_ui.video_volume_dirty && !this.theme_ui.video_volume_adjusting {
+                        this.theme_ui.video_volume_slider.update(cx, |slider, cx| {
+                            slider.set_value(this.themes.video_volume as f32, window, cx)
+                        });
+                    }
                     this.theme_ui.synced = true;
                     cx.notify();
                 });
@@ -203,9 +222,43 @@ impl Switcher {
             return;
         }
         let Some((panel, wallpaper, full_ui)) = self.take_pending_theme_effects(cx) else {
+            self.flush_video_volume(cx);
             return;
         };
         self.run_with_origin(Operation::ThemeEffects(panel, wallpaper, full_ui), None, cx);
+    }
+
+    fn flush_video_volume(&mut self, cx: &mut Context<Self>) {
+        if self.operation_pending() || !self.loaded || !self.theme_ui.video_volume_dirty
+            || self.theme_ui.video_volume_adjusting
+        {
+            return;
+        }
+        let volume = self.theme_ui.video_volume_slider.read(cx).value().start().round() as u8;
+        self.theme_ui.video_volume_dirty = false;
+        if volume != self.themes.video_volume {
+            self.theme_ui.synced = false;
+            self.run_with_origin(Operation::VideoVolume(volume), None, cx);
+        }
+    }
+
+    pub(super) fn render_video_volume(&self, disabled: bool, cx: &App) -> impl IntoElement {
+        let slider = &self.theme_ui.video_volume_slider;
+        let value = slider.read(cx).value().start().round() as u8;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_48()
+            .min_w_0()
+            .child(div().text_xs().flex_shrink_0().child(crate::tr!("media.video_volume"; value = value)))
+            .child(
+                Slider::new(slider)
+                    .flex_1()
+                    .min_w_0()
+                    .disabled(disabled)
+                    .accessibility_label(crate::tr!("media.video_volume_range")),
+            )
     }
 
     pub(super) fn take_pending_theme_effects(&mut self, cx: &App) -> Option<(u8, u8, bool)> {
@@ -249,7 +302,16 @@ impl Switcher {
         }
     }
 
+    pub(super) fn select_applied_theme(&mut self) {
+        self.theme_ui.multi_select = false;
+        self.theme_ui.selected = self.themes.selected.clone();
+    }
+
     pub(super) fn scroll_to_selected_theme(&self) {
+        if self.theme_ui.media.mode != crate::media_library::MediaMode::Themes {
+            self.scroll_to_selected_media();
+            return;
+        }
         if let Some(index) = self
             .themes
             .themes
@@ -321,7 +383,7 @@ impl Switcher {
         cx.notify();
     }
 
-    fn render_theme_sort(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_theme_sort(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let order = self.theme_ui.order;
         Button::new("theme-order")
@@ -332,7 +394,7 @@ impl Switcher {
             .accessibility_label(crate::tr!("theme_panel.sort"))
             .disabled(!self.loaded || self.operation_pending())
             .dropdown_menu(move |mut menu, _, _| {
-                for choice in [ThemeOrder::Name, ThemeOrder::Newest, ThemeOrder::Oldest] {
+                for choice in ThemeOrder::ALL {
                     let view = view.clone();
                     menu = menu.item(
                         PopupMenuItem::new(choice.label())
@@ -343,7 +405,10 @@ impl Switcher {
                                         return;
                                     }
                                     this.theme_ui.order = choice;
-                                    choice.apply(&mut this.themes.themes);
+                                    this.theme_ui.view.set_order(choice);
+                                    sort_themes(choice, &mut this.themes.themes);
+                                    this.theme_ui.media.sort(choice);
+                                    this.save_theme_view(cx);
                                     this.scroll_to_selected_theme();
                                     cx.notify();
                                 });
@@ -502,14 +567,12 @@ impl Switcher {
             .context_menu(theme_context_menu(context_key, view))
     }
 
-    pub(super) fn render_theme_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_theme_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.theme_ui.media.mode != crate::media_library::MediaMode::Themes {
+            return self.render_media_panel(cx).into_any_element();
+        }
         let disabled = self.operation_pending() || !self.loaded;
         let count = self.themes.themes.len();
-        let current = self
-            .themes
-            .themes
-            .iter()
-            .find(|theme| Some(&theme.id) == self.themes.selected.as_ref());
         let entity = cx.entity();
         let grid_observer = self.theme_grid_observer(cx);
         let columns = self.theme_columns();
@@ -518,15 +581,7 @@ impl Switcher {
         // GPUI Fast can cache virtual-list geometry between frames.
         let list_id = (layout.list_id(), usize::from(self.theme_ui.view.size(layout)));
         div().id("themes-panel").flex().flex_col().flex_1().min_w_0().min_h_0()
-            .child(div().flex().items_center().flex_shrink_0().gap_3().px_3().py_2().border_b_1().border_color(cx.theme().border)
-                .child(div().flex().flex_col().flex_1().min_w_0().gap_0p5()
-                    .child(div().font_semibold().truncate().child(crate::tr!("theme_panel.current"; name = current.map_or(crate::tr!("shell.theme_off"), |theme| theme.name.as_str()))))
-                    .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(self.themes.status.message())))
-                .child(Button::new("theme-gallery").outline().icon(IconName::ExternalLink).label(crate::tr!("theme_panel.gallery"))
-                    .disabled(disabled).on_click(cx.listener(|this, _, _, cx| this.open_theme_gallery(cx))))
-                .child(Button::new("theme-library-folder").outline().icon(IconName::FolderOpen).label(crate::tr!("theme_panel.library_folder_btn_label"))
-                    .tooltip(crate::tr!("theme_panel.library_folder_tooltip")).accessibility_label(crate::tr!("theme_panel.library_folder_tooltip"))
-                    .disabled(disabled).on_click(cx.listener(|this, _, window, cx| this.run(Operation::OpenThemes, window, cx)))))
+            .child(self.render_library_header(cx))
             .child(div().flex().items_center().flex_shrink_0().flex_wrap().gap_2().px_3().py_2()
                 .child(div().font_semibold().flex_1().child(crate::tr!("theme_panel.themes"; count = count)))
                 .child(self.render_theme_layout(cx))
@@ -541,7 +596,10 @@ impl Switcher {
                 .child(self.render_theme_sort(cx))
                 .child(Button::new("import-theme").outline().small().icon(IconName::FileUp).label(crate::tr!("theme_controls.import"))
                     .tooltip(crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_files")).disabled(disabled)
-                    .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx)))))
+                    .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))))
+                .child(self.render_gallery_button(disabled, cx))
+                .child(self.render_library_folder_button(disabled, cx))
+                .child(self.render_thumbnail_cache_button(cx)))
             .child(div().flex().flex_col().flex_1().min_h_0().relative().track_focus(&self.theme_focus).key_context("Themes")
                 .on_children_prepainted(grid_observer)
                 .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| this.move_theme_selection(-(this.theme_columns() as isize), cx)))
@@ -564,7 +622,7 @@ impl Switcher {
                 .child(if count == 0 {
                     div().flex().flex_col().flex_1().items_center().justify_center().gap_2().p_4()
                         .child(div().font_semibold().child(crate::tr!("theme_panel.empty")))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::tr!("theme_panel.empty_help"))).into_any_element()
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.themes.library_error.clone().unwrap_or_else(|| crate::tr!("theme_panel.empty_help").into()))).into_any_element()
                 } else {
                     uniform_list(list_id, count.div_ceil(columns), move |range, _, cx| entity.update(cx, |this, cx| {
                         range.map(|ix| match layout {
@@ -573,7 +631,7 @@ impl Switcher {
                         }).collect()
                     })).track_scroll(&self.theme_ui.scroll).w_full().flex_1().min_h_0().into_any_element()
                 }).child(Scrollbar::vertical(&self.theme_ui.scroll).viewport_from_layout()))
-            .child(self.render_theme_actions(cx))
+            .child(self.render_theme_actions(cx)).into_any_element()
     }
 
     fn render_theme_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -640,8 +698,8 @@ impl Switcher {
                                 crate::tr!("theme_controls.mode_help"),
                                 crate::tr!("theme_panel.effects_help"),
                             ))
-                            .checked(self.theme_ui.full_ui)
-                            .disabled(effects_disabled)
+                            .checked(self.theme_ui.full_ui && self.themes.image.is_none() && self.themes.video.is_none())
+                            .disabled(effects_disabled || self.themes.image.is_some() || self.themes.video.is_some())
                             .on_click(cx.listener(|this, value, _, cx| {
                                 this.theme_ui.full_ui = *value;
                                 this.theme_ui.dirty = true;
@@ -675,7 +733,7 @@ impl Switcher {
             )
     }
 
-    fn render_effect_slider(&self, wallpaper: bool, disabled: bool, cx: &App) -> impl IntoElement {
+    pub(super) fn render_effect_slider(&self, wallpaper: bool, disabled: bool, cx: &App) -> impl IntoElement {
         let slider = if wallpaper {
             &self.theme_ui.wallpaper_slider
         } else {
@@ -763,7 +821,7 @@ fn theme_context_menu(
 
 #[cfg(test)]
 mod tests {
-    use super::{ThemeEntry, ThemeOrder, theme_folder_name};
+    use super::{ThemeEntry, ThemeOrder, sort_themes, theme_folder_name};
 
     #[test]
     fn subtitle_only_shows_the_theme_folder_name() {
@@ -782,6 +840,7 @@ mod tests {
                 name: "Same".into(),
                 version: String::new(),
                 modified: 20,
+                created: 5,
                 preview: None,
             },
             ThemeEntry {
@@ -789,14 +848,15 @@ mod tests {
                 name: "same".into(),
                 version: String::new(),
                 modified: 10,
+                created: 15,
                 preview: None,
             },
         ];
-        ThemeOrder::Name.apply(&mut themes);
+        sort_themes(ThemeOrder::NameAsc, &mut themes);
         assert_eq!(themes[0].id, "a");
-        ThemeOrder::Newest.apply(&mut themes);
+        sort_themes(ThemeOrder::ModifiedDesc, &mut themes);
         assert_eq!(themes[0].id, "b");
-        ThemeOrder::Oldest.apply(&mut themes);
+        sort_themes(ThemeOrder::ModifiedAsc, &mut themes);
         assert_eq!(themes[0].id, "a");
     }
 }

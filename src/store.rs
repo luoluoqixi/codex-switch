@@ -7,7 +7,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
 
@@ -69,10 +69,14 @@ impl StartupPage {
 pub(crate) struct Settings {
     pub language: crate::i18n::Language,
     pub animation_effects: crate::animation::AnimationEffects,
+    pub video_progress_interval: Duration,
     pub startup_page: StartupPage,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
     pub theme_directory: String,
+    pub theme_image_directory: String,
+    pub theme_video_directory: String,
+    pub wallpaper_engine_directory: String,
     pub launch_at_login: bool,
     pub launch_hidden_to_tray: bool,
     pub exit_on_close: bool,
@@ -84,10 +88,14 @@ impl Default for Settings {
         Self {
             language: crate::i18n::Language::detect(),
             animation_effects: crate::animation::AnimationEffects::default(),
+            video_progress_interval: Self::DEFAULT_VIDEO_PROGRESS_INTERVAL,
             startup_page: StartupPage::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
             theme_directory: String::new(),
+            theme_image_directory: String::new(),
+            theme_video_directory: String::new(),
+            wallpaper_engine_directory: String::new(),
             launch_at_login: false,
             launch_hidden_to_tray: false,
             exit_on_close: false,
@@ -97,11 +105,25 @@ impl Default for Settings {
 }
 
 impl Settings {
+    const DEFAULT_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
+    const MIN_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+
+    pub(crate) fn parse_video_progress_interval(seconds: f64) -> Option<Duration> {
+        if seconds < Self::MIN_VIDEO_PROGRESS_INTERVAL.as_secs_f64() {
+            return None;
+        }
+        Duration::try_from_secs_f64(seconds).ok()
+    }
+
     pub fn app_paths(&self) -> [String; 1] {
         [self.chatgpt_app_path.clone()]
     }
 
     fn update_json(&self, value: &mut Value) -> Result<()> {
+        anyhow::ensure!(
+            self.video_progress_interval >= Self::MIN_VIDEO_PROGRESS_INTERVAL,
+            crate::tr!("settings_window.video_progress_interval_invalid")
+        );
         let object = value
             .as_object_mut()
             .context(crate::tr!("store.invalid_global_settings_format"))?;
@@ -113,8 +135,15 @@ impl Settings {
             json!(self.animation_effects.code()),
         );
         object.insert("startupPage".into(), json!(self.startup_page.code()));
+        object.insert(
+            "videoProgressIntervalSeconds".into(),
+            json!(self.video_progress_interval.as_secs_f64()),
+        );
         object.insert("chatgptAppPath".into(), json!(self.chatgpt_app_path));
         object.insert("themeDirectory".into(), json!(self.theme_directory));
+        object.insert("themeImageDirectory".into(), json!(self.theme_image_directory));
+        object.insert("themeVideoDirectory".into(), json!(self.theme_video_directory));
+        object.insert("wallpaperEngineDirectory".into(), json!(self.wallpaper_engine_directory));
         object.insert("launchAtLogin".into(), json!(self.launch_at_login));
         object.insert(
             "launchHiddenToTray".into(),
@@ -642,9 +671,16 @@ impl Store {
                 value["animationEffects"].as_str().unwrap_or_default(),
             ),
             startup_page: StartupPage::from_code(value["startupPage"].as_str().unwrap_or_default()),
+            video_progress_interval: value["videoProgressIntervalSeconds"]
+                .as_f64()
+                .and_then(Settings::parse_video_progress_interval)
+                .unwrap_or(Settings::DEFAULT_VIDEO_PROGRESS_INTERVAL),
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
+            theme_image_directory: value["themeImageDirectory"].as_str().unwrap_or_default().into(),
+            theme_video_directory: value["themeVideoDirectory"].as_str().unwrap_or_default().into(),
+            wallpaper_engine_directory: value["wallpaperEngineDirectory"].as_str().unwrap_or_default().into(),
             launch_at_login: value["launchAtLogin"].as_bool().unwrap_or(false),
             launch_hidden_to_tray: value["launchHiddenToTray"].as_bool().unwrap_or(false),
             exit_on_close: value["exitOnClose"].as_bool().unwrap_or(false),
@@ -1380,6 +1416,58 @@ mod tests {
     }
 
     #[test]
+    fn video_progress_interval_defaults_and_rejects_invalid_values() {
+        let (_directory, store) = fixture();
+        assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
+        assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
+        for invalid in [Value::Null, json!(false), json!("0.5"), json!(-1), json!(0), json!(0.499), json!(1e100)] {
+            fs::write(&path, serde_json::to_vec(&json!({
+                "maxVersions": 10, "videoProgressIntervalSeconds": invalid,
+            })).unwrap()).unwrap();
+            assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
+        }
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1., 0., 0.499, 1e100] {
+            assert!(Settings::parse_video_progress_interval(invalid).is_none());
+        }
+        let invalid = Settings {
+            video_progress_interval: Duration::from_millis(499),
+            ..Default::default()
+        };
+        let mut value = json!({"futureSetting": true});
+        assert!(invalid.update_json(&mut value).is_err());
+        assert_eq!(value, json!({"futureSetting": true}));
+    }
+
+    #[test]
+    fn video_progress_interval_survives_reopening_at_and_above_minimum() {
+        let (_directory, store) = fixture();
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        for seconds in [0.5, 0.75, 1., 1.25, 2., 30.] {
+            let interval = Settings::parse_video_progress_interval(seconds).unwrap();
+            let settings = Settings {
+                video_progress_interval: interval,
+                max_versions: 25,
+                ..Default::default()
+            };
+            let mut value = json!({"futureSetting": true});
+            settings.update_json(&mut value).unwrap();
+            assert_eq!(value["videoProgressIntervalSeconds"], seconds);
+            assert_eq!(value["futureSetting"], true);
+            replace_all(
+                vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
+                |_| Ok(()),
+            ).unwrap();
+            let loaded = Store::new(store.root().to_path_buf()).settings().unwrap();
+            assert_eq!(loaded.video_progress_interval, interval);
+            assert_eq!(loaded.max_versions, 25);
+        }
+    }
+
+    #[test]
     fn animation_defaults_to_system_for_legacy_and_invalid_settings() {
         use crate::animation::AnimationEffects;
         let (_directory, store) = fixture();
@@ -1411,11 +1499,15 @@ mod tests {
         ] {
             let settings = Settings {
                 animation_effects: effects,
+                video_progress_interval: Duration::from_millis(1250),
                 startup_page: StartupPage::Themes,
                 max_versions: 25,
                 language: crate::i18n::Language::English,
                 chatgpt_app_path: "C:/Apps/ChatGPT.exe".into(),
                 theme_directory: "D:/Themes".into(),
+                theme_image_directory: "D:/Pictures".into(),
+                theme_video_directory: "D:/Videos".into(),
+                wallpaper_engine_directory: "D:/SteamLibrary".into(),
                 launch_at_login: true,
                 launch_hidden_to_tray: true,
                 exit_on_close: true,
@@ -1437,10 +1529,14 @@ mod tests {
             assert_eq!(reopened.animation_effects().unwrap(), effects);
             let loaded = reopened.settings().unwrap();
             assert_eq!(loaded.startup_page, settings.startup_page);
+            assert_eq!(loaded.video_progress_interval, settings.video_progress_interval);
             assert_eq!(loaded.max_versions, settings.max_versions);
             assert_eq!(loaded.language, settings.language);
             assert_eq!(loaded.chatgpt_app_path, settings.chatgpt_app_path);
             assert_eq!(loaded.theme_directory, settings.theme_directory);
+            assert_eq!(loaded.theme_image_directory, settings.theme_image_directory);
+            assert_eq!(loaded.theme_video_directory, settings.theme_video_directory);
+            assert_eq!(loaded.wallpaper_engine_directory, settings.wallpaper_engine_directory);
             assert!(loaded.launch_at_login);
             assert!(loaded.launch_hidden_to_tray);
             assert!(loaded.exit_on_close);

@@ -42,6 +42,7 @@ export function makeFixture({
   // headerMissing models the 26.1117 top bar (decorative), shellMissing a
   // required L1 anchor.
   headerMissing = false, shellMissing = false,
+  playError = null,
 } = {}) {
   const attrs = new Map();
   const rootStyle = styleDeclaration();
@@ -277,6 +278,7 @@ export function makeFixture({
       loop: false,
       muted: false,
       defaultMuted: false,
+      volume: 1,
       playsInline: false,
       preload: "",
       playbackRate: 1,
@@ -301,7 +303,11 @@ export function makeFixture({
         for (const callback of [...(mediaListeners.get(type) || [])]) callback();
       },
       pause() { node.paused = true; },
-      play() { node.paused = false; return Promise.resolve(); },
+      play() {
+        if (playError) return Promise.reject(new Error(playError));
+        node.paused = false;
+        return Promise.resolve();
+      },
       load() { node.readyState = 0; node.loadCount += 1; },
       removeAttribute(attribute) {
         inheritedRemoveAttribute(attribute);
@@ -506,7 +512,7 @@ export async function runRendererRuntimeTest(assetRoot) {
   assert.match(css,
     /html\[data-dream-skin="active"\]\[data-dream-ui="wallpaper-only"\] body \{[^}]*background-position: center, var\(--dream-wallpaper-position, center\) !important;[^}]*background-size: 100% 100%, var\(--dream-wallpaper-image-size, cover\) !important;/,
     "Images and captured posters must use the selected crop and fill by default.");
-  assert.match(css, /#codex-dream-skin-media \{[^}]*object-fit: var\(--dream-wallpaper-fit, cover\);[^}]*object-view-box: var\(--dream-wallpaper-view-box, none\);/,
+  assert.match(css, /#codex-dream-skin-media \{[^}]*object-fit: var\(--dream-wallpaper-fit, cover\);[^}]*transform: scale\(var\(--dream-wallpaper-zoom, 1\)\);[^}]*transform-origin: var\(--dream-wallpaper-position, center\);/,
     "File videos and scene streams must share the selected framing.");
   const embedded = '.messaging-root.messaging-embedded:not([data-floating])';
   const paper = 'html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]';
@@ -1146,9 +1152,23 @@ export async function runRendererRuntimeTest(assetRoot) {
   }), framed.context);
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "25% 0%");
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), "max(200vw, 100vh) auto");
-  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-view-box"), "inset(0% 37.5% 50% 12.5%)");
+  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-zoom"), "2");
+  for (const [ratio, zoom, expected] of [
+    [0.5, 2, "min(200vw, 100vh) auto"],
+    [2, 1.5, "min(150vw, 300vh) auto"],
+    [2, 1, "contain"],
+  ]) {
+    vm.runInNewContext(framed.payloadFor({
+      ui: "wallpaper-only", artMetadata: { ratio },
+      wallpaperFraming: { mode: "contain", zoom, x: 0.75, y: 0.25 },
+    }), framed.context);
+    assert.equal(framed.rootStyle.values.get("--dream-wallpaper-fit"), "contain");
+    assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), expected);
+    assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "75% 25%");
+    assert.equal(framed.rootStyle.values.get("--dream-wallpaper-zoom"), String(zoom));
+  }
   framed.window.__CODEX_DREAM_SKIN_STATE__.cleanup();
-  assert.equal(framed.rootStyle.values.has("--dream-wallpaper-view-box"), false);
+  assert.equal(framed.rootStyle.values.has("--dream-wallpaper-zoom"), false);
   assert.equal(wallpaperState.ui, "wallpaper-only");
   assert.equal(wallpaper.attrs.get("data-dream-skin"), "active");
   for (const variable of [

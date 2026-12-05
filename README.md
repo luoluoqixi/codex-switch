@@ -2,55 +2,144 @@
 
 [English](./README_EN.md)
 
-一个基于 Rust 和 GPUI Kit 的本地 Codex 配置管理工具，支持 Windows 和 macOS，方便在不同账号、供应商和模型配置之间切换。
+基于 Rust 和 GPUI Kit 的本地 Codex 配置与背景管理工具，支持 Windows 和 macOS。在不同账号、供应商和模型配置之间切换，也可以为 Codex 设置主题、图片或视频背景。
 
 <img src="./docs/screenshot_zh.png" alt="Codex Switch 应用截图" width="1000" />
 
-## 下载
+## 下载与开始使用
 
-前往 [GitHub Releases](https://github.com/luoluoqixi/codex-switch/releases/latest) 获取最新版本，或直接点击：
+从 [GitHub Releases](https://github.com/luoluoqixi/codex-switch/releases/latest) 下载：
 
-| 平台 | 下载 |
+| 平台 | 安装包 |
 | --- | --- |
-| Windows | [MSI 安装包](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
-| macOS | [DMG 安装包](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
+| Windows | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
+| macOS | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
 
-## Windows
+1. 启动后，在“配置管理”中为当前的 `config.toml` 和 `auth.json` 新建一个命名备份。
+2. 选中其他配置，点击切换或双击该项；确认后切换前会自动备份当前文件。
+3. 在“主题”中选择资源库，双击背景或使用应用按钮。主题需要 Codex 的本机调试连接；未连接时，通过本工具打开或重新打开 Codex。
+
+默认配置目录为用户目录下的 `.codex`。需要管理其他目录时，可使用 `codex-switch --codex-dir "配置目录"` 启动。
+
+## 配置管理
+
+- **命名备份**：查看供应商、模型、当前使用状态，按名称或备份时间排序；支持多选删除、右键菜单和打开目录。
+- **历史版本**：查看、还原或删除指定版本，默认保留最新 10 个，可在设置中更改。
+- **配置编辑**：独立 TOML 编辑窗口，支持语法高亮、查找和格式校验，也可用外部程序打开。
+- **应用控制**：查看 ChatGPT 运行状态、打开、关闭、重启或定位安装目录；关闭和重启需确认。
+- **托盘**：显示主窗口、切换配置和主题、导入主题、打开相关目录，以及管理 ChatGPT。
+
+## 主题与媒体库
+
+主题页包含四个资源库：
+
+| 资源库 | 来源与支持范围 | 管理能力 |
+| --- | --- | --- |
+| 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
+| 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
+| 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
+| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；video 可应用，scene/web 暂不支持应用 | 浏览、应用 video、调整画面、打开目录；不提供删除或多选 |
+
+### 浏览、排序与删除
+
+- 四个库共用列表／宫格切换和大小滑条，默认宫格；展示方式、两种视图的大小和排序选择会保留到下次启动。
+- 排序支持名称升序／降序、修改时间新到旧／旧到新、创建时间新到旧／旧到新。主题修改时间取 `theme.json`，Wallpaper Engine 取 `project.json`；创建时间取主题或项目目录，普通媒体取文件时间。无法读取的时间排在末尾。
+- “定位当前背景”会切换到正在使用的背景所属库，选中并滚动到对应项。启动时子页签也会跟随当前背景；主页面仍遵循设置中的启动页选择。
+- 图片库和视频库点击“选择”可进入多选，支持全选、取消全选及批量删除；也可右键删除单项。列表获得焦点时，Ctrl/Command+A 全选，空格切换勾选，Delete 发起删除。
+- **图片和视频删除会永久删除来源目录中的源文件，需二次确认；正在使用的文件会先关闭背景。** 移除“来源”只停止读取该目录，不删除文件。Wallpaper Engine 文件由外部程序管理，本工具不提供删除入口。
+- 视频库和 Wallpaper Engine video 的卡片悬停详情、列表及提示中显示原视频分辨率和大小（MB，按 1024² 字节折算），读取不到的元数据会省略。
+
+### 来源管理
+
+图片和视频默认读取 `ThemeImages`、`ThemeVideos`。可在设置中更改默认路径，也可在各库“来源管理…”中更改默认来源，以及添加、移除、更改或打开额外目录。默认来源不可移除。目录递归扫描，重叠来源中的文件只显示一次。
+
+Wallpaper Engine 会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目。也可指定默认 Steam 库／`431960` 目录，或添加额外来源。scene 和 web 是两种不同的项目类型，尝试应用时会提示暂未支持。
+
+### 背景效果与画面调整
+
+- **完整主题样式默认关闭**，使用壁纸模式，保留 Codex 原生配色、字体和布局，不加载主题自定义 CSS。主题库可开启完整样式；独立图片、视频和 Wallpaper Engine video 始终使用纯背景模式。
+- 面板透明度与主题透明度分别调整：面板 0% 不透明、100% 透明；背景浓度 0% 隐藏、100% 为原始画面。滑条松手后应用。效果与完整样式偏好保存在本地，切换背景及重启后保留，不修改主题包。
+- 仅修改透明度时直接更新现有渲染状态，不重新读取背景或重建主题样式、播放器；切换完整主题样式时仍需重新应用。
+- 图片和视频的“调整画面…”支持填满窗口／完整显示，以及叠加缩放、水平和垂直位置。切换显示方式保留三个滑条的值。
+- 切换显示方式或松开滑条后自动保存。**调整正在使用的背景会同步应用；调整未应用的背景只保存参数，不切换当前背景。** 编辑未应用的主题也只保存主题文件。
+- 图片／视频调整记录只跟随文件路径，重启或替换同路径文件后仍保留；“重置画面”会删除该路径的记录。主题包的调整则保存在自己的 `theme.json` 中。
+- 视频默认静音。取消静音后可独立调节音量（0–100%，默认 100%），松开滑条时保存并应用；静音与音量偏好由视频库和 Wallpaper Engine 共用，重启后保留。启用声音可能受到 Codex 自动播放策略限制。
+- 视频库与 Wallpaper Engine 的静音选项左侧显示当前视频的播放进度和总时长，拖动进度条松手后跳转；控制正在播放的视频，不会切换到仅选中的项目。播放位置不写入本地设置。
+- 调整当前视频的画面、透明度、静音或音量时，会沿用原播放器与播放进度；更换视频文件或恢复异常播放时会重新加载。
+
+主题编辑器提供基础参数、JSON 和 CSS 编辑、打开主题目录，以及默认开启的自动保存：文本停止输入约 1 秒保存，选项切换及滑条松手后保存。仅编辑当前正在使用的主题时重新应用。
+
+### 缩略图缓存
+
+四个库的预览按需在后台生成磁盘缓存，并按 `themes`、`images`、`videos`、`wallpaper-engine` 隔离。图片按比例缩至最大 480 × 320，不随卡片尺寸反复生成；视频预览依赖平台缩略图提供程序，缺少解码器时显示占位图。
+
+各库工具栏的“重建缩略图”清除并重新生成当前库缓存。设置中可打开缓存目录、清除所有库的缓存，或计算占用空间。缓存操作不删除源文件；清除后浏览时会按需重新生成。
+
+右上角刷新按钮及 Ctrl+R（macOS 为 ⌘R）／F5 统一刷新当前面板：配置页刷新配置，主题页刷新当前库的资源列表。
+
+## 设置与本地数据
+
+设置支持中英文、启动页、动画效果（跟随系统／启用／关闭，默认跟随系统）、开机启动、隐藏到托盘、窗口关闭行为、应用路径和库目录。设置窗口可用 Ctrl+S 保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
+
+首次启动按系统语言选择简体中文或英文，之后沿用保存的选择。配置及主题管理数据保存在本地：
+
+| 内容 | 默认位置 |
+| --- | --- |
+| 当前 Codex 配置 | `~/.codex/config.toml`、`~/.codex/auth.json` |
+| 配置备份、设置与状态 | 配置目录下的 `backups/`；包含 `settings.json`、`theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json` |
+| Windows 默认资源库 | 程序旁的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
+| macOS .app 默认资源库 | `~/Library/Application Support/Codex Switch/` 下的同名目录 |
+| Windows 缩略图缓存 | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
+| macOS 缩略图缓存 | `~/Library/Caches/codex-switch/thumbnails/` |
+
+`~` 表示用户主目录；使用 `--codex-dir` 时，备份和状态随指定配置目录保存。来源目录中的图片、视频和主题包保留在各自目录中。
+
+## 兼容与视频性能
+
+主题通过本机 CDP 调试连接应用。Windows 会识别属于 Codex 进程的现有端口，兼容 Dynamic Skin 默认端口；没有连接时需通过本工具打开或重新打开 Codex。多个主题管理器同时控制同一会话可能互相覆盖。
+
+本地视频通过 CDP 分块传输：Rust 每次读取 1 MiB 并进行 Base64 编码，Codex 接收完整文件后创建 Blob URL，使用 HTML video 循环播放。**这不是读取原文件的流式播放**，大视频首次应用需要完整传输；调整同一个未变化的视频时可复用现有 Blob。
+
+- 推荐 H.264 MP4 或 VP9 WebM；其他编码能否播放取决于 Codex。
+- 超过 512 MiB 是建议阈值，**不是硬限制**。切换前会提示大小、内存与加载耗时，用户可继续或取消；调整当前视频不重复提示。
+- 应用期间可点击“取消应用”，中断传输或播放等待并恢复原主题选择；原视频和调整记录保留。
+- 传输层不写完整视频临时副本，也不把原视频放入缩略图缓存。Chromium 自行管理 Blob 存储，不能保证始终只在内存中。
+- release 可减少 Rust 端编码和消息处理的开销，但无法消除完整传输和浏览器端转换的成本。
+
+## 开发与构建
+
+本项目使用 Rust；macOS 当前的依赖配置需要 nightly，以下命令统一使用 nightly。Windows 需具备 MSVC 编译环境。
 
 ```sh
-cargo bundle --release --format wxsmsi
+cargo +nightly run
+cargo +nightly clippy --bin codex-switch --tests -- -D warnings
+cargo +nightly test --bin codex-switch
+cargo +nightly build --release
 ```
 
-## macOS
+管理测试用配置目录：
 
-`cargo build --release` 仅生成 Unix 可执行文件。
-使用 `cargo bundle --release` 生成 .app
+```sh
+cargo +nightly run -- --codex-dir "测试配置目录"
+```
+
+使用 cargo-bundle 打包：
 
 ```sh
 cargo install cargo-bundle --version 0.12.0 --locked
-cargo bundle --release
+# Windows
+cargo +nightly bundle --release --format wxsmsi
+# macOS
+cargo +nightly bundle --release
 open "target/release/bundle/osx/Codex Switch.app"
 ```
 
-## 功能
+`cargo build --release` 只生成可执行文件，macOS 的 `.app` 需通过打包命令生成。
 
-- **多语言**：支持 English 和简体中文。首次启动时检测系统语言，中文系统使用简体中文，其他系统使用英文；在设置中选择语言并保存后立即生效。语言选择会保留，后续启动沿用已保存的选择。
+## 致谢与维护
 
-- **配置管理**：查看配置列表、当前使用状态、供应商和模型，支持按名称或备份时间排序。
-- **备份与切换**：按名称管理 `config.toml` 和 `auth.json`，切换前自动备份当前文件；切换配置及备份到其他配置目录前需确认。
-- **历史版本**：查看、还原或删除指定版本，默认保留最新 10 个版本，数量可在设置中调整。
-- **配置编辑**：内置 TOML 编辑器，支持语法高亮、查找和格式校验，也可使用外部程序打开文件。
-- **便捷操作**：支持右键菜单、双击切换、多选批量删除，以及快速打开配置和备份目录。
-- **ChatGPT 管理**：查看运行状态，打开、关闭或重启应用，并可定位安装位置。
-- **托盘与设置**：支持从托盘快速切换配置（切换前需确认）、托盘常驻、开机启动、自定义 ChatGPT 路径和窗口关闭行为。
-- **DreamSkin 主题**：在主界面切换、关闭主题，批量导入 ZIP 或背景图片、打开主题目录，并分别调整壁纸浓度、面板透明度及完整主题样式。
+主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，并集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 的共享渲染器、新版兼容处理及壁纸模式。
 
-## 主题
-
-主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，现集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 共享渲染器的新版兼容与壁纸模式。可从 [DreamSkin 主题库](https://dreamskin.cc/gallery) 下载主题，也可通过主界面的主题库按钮打开。
-
-主题默认关闭。在设置中可指定主题目录；留空时，macOS 应用包使用 `~/Library/Application Support/Codex Switch/Themes`，Windows 使用程序旁的 `Themes`。导入 ZIP 时按根目录（或第一个非点号开头文件夹）的 `manifest.json` 中的 `themeId` 建立主题文件夹，不做版本或哈希校验。手动解压的主题也会自动识别；在下拉框中选择主题后，可通过“效果…”分别调整壁纸浓度、面板透明度，以及切换“应用完整主题样式”。完整样式默认关闭，使用壁纸模式，保留 Codex 原生配色、字体与布局；该模式不加载主题自定义 CSS。点击“应用”后，开关和两个滑条统一保存到本地，所有主题共用，切换主题、关闭后重开或重启应用均保留，不修改主题包。壁纸浓度 100% 为原始壁纸，0% 为隐藏；面板透明度 100% 为透明，0% 为不透明。旧配置会沿用当时所选主题已明确保存的偏好。
-
-开发维护与两库差异见 [主题渲染迁移记录](./docs/theme-renderer-migration.md)。
-
-主题需要 Codex 提供本机调试连接。Windows 会识别属于 Codex 进程的现有端口，兼容 Dynamic Skin 的默认端口；没有调试连接时，请通过本工具打开或重新打开 Codex。多个主题管理器同时控制同一会话可能互相覆盖主题。
+- [DreamSkin 主题库](https://dreamskin.cc/gallery)
+- [主题渲染迁移记录与维护说明](./docs/theme-renderer-migration.md)
+- [许可证](./LICENSE)

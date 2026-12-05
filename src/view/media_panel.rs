@@ -1,0 +1,1240 @@
+use super::*;
+use crate::media_library::{MediaEntry, MediaLibrary, MediaMode, MediaSnapshot};
+use gpui_kit::component::{
+    WindowExt,
+    dialog::DialogButtonProps,
+    menu::PopupMenu,
+    tab::{Tab, TabBar},
+};
+use std::path::Path;
+mod adjustment;
+mod selection;
+mod sources;
+
+fn display_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    path.strip_prefix(r"\\?\UNC\")
+        .map(|path| format!(r"\\{path}"))
+        .unwrap_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned())
+}
+
+pub(super) struct MediaPanel {
+    pub(super) mode: MediaMode,
+    library: MediaLibrary,
+    snapshot: MediaSnapshot,
+    selected: std::collections::BTreeMap<u8, String>,
+    scroll: UniformListScrollHandle,
+    busy: bool,
+    loaded: bool,
+    directories: (String, String, String),
+    error: String,
+    visited_images: bool,
+    refresh_again: bool,
+    initial_mode_pending: bool,
+    cache_busy: bool,
+    multi_select: bool,
+    checked: BTreeSet<String>,
+}
+impl MediaPanel {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            mode: MediaMode::Themes,
+            library: MediaLibrary::new(path),
+            snapshot: MediaSnapshot::default(),
+            selected: Default::default(),
+            scroll: UniformListScrollHandle::new(),
+            busy: false,
+            loaded: false,
+            directories: Default::default(),
+            error: String::new(),
+            visited_images: false,
+            refresh_again: false,
+            initial_mode_pending: true,
+            cache_busy: false,
+            multi_select: false,
+            checked: BTreeSet::new(),
+        }
+    }
+    fn entries(&self) -> &[MediaEntry] {
+        self.snapshot.entries(self.mode)
+    }
+    fn selected(&self) -> Option<&MediaEntry> {
+        let selected = self.selected.get(&(self.mode as u8))?;
+        self.entries()
+            .iter()
+            .find(|entry| entry.path.to_string_lossy() == selected.as_str())
+    }
+    pub(super) fn sort(&mut self, order: crate::library_order::LibraryOrder) {
+        for entries in [
+            &mut self.snapshot.images,
+            &mut self.snapshot.videos,
+            &mut self.snapshot.wallpapers,
+        ] {
+            order.sort(entries, |entry| {
+                (
+                    &entry.name,
+                    entry.path.to_str().unwrap_or_default(),
+                    entry.modified,
+                    entry.created,
+                )
+            });
+        }
+    }
+}
+
+impl Switcher {
+    pub(super) fn thumbnail_cache_cleared(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.themes.themes {
+            if let Some(preview) = &mut entry.preview {
+                preview.refresh_revision();
+            }
+        }
+        for entry in self
+            .theme_ui
+            .media
+            .snapshot
+            .images
+            .iter_mut()
+            .chain(&mut self.theme_ui.media.snapshot.videos)
+            .chain(&mut self.theme_ui.media.snapshot.wallpapers)
+        {
+            if let Some(preview) = &mut entry.preview {
+                preview.refresh_revision();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn initialize_media_mode(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.theme_ui.media.initial_mode_pending) {
+            return;
+        }
+        let mode = MediaMode::from_selection(self.themes.selected.as_deref());
+        self.theme_ui.media.mode = mode;
+        if let Some(path) = self.themes.media_path() {
+            self.theme_ui
+                .media
+                .selected
+                .insert(mode as u8, path.to_string_lossy().into_owned());
+        }
+        self.refresh_media(cx);
+    }
+
+    fn locate_active_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selected) = self.themes.selected.clone() else {
+            return;
+        };
+        let mode = MediaMode::from_selection(Some(&selected));
+        self.theme_ui.media.initial_mode_pending = false;
+        self.theme_ui.media.mode = mode;
+        self.theme_ui.media.multi_select = false;
+        self.theme_ui.media.checked.clear();
+        if mode == MediaMode::Themes {
+            self.select_applied_theme();
+        } else if let Some(path) = self.themes.media_path() {
+            self.theme_ui
+                .media
+                .selected
+                .insert(mode as u8, path.to_string_lossy().into_owned());
+        }
+        self.refresh_media(cx);
+        self.scroll_to_selected_theme();
+        // Reissue after the destination list mounts; a pending scan also
+        // scrolls after its entries arrive, and reflow handles column changes.
+        let owner = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |this, cx| {
+                this.scroll_to_selected_theme();
+                cx.notify();
+            });
+        });
+        window.focus(&self.theme_focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_thumbnail_cache_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("rebuild-thumbnail-cache")
+            .outline()
+            .small()
+            .label(if self.theme_ui.media.cache_busy {
+                crate::tr!("media.cache_rebuilding")
+            } else {
+                crate::tr!("media.cache_rebuild")
+            })
+            .tooltip(crate::tr!("media.cache_rebuild_help"))
+            .disabled(
+                self.operation_pending()
+                    || self.theme_ui.media.busy
+                    || self.theme_ui.media.cache_busy,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.rebuild_thumbnails(cx)))
+    }
+
+    fn rebuild_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if self.theme_ui.media.cache_busy || self.theme_ui.media.busy || self.operation_pending() {
+            return;
+        }
+        let mode = self.theme_ui.media.mode;
+        let previews: Vec<_> = if mode == MediaMode::Themes {
+            self.themes
+                .themes
+                .iter()
+                .filter_map(|e| e.preview.clone())
+                .collect()
+        } else {
+            self.theme_ui
+                .media
+                .entries()
+                .iter()
+                .filter_map(|e| e.preview.clone())
+                .collect()
+        };
+        self.theme_ui.media.cache_busy = true;
+        let job =
+            cx.background_spawn(async move { crate::thumbnail_cache::rebuild(mode, &previews) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.theme_ui.media.cache_busy = false;
+                // Bump asset keys in place; rebuilding must not reset selection or scroll.
+                if mode == MediaMode::Themes {
+                    for entry in &mut this.themes.themes {
+                        if let Some(p) = &mut entry.preview { p.refresh_revision(); }
+                    }
+                } else {
+                    let entries = match mode {
+                        MediaMode::Images => &mut this.theme_ui.media.snapshot.images,
+                        MediaMode::Videos => &mut this.theme_ui.media.snapshot.videos,
+                        _ => &mut this.theme_ui.media.snapshot.wallpapers,
+                    };
+                    for entry in entries { if let Some(p) = &mut entry.preview { p.refresh_revision(); } }
+                }
+                match result {
+                    Ok((generated, failed)) => {
+                        this.message = crate::tr!("media.cache_rebuilt"; library = mode.label(), generated = generated, failed = failed);
+                        this.is_error = failed > 0;
+                    }
+                    Err(error) => this.report_shell_error(format!("{error:#}"), cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub(super) fn invalidate_media(&mut self) {
+        self.theme_ui.media.loaded = false;
+    }
+
+    pub(super) fn remember_image_framing(
+        &mut self,
+        path: PathBuf,
+        framing: crate::media_library::Framing,
+    ) {
+        self.theme_ui
+            .media
+            .snapshot
+            .remember_framing(&path, framing);
+    }
+
+    pub(super) fn refresh_media(&mut self, cx: &mut Context<Self>) {
+        let directories = (
+            self.snapshot.settings.theme_image_directory.clone(),
+            self.snapshot.settings.theme_video_directory.clone(),
+            self.snapshot.settings.wallpaper_engine_directory.clone(),
+        );
+        let media = &mut self.theme_ui.media;
+        if !self.loaded {
+            return;
+        }
+        if media.mode == MediaMode::Themes {
+            return;
+        }
+        if media.busy {
+            media.refresh_again = true;
+            return;
+        }
+        if media.loaded && media.directories == directories {
+            return;
+        }
+        media.busy = true;
+        media.directories = directories.clone();
+        let library = media.library.clone();
+        let job = cx.background_spawn(async move {
+            library.scan(&directories.0, &directories.1, &directories.2)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let media = &mut this.theme_ui.media;
+                media.busy = false;
+                match result {
+                    Ok(snapshot) => {
+                        media.snapshot = snapshot;
+                        media.sort(this.theme_ui.order);
+                        let present: BTreeSet<_> =
+                            media.entries().iter().map(MediaEntry::id).collect();
+                        media.checked.retain(|id| present.contains(id));
+                        media.loaded = true;
+                        media.error.clear();
+                        for mode in [
+                            MediaMode::Images,
+                            MediaMode::Videos,
+                            MediaMode::WallpaperEngine,
+                        ] {
+                            let selected = media.selected.get(&(mode as u8));
+                            if !media
+                                .snapshot
+                                .entries(mode)
+                                .iter()
+                                .any(|entry| Some(&entry.id()) == selected)
+                            {
+                                let entry = media
+                                    .snapshot
+                                    .entries(mode)
+                                    .iter()
+                                    .find(|entry| {
+                                        Some(entry.path.as_path()) == this.themes.media_path()
+                                    })
+                                    .or_else(|| media.snapshot.entries(mode).first());
+                                if let Some(entry) = entry {
+                                    media.selected.insert(mode as u8, entry.id());
+                                } else {
+                                    media.selected.remove(&(mode as u8));
+                                }
+                            }
+                        }
+                        this.scroll_to_selected_media();
+                    }
+                    Err(error) => media.error = format!("{error:#}"),
+                }
+                let current = (
+                    &this.snapshot.settings.theme_image_directory,
+                    &this.snapshot.settings.theme_video_directory,
+                    &this.snapshot.settings.wallpaper_engine_directory,
+                );
+                if current
+                    != (
+                        &this.theme_ui.media.directories.0,
+                        &this.theme_ui.media.directories.1,
+                        &this.theme_ui.media.directories.2,
+                    )
+                    || std::mem::take(&mut this.theme_ui.media.refresh_again)
+                {
+                    this.theme_ui.media.loaded = false;
+                    this.refresh_media(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn scroll_to_selected_media(&self) {
+        if let Some(entry) = self.theme_ui.media.selected()
+            && let Some(ix) = self
+                .theme_ui
+                .media
+                .entries()
+                .iter()
+                .position(|e| e.path == entry.path)
+        {
+            self.theme_ui
+                .media
+                .scroll
+                .scroll_to_item(ix / self.theme_columns(), ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(super) fn render_library_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project_name = (MediaMode::from_selection(self.themes.selected.as_deref())
+            == MediaMode::WallpaperEngine)
+            .then(|| {
+                self.theme_ui
+                    .media
+                    .snapshot
+                    .wallpapers
+                    .iter()
+                    .find(|entry| Some(entry.path.as_path()) == self.themes.media_path())
+                    .map(|entry| entry.name.clone())
+            })
+            .flatten();
+        let name = project_name
+            .or_else(|| {
+                self.themes
+                    .image
+                    .as_ref()
+                    .or(self.themes.video.as_ref())
+                    .and_then(|p| p.file_stem())
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .or_else(|| {
+                self.themes
+                    .themes
+                    .iter()
+                    .find(|t| Some(&t.id) == self.themes.selected.as_ref())
+                    .map(|t| t.name.clone())
+            })
+            .unwrap_or_else(|| crate::tr!("shell.theme_off").into());
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .truncate()
+                            .child(crate::tr!("theme_panel.current"; name = name)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.themes.status.message()),
+                    ),
+            )
+            .child(
+                Button::new("locate-active-theme")
+                    .ghost()
+                    .icon(gpui_kit::assets::IconName::LocateFixed)
+                    .accessibility_label(crate::tr!("media.locate_active"))
+                    .tooltip(crate::tr!("media.locate_active"))
+                    .disabled(self.themes.selected.is_none())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.locate_active_theme(window, cx)),
+                    ),
+            )
+            .child(
+                TabBar::new("media-modes")
+                    .segmented()
+                    .large()
+                    .selected_index(self.theme_ui.media.mode as usize)
+                    .children(MediaMode::ALL.map(|mode| Tab::new().label(mode.label())))
+                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                        if let Some(mode) = MediaMode::ALL.get(*ix) {
+                            this.theme_ui.media.initial_mode_pending = false;
+                            this.theme_ui.media.mode = *mode;
+                            this.theme_ui.media.multi_select = false;
+                            this.theme_ui.media.checked.clear();
+                            this.invalidate_media();
+                            if *mode == MediaMode::Images && !this.theme_ui.media.visited_images {
+                                if let Some(path) = &this.themes.image {
+                                    this.theme_ui
+                                        .media
+                                        .selected
+                                        .insert(*mode as u8, path.to_string_lossy().into_owned());
+                                }
+                                this.theme_ui.media.visited_images = true;
+                            }
+                            this.scroll_to_selected_theme();
+                            this.refresh_media(cx);
+                            window.focus(&this.theme_focus, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+
+    pub(super) fn render_gallery_button(
+        &self,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Button::new("theme-gallery")
+            .outline()
+            .small()
+            .icon(IconName::ExternalLink)
+            .label(crate::tr!("theme_panel.gallery"))
+            .disabled(disabled)
+            .on_click(cx.listener(|this, _, _, cx| this.open_theme_gallery(cx)))
+    }
+    pub(super) fn render_library_folder_button(
+        &self,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Button::new("theme-library-folder")
+            .outline()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(crate::tr!("theme_panel.library_folder_btn_label"))
+            .disabled(disabled)
+            .on_click(
+                cx.listener(|this, _, window, cx| this.run(Operation::OpenThemes, window, cx)),
+            )
+    }
+
+    fn render_source_button(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("media-sources")
+            .outline()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(crate::tr!("media.sources"))
+            .disabled(disabled)
+            .on_click(cx.listener(|this, _, window, cx| this.manage_media_sources(window, cx)))
+    }
+
+    fn activate_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operation_pending()
+            || self.theme_ui.media.busy
+            || self.theme_ui.media.multi_select
+            || window.has_active_dialog(cx)
+            || crate::native_modal::active(cx).is_some()
+        {
+            return;
+        }
+        if let Some(entry) = self.theme_ui.media.selected() {
+            let mode = self.theme_ui.media.mode;
+            if !entry.can_apply(mode) {
+                if mode == MediaMode::WallpaperEngine {
+                    let kind = entry.kind.clone();
+                    self.show_unsupported_wallpaper(kind, window, cx);
+                }
+                return;
+            }
+            let path = match entry.playback_path(mode) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.report_shell_error(format!("{error:#}"), cx);
+                    return;
+                }
+            };
+            let framing = self.theme_ui.media.snapshot.framing(&path);
+            let operation = if mode != MediaMode::Images {
+                let project = (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone());
+                Operation::ApplyVideo(path, framing, project)
+            } else {
+                Operation::ApplyImage(path, framing)
+            };
+            self.run(operation, window, cx);
+        }
+    }
+
+    fn show_unsupported_wallpaper(
+        &mut self,
+        kind: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_open = true;
+        cx.notify();
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let owner = owner.clone();
+            alert
+                .title(crate::tr!("media.unsupported_wallpaper_title"))
+                .description(crate::tr!("media.unsupported_wallpaper_description"; kind = kind))
+                .button_props(DialogButtonProps::default().ok_text(crate::tr!("theme_controls.ok")))
+                .on_close(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.prompt_open = false;
+                        cx.notify();
+                    });
+                })
+        });
+    }
+
+    fn media_move(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let media = &mut self.theme_ui.media;
+        if media.entries().is_empty() {
+            return;
+        }
+        let ix = media
+            .selected()
+            .and_then(|entry| media.entries().iter().position(|e| e.path == entry.path))
+            .unwrap_or(0);
+        let next = ix
+            .saturating_add_signed(direction)
+            .min(media.entries().len() - 1);
+        let id = media.entries()[next].id();
+        media.selected.insert(media.mode as u8, id);
+        self.scroll_to_selected_media();
+        cx.notify();
+    }
+
+    fn render_media_item(
+        &self,
+        entry: &MediaEntry,
+        grid: bool,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let path = entry.path.clone();
+        let context_path = path.clone();
+        let mode = self.theme_ui.media.mode;
+        let active = MediaMode::from_selection(self.themes.selected.as_deref()) == mode
+            && self.themes.media_path() == Some(path.as_path());
+        let can_apply = entry.can_apply(mode);
+        let multi_select = self.theme_ui.media.multi_select
+            && matches!(mode, MediaMode::Images | MediaMode::Videos);
+        let selected = if multi_select {
+            self.theme_ui.media.checked.contains(&entry.id())
+        } else {
+            self.theme_ui
+                .media
+                .selected()
+                .is_some_and(|e| e.path == path)
+        };
+        let owner = cx.entity().downgrade();
+        let group = SharedString::from(format!("media-preview:{}", path.display()));
+        let card = Button::new(SharedString::from(format!("media:{}", path.display())))
+            .ghost()
+            .group(group.clone())
+            .selected(selected)
+            .w_full()
+            .h(rems(height))
+            .min_w_0()
+            .p_0()
+            .border_2()
+            .when(active || selected, |b| b.border_4())
+            .border_color(if active {
+                cx.theme().success
+            } else if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .disabled(self.operation_pending())
+            .accessibility_label(entry.name.clone())
+            .tooltip(format!(
+                "{} · {}{}\n{}",
+                entry.name,
+                entry.kind,
+                video_details(entry),
+                display_path(&path)
+            ))
+            .child(if grid {
+                div()
+                    .relative()
+                    .size_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(theme_list::thumbnail::render_grid(
+                        entry.preview.as_ref(),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .p_2()
+                            .bg(cx.theme().background.opacity(0.9))
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .child(
+                                div()
+                                    .truncate()
+                                    .when(active, |s| s.text_color(cx.theme().success))
+                                    .child(entry.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(render_media_subtitle(entry, cx)),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_2()
+                    .size_full()
+                    .min_w_0()
+                    .child(theme_list::thumbnail::render(
+                        entry.preview.as_ref(),
+                        rems(height - 0.75),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .when(active, |s| s.text_color(cx.theme().success))
+                                    .child(entry.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(render_media_subtitle(entry, cx)),
+                            ),
+                    )
+                    .child(
+                        div().text_xs().child(
+                            if active {
+                                crate::tr!("history_window.in_use")
+                            } else {
+                                entry.kind.as_str()
+                            }
+                            .to_owned(),
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if multi_select {
+                    this.toggle_media_checked(path.to_string_lossy().into_owned(), cx);
+                    window.focus(&this.theme_focus, cx);
+                    return;
+                }
+                this.theme_ui.media.selected.insert(
+                    this.theme_ui.media.mode as u8,
+                    path.to_string_lossy().into_owned(),
+                );
+                window.focus(&this.theme_focus, cx);
+                if event.click_count() == 2 {
+                    this.activate_media(window, cx);
+                }
+                cx.notify();
+            }))
+            .context_menu(move |mut menu: PopupMenu, _, _| {
+                if can_apply || mode == MediaMode::WallpaperEngine {
+                    let apply_owner = owner.clone();
+                    let apply_path = context_path.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(if !can_apply {
+                            crate::tr!("media.apply_wallpaper")
+                        } else if mode != MediaMode::Images {
+                            crate::tr!("media.apply_video")
+                        } else {
+                            crate::tr!("media.apply_image")
+                        })
+                        .disabled(multi_select)
+                        .on_click(move |_, window, cx| {
+                            let _ = apply_owner.update(cx, |this, cx| {
+                                this.theme_ui
+                                    .media
+                                    .selected
+                                    .insert(mode as u8, apply_path.to_string_lossy().into_owned());
+                                this.activate_media(window, cx);
+                            });
+                        }),
+                    );
+                }
+                if can_apply {
+                    let adjust_owner = owner.clone();
+                    let adjust_path = context_path.clone();
+                    menu = menu.item(PopupMenuItem::new(crate::tr!("media.adjust")).on_click(
+                        move |_, window, cx| {
+                            let _ = adjust_owner.update(cx, |this, cx| {
+                                this.theme_ui
+                                    .media
+                                    .selected
+                                    .insert(mode as u8, adjust_path.to_string_lossy().into_owned());
+                                this.adjust_image(window, cx);
+                            });
+                        },
+                    ));
+                }
+                let path = context_path.clone();
+                let folder_owner = owner.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(crate::tr!("media.open_folder")).on_click(
+                        move |_, _, cx| {
+                            let _ = folder_owner.update(cx, |this, cx| {
+                                let path = if mode == MediaMode::WallpaperEngine {
+                                    path.clone()
+                                } else {
+                                    path.parent().unwrap_or(&path).to_owned()
+                                };
+                                this.open_media_folder(path, cx);
+                            });
+                        },
+                    ),
+                );
+                if matches!(mode, MediaMode::Images | MediaMode::Videos) {
+                    let owner = owner.clone();
+                    let path = context_path.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(crate::tr!("view.delete_2"))
+                            .icon(IconName::Trash)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    let paths = if this.theme_ui.media.multi_select
+                                        && this
+                                            .theme_ui
+                                            .media
+                                            .checked
+                                            .contains(&path.to_string_lossy().into_owned())
+                                    {
+                                        this.media_targets()
+                                    } else {
+                                        vec![path.clone()]
+                                    };
+                                    this.confirm_delete_media(paths, window, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .h(rems(height))
+            .children((multi_select && !grid).then(|| self.render_media_checkbox(entry, cx)))
+            .child(card.flex_1())
+            .children((multi_select && grid).then(|| {
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .child(self.render_media_checkbox(entry, cx))
+            }))
+    }
+
+    fn open_media_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let job = cx.background_spawn(async move { std::fs::create_dir_all(&path).map(|_| path) });
+        cx.spawn(async move |this, cx| match job.await {
+            Ok(path) => cx.update(|cx| cx.open_with_system(&path)),
+            Err(error) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.report_shell_error(format!("{error:#}"), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn render_media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let media = &self.theme_ui.media;
+        let mode = media.mode;
+        let disabled = self.operation_pending() || media.busy;
+        let (grid, columns, list_height, grid_height, size) = self.media_geometry();
+        let count = media.entries().len();
+        let entity = cx.entity();
+        let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
+        let error = if !media.error.is_empty() {
+            media.error.clone()
+        } else {
+            media
+                .snapshot
+                .warnings(mode)
+                .first()
+                .cloned()
+                .unwrap_or_default()
+        };
+        div()
+            // Keep the TabBar's retained animation identity across all four modes.
+            .id("themes-panel")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_library_header(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .child(div().flex_1().font_semibold().child(format!(
+                        "{} · {}",
+                        mode.label(),
+                        count
+                    )))
+                    .child(self.render_theme_layout(cx))
+                    .children(
+                        matches!(mode, MediaMode::Images | MediaMode::Videos)
+                            .then(|| self.render_media_selection(disabled, cx)),
+                    )
+                    .child(self.render_theme_sort(cx))
+                    .child(self.render_source_button(disabled, cx))
+                    .child(self.render_thumbnail_cache_button(cx)),
+            )
+            .children((!error.is_empty()).then(|| {
+                let detail = error.clone();
+                div()
+                    .id("media-library-warning")
+                    .px_3()
+                    .text_xs()
+                    .truncate()
+                    .text_color(cx.theme().warning)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+                    })
+                    .child(error)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .relative()
+                    .track_focus(&self.theme_focus)
+                    .key_context("Themes")
+                    .on_children_prepainted(self.theme_grid_observer(cx))
+                    .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| {
+                        this.media_move(-(this.theme_columns() as isize), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &NextProfile, _, cx| {
+                        this.media_move(this.theme_columns() as isize, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &PreviousTheme, _, cx| this.media_move(-1, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.media_move(1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &FirstTheme, _, cx| this.media_move(isize::MIN, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &LastTheme, _, cx| this.media_move(isize::MAX, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| {
+                        this.activate_media(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &DeleteThemes, window, cx| {
+                        this.confirm_delete_media(this.media_targets(), window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &SelectAllThemes, _, cx| this.select_all_media(cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ToggleThemeSelection, _, cx| {
+                        if this.theme_ui.media.multi_select
+                            && let Some(entry) = this.theme_ui.media.selected()
+                        {
+                            let id = entry.id();
+                            this.toggle_media_checked(id, cx);
+                        }
+                    }))
+                    .child(if count == 0 {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .gap_2()
+                            .child(if media.busy {
+                                crate::tr!("media.loading")
+                            } else {
+                                crate::tr!("media.empty")
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if mode == MediaMode::WallpaperEngine {
+                                        crate::tr!("media.steam_help")
+                                    } else {
+                                        crate::tr!("media.empty_help")
+                                    }),
+                            )
+                            .into_any_element()
+                    } else {
+                        uniform_list(
+                            SharedString::from(format!(
+                                "media-list:{mode:?}:{grid}:{size}:{columns}"
+                            )),
+                            count.div_ceil(columns),
+                            move |range, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    range
+                                        .map(|row| {
+                                            div()
+                                                .grid()
+                                                .grid_cols(columns as u16)
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap_2()
+                                                .px_3()
+                                                .py_1()
+                                                .h(rems(if grid {
+                                                    grid_height
+                                                } else {
+                                                    list_height + 0.5
+                                                }))
+                                                .children(
+                                                    this.theme_ui.media.entries()[row * columns..]
+                                                        .iter()
+                                                        .take(columns)
+                                                        .map(|entry| {
+                                                            this.render_media_item(
+                                                                entry,
+                                                                grid,
+                                                                if grid {
+                                                                    grid_height - 0.5
+                                                                } else {
+                                                                    list_height
+                                                                },
+                                                                cx,
+                                                            )
+                                                            .into_any_element()
+                                                        }),
+                                                )
+                                                .into_any_element()
+                                        })
+                                        .collect()
+                                })
+                            },
+                        )
+                        .track_scroll(&media.scroll)
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .into_any_element()
+                    })
+                    .child(Scrollbar::vertical(&media.scroll).viewport_from_layout()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .truncate()
+                            .child(media.selected().map_or_else(
+                                || crate::tr!("media.select_first").into(),
+                                |entry| entry.name.clone(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Button::new("apply-media")
+                                            .primary()
+                                            .label(if mode == MediaMode::Images {
+                                                crate::tr!("media.apply_image")
+                                            } else if mode == MediaMode::Videos || can_apply {
+                                                crate::tr!("media.apply_video")
+                                            } else {
+                                                crate::tr!("media.apply_wallpaper")
+                                            })
+                                            .disabled(
+                                                disabled
+                                                    || media.multi_select
+                                                    || media.selected().is_none(),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.activate_media(window, cx)
+                                            })),
+                                    )
+                                    .children(can_apply.then(|| {
+                                        Button::new("adjust-image")
+                                            .outline()
+                                            .label(crate::tr!("media.adjust"))
+                                            .disabled(disabled || !can_apply)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.adjust_image(window, cx)
+                                            }))
+                                    }))
+                                    .child(
+                                        Button::new("media-off")
+                                            .outline()
+                                            .label(crate::tr!("shell.theme_off"))
+                                            .disabled(disabled || self.themes.selected.is_none())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run(Operation::SelectTheme(None), window, cx)
+                                            })),
+                                    )
+                                    .children(
+                                        (mode == MediaMode::Videos || mode == MediaMode::WallpaperEngine)
+                                            .then(|| {
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(self.render_video_progress(disabled || !self.theme_ui.synced, cx))
+                                                    .child(
+                                                        Checkbox::new("video-muted")
+                                                            .label(crate::tr!("media.video_muted"))
+                                                            .checked(self.themes.video_muted)
+                                                            .disabled(disabled || !self.theme_ui.synced)
+                                                            .on_click(cx.listener(|this, checked, window, cx| {
+                                                                this.run(
+                                                                    Operation::VideoMuted(*checked),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })),
+                                                    )
+                                            }),
+                                    )
+                                    .children(
+                                        (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+                                            && !self.themes.video_muted)
+                                            .then(|| self.render_video_volume(disabled || !self.theme_ui.synced, cx)),
+                                    ),
+                            )
+                            .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
+                                || {
+                                    Button::new("delete-media")
+                                        .danger()
+                                        .small()
+                                        .flex_shrink_0()
+                                        .icon(IconName::Trash)
+                                        .label(if media.multi_select {
+                                            crate::tr!("view.delete"; arg0 = media.checked.len())
+                                        } else {
+                                            crate::tr!("view.delete_2").into()
+                                        })
+                                        .disabled(
+                                            disabled
+                                                || if media.multi_select {
+                                                    media.checked.is_empty()
+                                                } else {
+                                                    media.selected().is_none()
+                                                },
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.confirm_delete_media(this.media_targets(), window, cx);
+                                        }))
+                                },
+                            )),
+                    )
+                    .children((mode != MediaMode::WallpaperEngine || can_apply).then(|| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child(self.render_effect_slider(
+                                false,
+                                disabled
+                                    || (self.themes.image.is_none() && self.themes.video.is_none())
+                                    || !self.theme_ui.synced,
+                                cx,
+                            ))
+                            .child(self.render_effect_slider(
+                                true,
+                                disabled
+                                    || (self.themes.image.is_none() && self.themes.video.is_none())
+                                    || !self.theme_ui.synced,
+                                cx,
+                            ))
+                    }))
+                    .children((mode == MediaMode::WallpaperEngine).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(crate::tr!("media.playback_later"))
+                    })),
+            )
+    }
+}
+fn media_subtitle(entry: &MediaEntry) -> String {
+    format!(
+        "{} · {}",
+        entry
+            .path
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy(),
+        entry.kind
+    )
+}
+
+fn render_media_subtitle(entry: &MediaEntry, _: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(media_subtitle(entry)),
+        )
+        .children(
+            entry
+                .dimensions
+                .map(|(width, height)| div().flex_shrink_0().child(format!("{width} × {height}"))),
+        )
+        .children(entry.bytes.map(|bytes| {
+            div()
+                .flex_shrink_0()
+                .child(format!("{:.1} MB", bytes as f64 / (1024. * 1024.)))
+        }))
+}
+
+fn video_details(entry: &MediaEntry) -> String {
+    let dimensions = entry
+        .dimensions
+        .map(|(w, h)| format!(" · {w} × {h}"))
+        .unwrap_or_default();
+    let size = entry
+        .bytes
+        .map(|bytes| format!(" · {:.1} MB", bytes as f64 / (1024. * 1024.)))
+        .unwrap_or_default();
+    format!("{dimensions}{size}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_path;
+    use std::path::Path;
+
+    #[test]
+    fn tooltip_paths_hide_windows_verbatim_prefix_without_changing_unc() {
+        for (raw, expected) in [
+            (r"\\?\E:\壁纸\test.png", r"E:\壁纸\test.png"),
+            (
+                r"\\?\UNC\server\share\movie.mp4",
+                r"\\server\share\movie.mp4",
+            ),
+            (r"\\server\share\image.png", r"\\server\share\image.png"),
+            ("/Users/test/image.png", "/Users/test/image.png"),
+        ] {
+            assert_eq!(display_path(Path::new(raw)), expected);
+        }
+    }
+}

@@ -1565,7 +1565,8 @@ html[data-dream-skin="active"][data-dream-ui="full"] [data-local-conversation-fi
   border: 0;
   object-fit: var(--dream-wallpaper-fit, cover);
   object-position: var(--dream-wallpaper-position, center);
-  object-view-box: var(--dream-wallpaper-view-box, none);
+  transform: scale(var(--dream-wallpaper-zoom, 1));
+  transform-origin: var(--dream-wallpaper-position, center);
   opacity: var(--dream-wallpaper-reveal, 1);
   pointer-events: none;
 }

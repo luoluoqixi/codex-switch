@@ -1,5 +1,6 @@
 use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
+mod thumbnail_cache;
 use crate::animation::AnimationEffects;
 use crate::i18n::Language;
 use gpui_kit::component::{
@@ -10,8 +11,12 @@ use gpui_kit::component::{
 
 pub(super) struct SettingsForm {
     pub(super) version_limit: Entity<InputState>,
+    video_progress_interval: Entity<InputState>,
     pub(super) app_path: Entity<InputState>,
     pub(super) theme_directory: Entity<InputState>,
+    image_directory: Entity<InputState>,
+    video_directory: Entity<InputState>,
+    wallpaper_directory: Entity<InputState>,
     launch_at_login: bool,
     launch_hidden_to_tray: bool,
     exit_on_close: bool,
@@ -20,6 +25,8 @@ pub(super) struct SettingsForm {
     animation_effects: AnimationEffects,
     startup_page: MainPanel,
     resetting_window_size: bool,
+    cache_busy: bool,
+    cache_usage: Option<u64>,
 }
 
 impl SettingsForm {
@@ -37,8 +44,17 @@ impl SettingsForm {
             animation_effects: settings.animation_effects,
             startup_page: settings.startup_page,
             resetting_window_size: false,
+            cache_busy: false,
+            cache_usage: None,
+            image_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_image_directory)),
+            video_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_video_directory)),
+            wallpaper_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.wallpaper_engine_directory)),
             version_limit: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.max_versions.to_string())
+            }),
+            video_progress_interval: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(settings.video_progress_interval.as_secs_f64().to_string())
             }),
             app_path: cx
                 .new(|cx| InputState::new(window, cx).default_value(settings.chatgpt_app_path)),
@@ -49,6 +65,41 @@ impl SettingsForm {
 }
 
 impl AuxiliaryWindow {
+    fn choose_media_directory(&mut self, mode: crate::media_library::MediaMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.owner.read(cx).operation_pending() { return; }
+        self.owner.update(cx, |owner, cx| { owner.prompt_open = true; cx.notify(); });
+        let owner = self.owner.clone();
+        let child = cx.entity().downgrade();
+        let origin = window.window_handle();
+        cx.defer(move |cx| {
+            let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true,
+                multiple: false, prompt: Some(crate::tr!("media.choose_directory").into()) });
+            cx.spawn(async move |cx| {
+                let result = receiver.await;
+                cx.update(|cx| {
+                    owner.update(cx, |owner, cx| { owner.prompt_open = false; cx.notify(); });
+                    let _ = cx.update_window(origin, |_, window, cx| {
+                        let _ = child.update(cx, |child, cx| {
+                            match result {
+                                Ok(Ok(Some(paths))) => if let Some(path) = paths.first()
+                                    && let WindowContent::Settings(form) = &child.content {
+                                    let input = match mode {
+                                        crate::media_library::MediaMode::Videos => &form.video_directory,
+                                        crate::media_library::MediaMode::WallpaperEngine => &form.wallpaper_directory,
+                                        _ => &form.image_directory,
+                                    };
+                                    input.update(cx, |input, cx| input.set_value(path.to_string_lossy().into_owned(), window, cx));
+                                },
+                                Ok(Ok(None)) => {},
+                                _ => child.error = crate::tr!("media.picker_failed").into(),
+                            }
+                            cx.notify();
+                        });
+                    });
+                });
+            }).detach();
+        });
+    }
     fn reset_main_window_size(&mut self, cx: &mut Context<Self>) {
         let WindowContent::Settings(form) = &mut self.content else { return };
         if form.resetting_window_size || self.owner.read(cx).operation_pending() {
@@ -89,6 +140,17 @@ impl AuxiliaryWindow {
         let WindowContent::Settings(form) = &self.content else {
             return;
         };
+        let interval = form.video_progress_interval.read(cx).value();
+        let Some(video_progress_interval) = interval
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(Settings::parse_video_progress_interval)
+        else {
+            self.error = crate::tr!("settings_window.video_progress_interval_invalid").into();
+            cx.notify();
+            return;
+        };
         let count = form.version_limit.read(cx).value().trim().parse::<usize>();
         match count {
             Ok(max_versions) if (1..=1000).contains(&max_versions) => {
@@ -103,8 +165,12 @@ impl AuxiliaryWindow {
                     Operation::Settings(Settings {
                         language: form.language,
                         animation_effects: form.animation_effects,
+                        video_progress_interval,
                         startup_page: form.startup_page,
                         max_versions,
+                        theme_image_directory: form.image_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                        theme_video_directory: form.video_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                        wallpaper_engine_directory: form.wallpaper_directory.read(cx).value().trim().trim_matches('"').to_string(),
                         chatgpt_app_path,
                         theme_directory: form
                             .theme_directory
@@ -361,6 +427,12 @@ impl AuxiliaryWindow {
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(if cfg!(target_os = "macos") { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_app") } else { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe") }))
                 .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.theme")))
+                .child(div().flex().items_center().gap_3()
+                    .child(div().text_sm().child(crate::tr!("settings_window.video_progress_interval")))
+                    .child(Input::new(&form.video_progress_interval).id("video-progress-interval").w_24()
+                        .aria_label(crate::tr!("settings_window.video_progress_interval")).disabled(busy)))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.video_progress_interval_help")))
                 .child(div().text_sm().child(crate::tr!("settings_window.theme_directory_optional")))
                 .child(div().flex().items_center().gap_2()
                     .child(Input::new(&form.theme_directory).id("theme-directory").flex_1().min_w_0()
@@ -370,7 +442,45 @@ impl AuxiliaryWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.choose_settings_path(true, window, cx)))))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.leave_blank_to_use_the_themes_directory_beside_the")))
+                .children([
+                    (crate::media_library::MediaMode::Images, &form.image_directory, "image-directory", "choose-image-directory", crate::tr!("media.image_directory"), crate::tr!("media.image_directory_help")),
+                    (crate::media_library::MediaMode::Videos, &form.video_directory, "video-directory", "choose-video-directory", crate::tr!("media.video_directory"), crate::tr!("media.video_directory_help")),
+                    (crate::media_library::MediaMode::WallpaperEngine, &form.wallpaper_directory, "wallpaper-directory", "choose-wallpaper-directory", crate::tr!("media.wallpaper_directory"), crate::tr!("media.wallpaper_directory_help")),
+                ].map(|(mode, input, id, choose_id, label, help)| {
+                    div().flex().flex_col().gap_2()
+                        .child(div().text_sm().child(label))
+                        .child(div().flex().items_center().gap_2()
+                            .child(Input::new(input).id(id).flex_1().min_w_0().aria_label(label).disabled(busy))
+                            .child(Button::new(choose_id).outline()
+                                .icon(IconName::FolderOpen).label(crate::tr!("settings_window.choose")).disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| this.choose_media_directory(mode, window, cx)))))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(help))
+                }))
+                .child(Button::new("open-thumbnail-cache").outline()
+                    .icon(IconName::FolderOpen).label(crate::tr!("media.cache_open"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_thumbnail_cache(cx))))
+                .child(self.render_thumbnail_cache_actions(form, busy, cx))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("media.cache_help")))
         )
+    }
+
+    fn open_thumbnail_cache(&mut self, cx: &mut Context<Self>) {
+        let job = cx.background_spawn(async move {
+            let path = crate::thumbnail_cache::directory()?;
+            std::fs::create_dir_all(&path)?;
+            anyhow::Ok(path)
+        });
+        cx.spawn(async move |this, cx| {
+            match job.await {
+                Ok(path) => cx.update(|cx| cx.open_with_system(&path)),
+                Err(error) => { let _ = this.update(cx, |this, cx| {
+                    this.error = format!("{error:#}");
+                    cx.notify();
+                }); }
+            }
+        }).detach();
     }
 }
 

@@ -157,7 +157,7 @@ mod tests {
     use crate::themes::{ThemeService, ThemeSnapshot};
     use crate::view::{MainPanel, ProfileOrder, Switcher};
     use gpui_kit::{
-        AppContext, Bounds, TitlebarOptions,
+        AppContext, Bounds,
         UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
     };
     use std::collections::BTreeSet;
@@ -211,11 +211,7 @@ mod tests {
                             cx,
                         ))),
                         window_min_size: Some(size(px(640.), px(380.))),
-                        titlebar: Some(TitlebarOptions {
-                            title: Some("Codex Switch layout preview (isolated)".into()),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
+                        ..crate::window_chrome::options("Codex Switch layout preview (isolated)")
                     },
                     cx,
                     move |window, cx| {
@@ -290,6 +286,7 @@ mod tests {
                                 pending_theme_error: None,
                                 loaded: true,
                                 busy: false,
+                                video_apply: None,
                                 selected: Some("个人配置".into()),
                                 profile_order: ProfileOrder::default(),
                                 auxiliary_windows: Vec::new(),

@@ -59,6 +59,19 @@
   // the CSS gates every color/font/layout override behind
   // html[data-dream-ui="full"]. "full" restores the complete reskin.
   const UI_MODE = THEME.ui === "full" ? "full" : "wallpaper-only";
+  // Parameter edits of the same local video retain the decoder, Blob URL and
+  // playback position. A changed file or renderer still takes the full install path.
+  const installedState = window[STATE_KEY];
+  if (installedState?.version === VERSION && installedState.styleRevision === STYLE_REVISION &&
+      installedState.updateLocalVideo?.(THEME, PAYLOAD_REVISION)) {
+    const operation = window.__CODEX_SWITCH_VIDEO_APPLY__;
+    if (operation) operation.updated = true;
+    return {
+      installed: true, updated: true, version: VERSION, themeId: installedState.themeId,
+      ui: UI_MODE, revision: PAYLOAD_REVISION, shell: document.documentElement?.getAttribute(SHELL_ATTR),
+      scope: installedState.scope, styleMode: installedState.styleMode, analysis: installedState.analysis,
+    };
+  }
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
   // authored RGB/alpha (including percentages); local preferences replace alpha
@@ -240,11 +253,16 @@
     mediaMime: typeof rawMedia.mime === "string" ? rawMedia.mime : null,
     mediaSize: Number.isSafeInteger(rawMedia.size) ? rawMedia.size : -1,
     playbackRate: numberIn(rawMedia.playbackRate, 0.25, 2, 1),
+    muted: rawMedia.muted !== false,
+    volume: numberIn(rawMedia.volume, 0, 1, 1),
     streamUrl: typeof rawMedia.streamUrl === "string" ? rawMedia.streamUrl : null,
     streamCodec: typeof rawMedia.codec === "string" ? rawMedia.codec : "avc1.42c01f",
     wallpaperReveal: numberIn(rawMedia.opacity, 0, 1, 1),
   };
-  let mediaUrl = null;
+  // Codex Switch preloads a local file into a decoded Blob before replacing
+  // the active wallpaper. Unlike live/fMP4 streams, file playback must loop.
+  let mediaUrl = videoConfig.mediaType === "video" && typeof rawMedia.fileUrl === "string"
+    ? rawMedia.fileUrl : null;
   let posterArtUrl = null;
   let posterAspect = null;
   let posterCaptureStarted = false;
@@ -639,17 +657,16 @@
       const position = `${x * 100}% ${y * 100}%`;
       const ratio = posterAspect ?? profile?.ratio;
       const imageSize = zoom > 1 && ratio > 0
-        ? `max(${100 * zoom}vw, ${100 * zoom * ratio}vh) auto` : mode;
-      // Crop equal fractions of each dimension before object-fit. The
-      // remaining rectangle keeps the source aspect ratio at every zoom.
-      const inset = 100 * (1 - 1 / zoom);
-      const viewBox = zoom === 1 ? "none"
-        : `inset(${inset * y}% ${inset * (1 - x)}% ${inset * (1 - y)}% ${inset * x}%)`;
+        ? `${mode === "contain" ? "min" : "max"}(${100 * zoom}vw, ${100 * zoom * ratio}vh) auto` : mode;
+      // Fit first, then scale around the selected alignment. Scaling the
+      // viewport-sized video around the same anchor as object-position gives
+      // exactly the image background-size/position geometry, including the
+      // contain letterbox. Cropping with object-view-box loses that geometry.
       setStyleProperty(root, "--dream-wallpaper-fit", mode);
       setStyleProperty(root, "--dream-wallpaper-position", position);
       if (UI_MODE === "full") setStyleProperty(root, "--ds-art-position", position);
       setStyleProperty(root, "--dream-wallpaper-image-size", imageSize);
-      setStyleProperty(root, "--dream-wallpaper-view-box", viewBox);
+      setStyleProperty(root, "--dream-wallpaper-zoom", String(zoom));
     } else if (typeof ART.focusX === "number" || typeof ART.focusY === "number") {
       setStyleProperty(root, "--dream-wallpaper-position", `${focusXValue} ${focusYValue}`);
     }
@@ -903,6 +920,77 @@
     return numeric;
   };
 
+  const canUpdateLocalVideo = (next) => {
+    const media = document.getElementById(MEDIA_ID);
+    return !window[DISABLED_KEY] && window[STATE_KEY]?.installToken === installToken &&
+      UI_MODE === "wallpaper-only" && next?.ui === UI_MODE && next.id === THEME.id &&
+      rawMedia.localFile === true && next.media?.localFile === true &&
+      videoConfig.mediaType === "video" && next.media.type === "video" &&
+      videoConfig.transport === "video" && next.media.transport !== "poster" &&
+      !videoConfig.streamUrl && !next.media.streamUrl &&
+      typeof rawMedia.localFileIdentity === "string" &&
+      rawMedia.localFileIdentity === next.media.localFileIdentity &&
+      Boolean(mediaUrl) && media?.parentElement === document.body && media.src === mediaUrl &&
+      !media.error && !media.ended && Number(media.readyState) >= 2;
+  };
+
+  const updateEffects = (effects) => {
+    const state = window[STATE_KEY];
+    if (window[DISABLED_KEY] || state?.installToken !== installToken ||
+        effects?.generation !== state.revision ||
+        !Number.isFinite(effects.userTransparency) || effects.userTransparency < 0 || effects.userTransparency > 100 ||
+        !Number.isFinite(effects.opacity) || effects.opacity < 0 || effects.opacity > 1) return false;
+    THEME.userTransparency = effects.userTransparency;
+    videoConfig.wallpaperReveal = effects.opacity;
+    state.config.wallpaperReveal = effects.opacity;
+    ensure({ root: true });
+    return true;
+  };
+
+  let confirmAudioPlayback = false;
+  const videoPlayback = () => {
+    const media = document.getElementById(MEDIA_ID);
+    const state = window[STATE_KEY];
+    if (window[DISABLED_KEY] || state?.installToken !== installToken ||
+        !rawMedia.localFile || videoConfig.mediaType !== "video" ||
+        media?.parentElement !== document.body || media.src !== mediaUrl ||
+        media.error || Number(media.readyState) < 1 ||
+        !Number.isFinite(media.duration) || media.duration <= 0 ||
+        !Number.isFinite(media.currentTime)) return null;
+    return { position: Math.max(0, media.currentTime), duration: media.duration,
+      revision: state.revision, identity: rawMedia.localFileIdentity };
+  };
+  const seekVideo = (seek) => {
+    const current = videoPlayback();
+    if (!current || seek?.revision !== current.revision || seek.identity !== current.identity ||
+        !Number.isFinite(seek.position)) return false;
+    const media = document.getElementById(MEDIA_ID);
+    try {
+      media.currentTime = Math.max(0, Math.min(current.duration, seek.position));
+      return true;
+    } catch { return false; }
+  };
+
+  const updateLocalVideo = (next, revision) => {
+    if (!canUpdateLocalVideo(next)) return false;
+    THEME.wallpaperFraming = next.wallpaperFraming;
+    THEME.userTransparency = next.userTransparency;
+    videoConfig.muted = next.media.muted !== false;
+    videoConfig.volume = numberIn(next.media.volume, 0, 1, 1);
+    videoConfig.wallpaperReveal = numberIn(next.media.opacity, 0, 1, 1);
+    confirmAudioPlayback = !videoConfig.muted;
+    const state = window[STATE_KEY];
+    state.revision = revision;
+    Object.assign(state.config, {
+      muted: videoConfig.muted, volume: videoConfig.volume,
+      wallpaperReveal: videoConfig.wallpaperReveal,
+    });
+    state.playbackReady = null;
+    state.playbackError = null;
+    ensure({ root: true });
+    return true;
+  };
+
   // Poster transport (remote desktop sessions): decode exactly one frame out
   // of the transferred video, paint it as static CSS art, then drop the video
   // element and revoke the blob so nothing keeps decoding or compositing.
@@ -1060,13 +1148,14 @@
       media.controls = false;
       media.disablePictureInPicture = true;
       media.loop = true;
-      media.muted = true;
+      media.muted = videoConfig.muted;
       media.playsInline = true;
       media.preload = "auto";
       document.body.appendChild(media);
     }
-    if (!media.defaultMuted) media.defaultMuted = true;
-    if (!media.muted) media.muted = true;
+    if (media.defaultMuted !== videoConfig.muted) media.defaultMuted = videoConfig.muted;
+    if (media.muted !== videoConfig.muted) media.muted = videoConfig.muted;
+    if (media.volume !== videoConfig.volume) media.volume = videoConfig.volume;
     const shouldLoop = !videoConfig.streamUrl;
     if (media.loop !== shouldLoop) media.loop = shouldLoop;
     if (media.playbackRate !== videoConfig.playbackRate) media.playbackRate = videoConfig.playbackRate;
@@ -1080,8 +1169,21 @@
     }
     if (!mediaUrl || document.hidden || videoConfig.wallpaperReveal <= 0) {
       if (!media.paused) media.pause?.();
-    } else if (media.paused) {
-      media.play?.()?.catch?.(() => {});
+    } else if (media.paused || confirmAudioPlayback) {
+      confirmAudioPlayback = false;
+      let attempt;
+      try { attempt = media.play?.(); } catch (error) { attempt = Promise.reject(error); }
+      const playback = Promise.resolve(attempt).then(() => {
+        const state = window[STATE_KEY];
+        if (state?.installToken === installToken) state.playbackError = null;
+        return true;
+      }, (error) => {
+        const state = window[STATE_KEY];
+        if (state?.installToken === installToken) state.playbackError = String(error?.message || error);
+        return false;
+      });
+      const state = window[STATE_KEY];
+      if (state?.installToken === installToken) state.playbackReady = playback;
     }
     return media;
   };
@@ -1783,7 +1885,12 @@
     stopStream();
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     mediaUrl = null;
-    document.getElementById(MEDIA_ID)?.remove();
+    state.localFileBlob = null;
+    const media = document.getElementById(MEDIA_ID);
+    media?.pause?.();
+    media?.removeAttribute?.("src");
+    media?.load?.();
+    media?.remove();
     delete window[STATE_KEY];
     return true;
   };
@@ -1873,15 +1980,24 @@
       mediaMime: videoConfig.mediaMime,
       mediaSize: videoConfig.mediaSize,
       playbackRate: videoConfig.playbackRate,
+      muted: videoConfig.muted,
+      volume: videoConfig.volume,
       streamUrl: videoConfig.streamUrl,
       wallpaperReveal: videoConfig.wallpaperReveal,
     },
-    mediaUrl: null,
+    mediaUrl,
+    localFileIdentity: rawMedia.localFileIdentity ?? null,
+    localFileBlob: rawMedia.localFile ? window.__CODEX_SWITCH_VIDEO_TRANSFER__?.blob : null,
     streamStats: null,
     beginMedia,
     appendMedia,
     commitMedia,
     setWallpaperReveal,
+    canUpdateLocalVideo,
+    updateLocalVideo,
+    updateEffects,
+    videoPlayback,
+    seekVideo,
     stopStream,
     detectShellAppearance,
   };

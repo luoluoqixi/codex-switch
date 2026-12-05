@@ -82,6 +82,8 @@ struct Session {
     socket: WebSocket<TcpStream>,
     next_id: u64,
     script_id: Option<String>,
+    effects_script_id: Option<String>,
+    effects_source: Option<String>,
     applied: bool,
     first_seen: Instant,
     url: String,
@@ -89,6 +91,7 @@ struct Session {
     failure: Option<String>,
     revision: u64,
     generation: Option<String>,
+    control: Option<super::VideoApply>,
 }
 impl Session {
     fn connect(url: &str, port: u16) -> Result<Self> {
@@ -106,6 +109,8 @@ impl Session {
             socket,
             next_id: 0,
             script_id: None,
+            effects_script_id: None,
+            effects_source: None,
             applied: false,
             first_seen: Instant::now(),
             url: url.into(),
@@ -113,11 +118,21 @@ impl Session {
             failure: None,
             revision: 0,
             generation: None,
+            control: None,
         })
     }
     fn reconnect(&mut self) -> Result<()> {
         let replacement = Self::connect(&self.url, self.port)?;
         self.socket = replacement.socket;
+        if let Some(id) = self.effects_script_id.take() {
+            // Registrations may already be gone after a DevTools reconnect.
+            let _ = self.call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({"identifier": id}),
+            );
+            let _ = self.evaluate("delete window.__CODEX_SWITCH_EFFECTS__");
+        }
+        self.effects_source = None;
         if let Some(id) = self.script_id.take() {
             // A fresh DevTools session may already have removed its predecessor's
             // scripts. Either way, register at most one current source below.
@@ -132,7 +147,22 @@ impl Session {
         self.first_seen = Instant::now();
         Ok(())
     }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_timeout(method, params, COMMAND_TIMEOUT)
+    }
+    fn call_with_timeout(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let control = (method == "Runtime.evaluate")
+            .then(|| self.control.clone())
+            .flatten();
+        if let Some(control) = &control {
+            control.check()?;
+        }
         self.next_id += 1;
         let id = self.next_id;
         self.socket.send(Message::Text(
@@ -140,21 +170,51 @@ impl Session {
                 .to_string()
                 .into(),
         ))?;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let deadline = Instant::now() + timeout;
+        let mut cancellation_sent = false;
         loop {
+            if !cancellation_sent && control.as_ref().is_some_and(super::VideoApply::cancelled) {
+                // CDP can evaluate this while an earlier awaitPromise waits for
+                // video decode/playback. Drain that original reply before reuse.
+                self.next_id += 1;
+                self.socket.send(Message::Text(
+                    json!({
+                        "id": self.next_id, "method": "Runtime.evaluate",
+                        "params": {"expression": super::video_apply::CANCEL, "returnByValue": true}
+                    })
+                    .to_string()
+                    .into(),
+                ))?;
+                cancellation_sent = true;
+            }
             ensure!(
                 Instant::now() < deadline,
                 crate::tr!("cdp.timed_out_waiting_for_the_codex_theme_response")
             );
-            self.socket.get_mut().set_read_timeout(Some(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
-            ))?;
-            let message = self
-                .socket
-                .read()
-                .context(crate::tr!("cdp.could_not_read_the_codex_theme_response"))?;
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1));
+            self.socket
+                .get_mut()
+                .set_read_timeout(Some(if control.is_some() {
+                    remaining.min(Duration::from_millis(100))
+                } else {
+                    remaining
+                }))?;
+            let message = match self.socket.read() {
+                Err(tungstenite::Error::Io(error))
+                    if control.is_some()
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    continue;
+                }
+                result => {
+                    result.context(crate::tr!("cdp.could_not_read_the_codex_theme_response"))?
+                }
+            };
             if let Message::Text(text) = message {
                 let response: Value = serde_json::from_str(&text)?;
                 if response["method"] == "Runtime.executionContextsCleared"
@@ -166,6 +226,9 @@ impl Session {
                 if response["id"].as_u64() != Some(id) {
                     continue;
                 }
+                if let Some(control) = &control {
+                    control.check()?;
+                }
                 if let Some(error) = response.get("error") {
                     bail!(
                         crate::tr!("cdp.codex_debugging_request_failed"; arg0 = error["message"].as_str().unwrap_or(crate::tr!("cdp.unknown_error")))
@@ -176,9 +239,21 @@ impl Session {
         }
     }
     fn evaluate(&mut self, expression: &str) -> Result<Value> {
-        let result = self.call(
+        // A local video apply can await both a decoded frame and the result of
+        // starting audible playback (12 seconds each). Other commands retain
+        // their usual timeout, including each bounded transfer chunk.
+        let timeout = if expression.starts_with("// codex-switch-video:") {
+            Duration::from_secs(30)
+        } else {
+            COMMAND_TIMEOUT
+        };
+        self.evaluate_with_timeout(expression, timeout)
+    }
+    fn evaluate_with_timeout(&mut self, expression: &str, timeout: Duration) -> Result<Value> {
+        let result = self.call_with_timeout(
             "Runtime.evaluate",
             json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
+            timeout,
         )?;
         if let Some(exception) = result.get("exceptionDetails") {
             bail!(
@@ -190,7 +265,9 @@ impl Session {
         }
         Ok(result["result"]["value"].clone())
     }
+
     fn install(&mut self, script: &str) -> Result<()> {
+        self.clear_effects()?;
         self.call("Page.enable", json!({}))?;
         if let Some(identifier) = self.script_id.take() {
             self.call(
@@ -210,7 +287,18 @@ impl Session {
         );
         Ok(())
     }
-    fn apply(&mut self, script: &str, revision: u64) -> Result<bool> {
+    fn clear_effects(&mut self) -> Result<()> {
+        if let Some(identifier) = self.effects_script_id.take() {
+            self.call(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({"identifier": identifier}),
+            )?;
+            self.evaluate("delete window.__CODEX_SWITCH_EFFECTS__")?;
+        }
+        self.effects_source = None;
+        Ok(())
+    }
+    fn apply(&mut self, script: &str, revision: u64, effects: Option<&str>) -> Result<bool> {
         if self.broken {
             self.reconnect()?;
         }
@@ -223,6 +311,25 @@ impl Session {
         }
         if let Some(error) = &self.failure {
             bail!("{error}");
+        }
+        if let Some(effects) = effects
+            && self.effects_source.as_deref() != Some(effects)
+        {
+            self.clear_effects()?;
+            let result = self.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": effects}),
+            )?;
+            self.effects_script_id = Some(
+                result["identifier"]
+                    .as_str()
+                    .context(crate::tr!("cdp.codex_did_not_return_a_theme_script_id"))?
+                    .into(),
+            );
+            if self.evaluate(effects)? != true {
+                self.applied = false;
+            }
+            self.effects_source = Some(effects.into());
         }
         let probe = self.evaluate(PROBE)?;
         if probe["excluded"] == true {
@@ -240,6 +347,10 @@ impl Session {
             || probe["active"] != true
             || probe["revision"].as_str() != self.generation.as_deref()
         {
+            if let Some(video) = super::video_transfer::VideoSource::from_script(script)? {
+                let control = self.control.clone();
+                video.transfer(control.as_ref(), |expression| self.evaluate(expression))?;
+            }
             let result = self.evaluate(script)?;
             if result["cancelled"] == true {
                 return Ok(false);
@@ -266,10 +377,12 @@ impl Session {
         }
         Ok(true)
     }
+
     fn clear(&mut self) -> Result<()> {
         if self.broken {
             self.reconnect()?;
         }
+        self.clear_effects()?;
         let remove = if let Some(id) = self.script_id.take() {
             self.call(
                 "Page.removeScriptToEvaluateOnNewDocument",
@@ -292,21 +405,114 @@ pub(super) struct Runtime {
     browser: Option<String>,
     sessions: HashMap<String, Session>,
     revision: u64,
+    effects_patch: Option<String>,
 }
 impl Runtime {
+    pub(super) fn video_playback(
+        &mut self,
+        theme: &str,
+        seek: Option<&super::VideoSeek>,
+    ) -> Result<Option<super::VideoPlayback>> {
+        let expression = super::playback::expression(theme, seek)?;
+        let mut playback = None;
+        for session in self
+            .sessions
+            .values_mut()
+            .filter(|session| session.applied && !session.broken)
+        {
+            match session.evaluate_with_timeout(&expression, Duration::from_millis(750)) {
+                Ok(value) => {
+                    if let Some(current) = super::VideoPlayback::from_value(value) {
+                        playback = Some(current);
+                    }
+                }
+                Err(error) => {
+                    session.applied = false;
+                    session.broken = error.downcast_ref::<tungstenite::Error>().is_some()
+                        || error.downcast_ref::<std::io::Error>().is_some();
+                }
+            }
+        }
+        Ok(playback)
+    }
+
     pub(super) fn new() -> Self {
         Self {
             port: None,
             browser: None,
             sessions: HashMap::new(),
             revision: 0,
+            effects_patch: None,
         }
     }
     pub(super) fn replace(&mut self, script: &str) -> Result<ThemeStatus> {
+        self.replace_controlled(script, None)
+    }
+    pub(super) fn replace_controlled(
+        &mut self,
+        script: &str,
+        control: Option<&super::VideoApply>,
+    ) -> Result<ThemeStatus> {
+        self.effects_patch = None;
         self.revision += 1;
-        self.refresh(script)
+        let result = self.refresh_controlled(script, control);
+        if let Some(control) = control {
+            let result = result.and_then(|status| control.finish().map(|_| status));
+            if control.cancelled() {
+                for session in self.sessions.values_mut() {
+                    if session.evaluate(super::video_apply::CANCEL).ok() == Some(json!(true)) {
+                        let _ = session.evaluate(payload::CLEANUP);
+                    }
+                }
+                return Err(super::VideoApplyCancelled.into());
+            }
+            return result;
+        }
+        result
     }
     pub(super) fn refresh(&mut self, script: &str) -> Result<ThemeStatus> {
+        self.refresh_controlled(script, None)
+    }
+    pub(super) fn update_effects(&mut self, script: &str) -> Result<ThemeStatus> {
+        self.effects_patch = payload::effects_patch(script);
+        // Existing healthy sockets already belong to the validated browser.
+        // Avoid process/port discovery for each slider release; the periodic
+        // refresh still discovers new windows and repairs lost connections.
+        if !self.sessions.is_empty()
+            && self
+                .sessions
+                .values()
+                .all(|session| session.applied && !session.broken)
+        {
+            let mut applied = 0;
+            for session in self.sessions.values_mut() {
+                match session.apply(script, self.revision, self.effects_patch.as_deref()) {
+                    Ok(true) => applied += 1,
+                    result => {
+                        session.applied = false;
+                        if let Err(error) = result {
+                            session.broken = error.downcast_ref::<tungstenite::Error>().is_some()
+                                || error.downcast_ref::<std::io::Error>().is_some();
+                        }
+                        applied = 0;
+                        break;
+                    }
+                }
+            }
+            if applied > 0 {
+                return Ok(ThemeStatus::Applied(applied));
+            }
+        }
+        self.refresh(script)
+    }
+    fn refresh_controlled(
+        &mut self,
+        script: &str,
+        control: Option<&super::VideoApply>,
+    ) -> Result<ThemeStatus> {
+        if let Some(control) = control {
+            control.check()?;
+        }
         let Some((port, version)) = discover(self.port)? else {
             // Preserve existing sockets and script IDs across temporary failures
             // so Off can still remove a previously installed theme.
@@ -335,6 +541,9 @@ impl Runtime {
         let mut failure = None;
         let mut applied = 0;
         for target in targets {
+            if let Some(control) = control {
+                control.check()?;
+            }
             let Some(id) = target["id"].as_str() else {
                 continue;
             };
@@ -361,11 +570,23 @@ impl Runtime {
                     self.sessions.insert(id.to_string(), session);
                 }
                 let session = self.sessions.get_mut(id).unwrap();
-                session.apply(script, self.revision)
+                if session.broken {
+                    session.reconnect()?;
+                }
+                if control.is_some() {
+                    session.evaluate(super::video_apply::BEGIN)?;
+                }
+                session.control = control.cloned();
+                let result = session.apply(script, self.revision, self.effects_patch.as_deref());
+                session.control = None;
+                result
             })();
             if let Ok(true) = attempt {
                 applied += 1;
             } else if let Err(error) = attempt {
+                if error.is::<super::VideoApplyCancelled>() {
+                    return Err(error);
+                }
                 // Navigation can destroy an execution context while it is being
                 // queried. Give the real renderer time to become ready first.
                 let message = error.to_string();
@@ -416,6 +637,16 @@ impl Runtime {
             ThemeStatus::WaitingForWindow
         })
     }
+    pub(super) fn finish_video_operation(&mut self) {
+        for session in self.sessions.values_mut() {
+            let _ = session.evaluate(super::video_apply::FINISH);
+        }
+    }
+    pub(super) fn prepare_video_rollback(&mut self) {
+        for session in self.sessions.values_mut() {
+            let _ = session.evaluate(super::video_apply::RESTORE);
+        }
+    }
     pub(super) fn clear(&mut self) -> Result<()> {
         let mut failures = Vec::new();
         for session in self.sessions.values_mut() {
@@ -431,6 +662,22 @@ impl Runtime {
                 crate::tr!("cdp.the_theme_worker_stopped_but_the_theme_could_not"; arg0 = failures.join("；"))
             );
         }
+    }
+
+    pub(super) fn discard_failed_update(&mut self) {
+        for session in self.sessions.values_mut() {
+            if session.applied || session.generation.is_some() {
+                let _ = session.clear();
+            } else if let Some(id) = session.script_id.take() {
+                // A failed preflight has not installed our renderer. Remove
+                // its startup registration without clearing the existing page.
+                let _ = session.call(
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    json!({"identifier": id}),
+                );
+            }
+        }
+        self.sessions.clear();
     }
 }
 
@@ -701,6 +948,8 @@ mod tests {
                 socket,
                 next_id: 0,
                 script_id: Some("future-script".into()),
+                effects_script_id: None,
+                effects_source: None,
                 applied: true,
                 first_seen: Instant::now(),
                 url,
@@ -708,6 +957,7 @@ mod tests {
                 failure: None,
                 revision: 1,
                 generation: Some("saved-theme".into()),
+                control: None,
             },
         );
         let service = ThemeService::new(state_path.to_owned());
@@ -885,6 +1135,8 @@ mod tests {
             socket,
             next_id: 0,
             script_id: None,
+            effects_script_id: None,
+            effects_source: None,
             applied: false,
             first_seen: Instant::now(),
             url: format!("ws://{address}/devtools/page/test"),
@@ -892,14 +1144,245 @@ mod tests {
             failure: None,
             revision: 0,
             generation: None,
+            control: None,
         };
-        assert!(session.apply("first-theme", 1).unwrap());
-        assert!(session.apply("first-theme", 1).unwrap());
-        assert!(session.apply("second-theme", 2).unwrap());
+        assert!(session.apply("first-theme", 1, None).unwrap());
+        assert!(session.apply("first-theme", 1, None).unwrap());
+        assert!(session.apply("second-theme", 2, None).unwrap());
         session.clear().unwrap();
         let (registrations, executions) = server.join().unwrap();
         assert_eq!(registrations, 2);
         assert_eq!(executions, ["first-theme", "second-theme"]);
+    }
+
+    #[test]
+    fn effects_register_small_overrides_and_only_reapply_if_the_renderer_was_lost() {
+        use std::{net::TcpListener, thread};
+        for lost_renderer in [false, true] {
+            for switch_theme in [false, true] {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = thread::spawn(move || {
+                    let (stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut socket = tungstenite::accept(stream).unwrap();
+                    let mut generation = None;
+                    let mut registered = HashMap::new();
+                    let mut registrations = Vec::new();
+                    let mut executions = Vec::new();
+                    loop {
+                        let Message::Text(message) = socket.read().unwrap() else {
+                            panic!("expected request")
+                        };
+                        let request: Value = serde_json::from_str(&message).unwrap();
+                        let expression = request["params"]["expression"].as_str().unwrap_or("");
+                        let result = match request["method"].as_str().unwrap() {
+                            "Page.addScriptToEvaluateOnNewDocument" => {
+                                let source =
+                                    request["params"]["source"].as_str().unwrap().to_owned();
+                                registrations.push(source.clone());
+                                let id = format!("script-{}", registrations.len());
+                                registered.insert(id.clone(), source);
+                                assert!(
+                                    registered.len() <= 2,
+                                    "Retain at most a base payload and one small override"
+                                );
+                                json!({"identifier": id})
+                            }
+                            "Page.removeScriptToEvaluateOnNewDocument" => {
+                                assert!(
+                                    registered
+                                        .remove(request["params"]["identifier"].as_str().unwrap())
+                                        .is_some()
+                                );
+                                json!({})
+                            }
+                            "Runtime.evaluate" if expression == PROBE => {
+                                json!({"result": {"value": {"codex": true, "active": generation.is_some(), "revision": generation}}})
+                            }
+                            "Runtime.evaluate" => {
+                                let value = match expression {
+                                    "theme-one" | "theme-latest" | "theme-two" => {
+                                        executions.push(expression.to_owned());
+                                        generation = Some(if expression == "theme-two" {
+                                            "second"
+                                        } else {
+                                            "first"
+                                        });
+                                        json!({"installed": true, "revision": generation})
+                                    }
+                                    "effects-one" | "effects-two" => {
+                                        executions.push(expression.to_owned());
+                                        if lost_renderer && expression == "effects-one" {
+                                            generation = None;
+                                        }
+                                        json!(generation.is_some())
+                                    }
+                                    _ => json!(true),
+                                };
+                                json!({"result": {"value": value}})
+                            }
+                            _ => json!({}),
+                        };
+                        socket
+                            .send(Message::Text(
+                                json!({"id": request["id"], "result": result})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .unwrap();
+                        if expression == payload::CLEANUP {
+                            break;
+                        }
+                    }
+                    assert!(
+                        registered.is_empty(),
+                        "Off removes both base and override registrations"
+                    );
+                    (registrations, executions)
+                });
+                let stream = TcpStream::connect(address).unwrap();
+                let (socket, _) =
+                    tungstenite::client(format!("ws://{address}/devtools/page/test"), stream)
+                        .unwrap();
+                let mut session = Session {
+                    port: address.port(),
+                    socket,
+                    next_id: 0,
+                    script_id: None,
+                    effects_script_id: None,
+                    effects_source: None,
+                    applied: false,
+                    first_seen: Instant::now(),
+                    url: format!("ws://{address}/devtools/page/test"),
+                    broken: false,
+                    failure: None,
+                    revision: 0,
+                    generation: None,
+                    control: None,
+                };
+                assert!(session.apply("theme-one", 1, None).unwrap());
+                assert!(
+                    session
+                        .apply("theme-latest", 1, Some("effects-one"))
+                        .unwrap()
+                );
+                assert!(
+                    session
+                        .apply("theme-latest", 1, Some("effects-one"))
+                        .unwrap()
+                );
+                assert!(
+                    session
+                        .apply("theme-latest", 1, Some("effects-two"))
+                        .unwrap()
+                );
+                if switch_theme {
+                    assert!(session.apply("theme-two", 2, None).unwrap());
+                }
+                session.clear().unwrap();
+                let (registrations, executions) = server.join().unwrap();
+                let mut expected = vec!["theme-one", "effects-one"];
+                if lost_renderer {
+                    expected.push("theme-latest");
+                }
+                expected.push("effects-two");
+                if switch_theme {
+                    expected.push("theme-two");
+                }
+                assert_eq!(executions, expected);
+                assert_eq!(
+                    &registrations[..3],
+                    ["theme-one", "effects-one", "effects-two"]
+                );
+                assert_eq!(registrations.len(), if switch_theme { 4 } else { 3 });
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_a_pending_evaluation_aborts_and_drains_it_before_socket_reuse() {
+        use std::{net::TcpListener, thread};
+        let control = super::super::VideoApply::default();
+        let remote_control = control.clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let request = |socket: &mut WebSocket<TcpStream>| -> Value {
+                let Message::Text(text) = socket.read().unwrap() else {
+                    panic!("expected CDP request")
+                };
+                serde_json::from_str(&text).unwrap()
+            };
+            let pending = request(&mut socket);
+            remote_control.cancel();
+            let cancel = request(&mut socket);
+            assert_eq!(
+                cancel["params"]["expression"],
+                super::super::video_apply::CANCEL
+            );
+            // Acknowledgements can arrive out of order.
+            socket
+                .send(Message::Text(
+                    json!({"id":cancel["id"],"result":{"result":{"value":false}}})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+            socket
+                .send(Message::Text(
+                    json!({"id":pending["id"],"result":{"exceptionDetails":{"text":"cancelled"}}})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+            let next = request(&mut socket);
+            assert_eq!(next["params"]["expression"], "after_cancel");
+            socket
+                .send(Message::Text(
+                    json!({"id":next["id"],"result":{"result":{"value":true}}})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let (socket, _) =
+            tungstenite::client(format!("ws://{address}/devtools/page/test"), stream).unwrap();
+        let mut session = Session {
+            port: address.port(),
+            socket,
+            next_id: 0,
+            script_id: None,
+            applied: false,
+            effects_script_id: None,
+            effects_source: None,
+            first_seen: Instant::now(),
+            url: format!("ws://{address}/devtools/page/test"),
+            broken: false,
+            failure: None,
+            revision: 0,
+            generation: None,
+            control: Some(control),
+        };
+        let started = Instant::now();
+        assert!(
+            session
+                .evaluate("await_video_decode")
+                .unwrap_err()
+                .is::<super::super::VideoApplyCancelled>()
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        session.control = None;
+        assert_eq!(session.evaluate("after_cancel").unwrap(), json!(true));
+        server.join().unwrap();
     }
 
     #[test]
@@ -1185,6 +1668,8 @@ mod tests {
             socket,
             next_id: 0,
             script_id: None,
+            effects_script_id: None,
+            effects_source: None,
             applied: false,
             first_seen: Instant::now(),
             url: format!("ws://{address}/devtools/page/test"),
@@ -1192,6 +1677,7 @@ mod tests {
             failure: None,
             revision: 0,
             generation: None,
+            control: None,
         };
         session.install("test script").unwrap();
         assert!(

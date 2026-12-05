@@ -12,6 +12,7 @@ assets::icon_assets!(
         FolderClock,
         Image,
         LayoutGrid,
+        LocateFixed,
         List,
         SlidersHorizontal,
         Trash,
@@ -54,5 +55,17 @@ impl AssetSource for AppAssets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::assets::IconName;
+
+    #[test]
+    fn locate_icon_is_bundled() {
+        let bytes = AppAssets.load(IconName::LocateFixed.path().as_ref()).unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
     }
 }

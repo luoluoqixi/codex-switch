@@ -3,6 +3,23 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder;
 
 impl Switcher {
+    pub(super) fn refresh_current_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.loaded || self.operation_pending() || self.prompt_open {
+            return;
+        }
+        match self.main_panel {
+            MainPanel::Profiles => self.run(Operation::Refresh, window, cx),
+            MainPanel::Themes => {
+                if self.theme_ui.media.mode == crate::media_library::MediaMode::Themes {
+                    self.refresh_themes(cx);
+                } else {
+                    self.invalidate_media();
+                    self.refresh_media(cx);
+                }
+            }
+        }
+    }
+
     pub(crate) fn close_chatgpt_from_tray(&mut self, cx: &mut Context<Self>) {
         if !self.loaded || self.operation_pending() { return; }
         self.busy = true;
@@ -190,16 +207,16 @@ impl Switcher {
                 Button::new("refresh")
                     .ghost()
                     .icon(IconName::RefreshCw)
-                    .accessibility_label(crate::tr!("desktop_controls.refresh_profiles"))
+                    .accessibility_label(crate::tr!("desktop_controls.refresh_current_panel"))
                     .tooltip(if cfg!(target_os = "macos") {
-                        crate::tr!("desktop_controls.refresh_profiles_r_f5")
+                        crate::tr!("desktop_controls.refresh_current_panel_r_f5")
                     } else {
-                        crate::tr!("desktop_controls.refresh_profiles_ctrl_r_f5")
+                        crate::tr!("desktop_controls.refresh_current_panel_ctrl_r_f5")
                     })
                     .disabled(self.busy || self.prompt_open)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if !this.prompt_open {
-                            this.run(Operation::Refresh, window, cx);
+                            this.refresh_current_panel(window, cx);
                         }
                     })),
             )

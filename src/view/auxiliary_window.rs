@@ -162,11 +162,7 @@ pub(super) fn open_auxiliary_window_at(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         window_min_size: Some(minimum_size),
-        titlebar: Some(TitlebarOptions {
-            title: Some(kind.title().into()),
-            ..Default::default()
-        }),
-        ..Default::default()
+        ..crate::window_chrome::options(kind.title())
     };
     let settings = owner.read(cx).snapshot.settings.clone();
     let child_owner = owner.clone();
@@ -567,6 +563,12 @@ impl Render for AuxiliaryWindow {
             }))
             .on_action(cx.listener(|this, _: &CloseAuxiliary, window, cx| {
                 this.request_close(false, window, cx)
+            }))
+            .children((!self.kind.is_dialog()).then(|| {
+                crate::window_chrome::title_bar(self.kind.title())
+                    .on_close_window(cx.listener(|this, _, window, cx| {
+                        this.request_close(false, window, cx);
+                    }))
             }))
             .child(body)
             .children((!self.error.is_empty()).then(|| {

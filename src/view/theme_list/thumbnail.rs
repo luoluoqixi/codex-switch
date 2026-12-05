@@ -40,7 +40,7 @@ impl Asset for ThemeThumbnail {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         // Asset loading runs on GPUI's background executor. Cache only the small,
         // static preview, even when the original wallpaper is large or animated.
-        async move { decode(&source.preview.read_bytes()?, source.size).map(Arc::new) }
+        async move { decode(&source.preview.thumbnail_bytes()?, source.size).map(Arc::new) }
     }
 }
 
@@ -69,11 +69,11 @@ fn decode(bytes: &[u8], size: PreviewSize) -> Result<RenderImage, ImageCacheErro
     Ok(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
-pub(super) fn render(preview: Option<&ThemePreview>, size: Rems, cx: &App) -> impl IntoElement {
+pub(in crate::view) fn render(preview: Option<&ThemePreview>, size: Rems, cx: &App) -> impl IntoElement {
     render_preview(preview, PreviewSize::List, cx).size(size)
 }
 
-pub(super) fn render_grid(preview: Option<&ThemePreview>, cx: &App) -> impl IntoElement {
+pub(in crate::view) fn render_grid(preview: Option<&ThemePreview>, cx: &App) -> impl IntoElement {
     render_preview(preview, PreviewSize::Grid, cx).size_full()
 }
 

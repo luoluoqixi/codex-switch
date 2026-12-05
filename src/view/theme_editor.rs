@@ -97,11 +97,7 @@ fn open_editor(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             window_min_size: Some(size(px(580.), px(460.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(crate::tr!("theme_panel.edit").into()),
-                ..Default::default()
-            }),
-            ..Default::default()
+            ..crate::window_chrome::options(crate::tr!("theme_panel.edit"))
         },
         cx,
         move |window, cx| cx.new(|cx| ThemeEditor::new(child_owner, original, window, cx)),
@@ -829,6 +825,12 @@ impl Render for ThemeEditor {
             .on_action(cx.listener(|this, _: &SaveTheme, window, cx| this.save(window, cx)))
             .on_action(
                 cx.listener(|this, _: &CloseAuxiliary, window, cx| this.request_close(window, cx)),
+            )
+            .child(
+                crate::window_chrome::title_bar(crate::tr!("theme_panel.edit"))
+                    .on_close_window(cx.listener(|this, _, window, cx| {
+                        this.request_close(window, cx);
+                    })),
             )
             .child(
                 TabBar::new("theme-editor-tabs")

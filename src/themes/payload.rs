@@ -29,6 +29,10 @@ pub(super) const CLEANUP: &str = r#"(() => {
   window.__CODEX_SWITCH_THEME_GENERATION__ = 'disabled';
   delete window.__CODEX_DREAM_SKIN_EARLY_APPLIED__;
   const state = window.__CODEX_DREAM_SKIN_STATE__;
+  const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__;
+  try { if (staged?.url) URL.revokeObjectURL(staged.url); } catch {}
+  delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;
+  delete window.__CODEX_SWITCH_EFFECTS__;
   try { state?.cleanup?.(); } catch {}
   const heartbeat = window.__CODEX_DREAM_SKIN_HEARTBEAT__;
   if (heartbeat?.timer) clearInterval(heartbeat.timer);
@@ -100,7 +104,44 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
             "payload.theme_transparency_must_be_between_0_and_100"
         ));
     }
-    let mut theme = read_theme(theme_dir)?;
+    build_source(theme_dir, read_theme(theme_dir)?, effects, None)
+}
+
+pub(super) fn build_image(path: &Path, framing: crate::media_library::Framing, effects: super::Effects) -> Result<String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path)?;
+    anyhow::ensure!(file.metadata()?.len() <= 64 * 1024 * 1024, "Image exceeds 64 MiB");
+    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= 64 * 1024 * 1024, "Image exceeds 64 MiB");
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+    let (width, height) = reader.into_dimensions()?;
+    anyhow::ensure!(u64::from(width) * u64::from(height) <= 64_000_000, "Image exceeds 64 megapixels");
+    // The same bytes are decoded by the renderer preflight before replacing a working background.
+    build_source(path.parent().context("Missing image directory")?, json!({
+        "id": format!("image:{}", path.display()),
+        "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+        "image": path, "appearance": "auto", "wallpaperFraming": framing.json(),
+    }), super::Effects { full_ui: false, ..effects }, Some(&bytes))
+}
+
+pub(super) fn build_video(path: &Path, framing: crate::media_library::Framing, effects: super::Effects) -> Result<String> {
+    let source = super::video_transfer::VideoSource::new(path)?;
+    let mut poster = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]))
+        .write_to(&mut poster, image::ImageFormat::Png)?;
+    let script = build_source(path.parent().context("Missing video directory")?, json!({
+        "id": format!("video:{}", path.display()),
+        "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+        "image": format!("data:image/png;base64,{}", STANDARD.encode(poster.into_inner())),
+        "appearance": "auto", "wallpaperFraming": framing.json(),
+        "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
+            "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.},
+    }), super::Effects { full_ui: false, ..effects }, None)?;
+    Ok(format!("{}{script}", source.header()?))
+}
+
+fn build_source(theme_dir: &Path, mut theme: Value, effects: super::Effects, image_bytes: Option<&[u8]>) -> Result<String> {
     if !theme.is_object() {
         bail!(
             crate::tr!("payload.the_theme_configuration_root_must_be_a_json_object"; arg0 = theme_dir.display())
@@ -119,21 +160,26 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
     let art_data = if image.starts_with("data:image/") {
         image.to_owned()
     } else {
-        let path = theme_dir.join(image.replace('\\', "/"));
-        let bytes = fs::read(&path)
-            .with_context(|| crate::tr!("payload.could_not_read_the_background_image_for_theme"; name = name, arg0 = path.display()))?;
+        let path = if Path::new(image).is_absolute() { Path::new(image).to_owned() }
+            else { theme_dir.join(image.replace('\\', "/")) };
+        let file_bytes;
+        let bytes = if let Some(bytes) = image_bytes { bytes } else {
+            file_bytes = fs::read(&path)
+                .with_context(|| crate::tr!("payload.could_not_read_the_background_image_for_theme"; name = name, arg0 = path.display()))?;
+            &file_bytes
+        };
         if bytes.is_empty() {
             bail!(
                 crate::tr!("payload.the_background_image_for_theme_is_empty"; name = name, arg0 = path.display())
             );
         }
-        if let Some(metadata) = image_metadata(&bytes) {
+        if let Some(metadata) = image_metadata(bytes) {
             theme["artMetadata"] = metadata;
         }
-        theme["artKey"] = Value::String(hash(&bytes));
+        theme["artKey"] = Value::String(hash(bytes));
         format!(
             "data:{};base64,{}",
-            mime(&path, &bytes),
+            mime(&path, bytes),
             STANDARD.encode(bytes)
         )
     };
@@ -189,19 +235,30 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
             .as_nanos(),
         GENERATION.fetch_add(1, Ordering::Relaxed)
     );
+    let local_video = theme["media"]["localFile"] == true;
+    let config_json = serde_json::to_string(&theme)?;
+    let video_url = if local_video { "config.media.fileUrl = _codexSwitchVideoUrl;" } else { "" };
+    let config = format!("(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()");
+    let effect_defaults = json!({
+        "generation": generation, "userTransparency": effects.transparency,
+        "opacity": f64::from(effects.wallpaper_reveal) / 100.,
+    });
+    // Reusing a live player must not retain outdated renderer closures after an upgrade.
+    let style_revision = format!("{:x}", Sha256::new()
+        .chain_update(RENDERER.as_bytes()).chain_update(css.as_bytes()).finalize());
     let replacements = [
         ("__DREAM_SKIN_CSS_JSON__", serde_json::to_string(&css)?),
         // Refer to the outer argument instead of duplicating image data in
         // the preflight decoder and renderer within every CDP payload.
         ("__DREAM_SKIN_ART_JSON__", "_codexSwitchArtData".to_owned()),
-        ("__DREAM_SKIN_THEME_JSON__", serde_json::to_string(&theme)?),
+        ("__DREAM_SKIN_THEME_JSON__", config),
         (
             "__DREAM_SKIN_VERSION_JSON__",
             json!("codex-switch/dynamic-skin-1.9.2").to_string(),
         ),
         (
             "__DREAM_SKIN_STYLE_REVISION_JSON__",
-            serde_json::to_string(&hash(css.as_bytes()))?,
+            serde_json::to_string(&style_revision)?,
         ),
         (
             "__DREAM_SKIN_PAYLOAD_REVISION_JSON__",
@@ -228,13 +285,100 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
     payload.push_str(rest);
     // Decode failures must surface during Apply, instead of the upstream
     // renderer's silent fallback. CDP evaluates this with awaitPromise=true.
-    Ok(format!(
-        "(async (_codexSwitchArtData) => {{ const route = new URLSearchParams(location.search).get('initialRoute') || ''; if (location.protocol !== 'app:' || location.pathname.endsWith('/avatar-overlay-composition-surface.html') || route.startsWith('/avatar-overlay')) return {{installed: false, excluded: true}}; const generation = {}; window.__CODEX_SWITCH_THEME_GENERATION__ = generation; const picture = new Image(); picture.src = _codexSwitchArtData; try {{ await picture.decode(); }} catch (_) {{ throw new Error({}); }} if (window.__CODEX_SWITCH_THEME_GENERATION__ !== generation) return {{installed: false, cancelled: true}}; return ({payload}); }})({})",
+    let preflight = if local_video {
+        // Decode a frame before replacing a working background. A bounded load
+        // reports unsupported codecs instead of silently applying a blank layer.
+        format!(r#"const operation = window.__CODEX_SWITCH_VIDEO_APPLY__?.restoring ? null : window.__CODEX_SWITCH_VIDEO_APPLY__;
+        if (operation?.cancelled) return {{installed: false, cancelled: true}};
+        if (operation) operation.generation = generation;
+        if (!window.__CODEX_DREAM_SKIN_STATE__?.canUpdateLocalVideo?.({config_json})) {{
+        const video = document.createElement('video'); video.muted = true; video.preload = 'auto';
+        try {{ await new Promise((resolve, reject) => {{
+          const timer = setTimeout(() => finish(new Error({message})), 12000);
+          const finish = error => {{ clearTimeout(timer); video.onloadeddata = null; video.onerror = null; error ? reject(error) : resolve(); }};
+          if (operation) operation.abort = () => finish(new Error('Video apply cancelled'));
+          video.onloadeddata = () => finish(); video.onerror = () => finish(new Error({message}));
+          video.src = _codexSwitchVideoUrl; video.load();
+        }}); }} finally {{ if (operation) operation.abort = null; video.pause(); video.removeAttribute('src'); video.load(); }}
+        }}"#,
+            message = serde_json::to_string(crate::tr!("media.video_decode_failed"))?)
+    } else {
+        format!("const picture = new Image(); picture.src = _codexSwitchArtData; try {{ await picture.decode(); }} catch (_) {{ throw new Error({}); }}",
+            serde_json::to_string(&crate::tr!("payload.could_not_decode_the_background_image_for_theme_check"; name = name))?)
+    };
+    let media_guard = if local_video {
+        "const _codexSwitchVideoUrl = window.__CODEX_SWITCH_VIDEO_TRANSFER__?.url; if (!_codexSwitchVideoUrl) return {installed: false, waitingForMedia: true};"
+    } else { "" };
+    let mut script = format!(
+        "(async (_codexSwitchArtData, _codexSwitchEffects) => {{ const route = new URLSearchParams(location.search).get('initialRoute') || ''; if (location.protocol !== 'app:' || location.pathname.endsWith('/avatar-overlay-composition-surface.html') || route.startsWith('/avatar-overlay')) return {{installed: false, excluded: true}}; {media_guard} const generation = {}; window.__CODEX_SWITCH_THEME_GENERATION__ = generation; {preflight} if (window.__CODEX_SWITCH_THEME_GENERATION__ !== generation) return {{installed: false, cancelled: true}}; return ({payload}); }})({}, /*codex-switch-effects*/{effect_defaults})",
         serde_json::to_string(&generation)?,
-        serde_json::to_string(
-            &crate::tr!("payload.could_not_decode_the_background_image_for_theme_check"; name = name)
-        )?,
         serde_json::to_string(&art_data)?,
+    );
+    if local_video {
+        // The renderer owns a successful Blob URL; failed/cancelled preflights
+        // release their staged URL without touching the existing wallpaper.
+        let playback_error = serde_json::to_string(crate::tr!("media.video_sound_failed"))?;
+        script = format!(r#"({script}).then(async result => {{
+          try {{
+            const state = window.__CODEX_DREAM_SKIN_STATE__;
+            if (result?.installed && state?.config?.muted === false && state.playbackReady) {{
+              let timer;
+              const operation = window.__CODEX_SWITCH_VIDEO_APPLY__;
+              try {{
+                const played = await Promise.race([state.playbackReady, new Promise(resolve => {{
+                  timer = setTimeout(() => resolve(false), 12000);
+                  if (operation) {{ operation.abort = () => resolve(false); if (operation.cancelled) resolve(false); }}
+                }})]);
+                if (!played) {{
+                  if (!result.updated && window.__CODEX_DREAM_SKIN_STATE__ === state) state.cleanup?.();
+                  throw new Error({playback_error});
+                }}
+              }} finally {{ clearTimeout(timer); if (operation) operation.abort = null; }}
+            }}
+            return result;
+          }} finally {{
+            const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__;
+            if (staged?.url && window.__CODEX_DREAM_SKIN_STATE__?.mediaUrl !== staged.url) URL.revokeObjectURL(staged.url);
+            delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;
+          }}
+        }}, error => {{ const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; throw error; }})"#);
+    }
+    Ok(script)
+}
+
+// This final argument is generated after all author content. Parsing the JSON
+// boundary avoids interpreting user CSS, names or template-looking strings.
+fn effects_argument(script: &str) -> Option<(std::ops::Range<usize>, Value)> {
+    const MARKER: &str = "/*codex-switch-effects*/";
+    let start = script.rfind(MARKER)? + MARKER.len();
+    let mut values = serde_json::Deserializer::from_str(&script[start..]).into_iter::<Value>();
+    let value = values.next()?.ok()?;
+    Some((start..start + values.byte_offset(), value))
+}
+
+pub(super) fn update_effects(script: &str, effects: super::Effects) -> Option<String> {
+    let (range, mut value) = effects_argument(script)?;
+    value["userTransparency"] = json!(effects.transparency);
+    value["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
+    Some(format!(
+        "{}{}{}",
+        &script[..range.start],
+        value,
+        &script[range.end..]
+    ))
+}
+
+pub(super) fn effects_patch(script: &str) -> Option<String> {
+    let (_, value) = effects_argument(script)?;
+    Some(format!(
+        r#"(() => {{
+      const route = new URLSearchParams(location.search).get('initialRoute') || '';
+      if (location.protocol !== 'app:' || location.pathname.endsWith('/avatar-overlay-composition-surface.html') || route.startsWith('/avatar-overlay')) return false;
+      const effects = {value};
+      window.__CODEX_SWITCH_EFFECTS__ = effects;
+      const state = window.__CODEX_DREAM_SKIN_STATE__;
+      return state?.revision === effects.generation && state.updateEffects?.(effects) === true;
+    }})()"#
     ))
 }
 
@@ -755,6 +899,7 @@ mod tests {
                         transparency,
                         wallpaper_reveal,
                         full_ui,
+                        ..super::super::Effects::default()
                     },
                 )
                 .unwrap();
