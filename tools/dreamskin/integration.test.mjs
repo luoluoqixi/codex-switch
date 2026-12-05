@@ -103,6 +103,7 @@ export async function runIntegrationTests(assetRoot) {
     await evaluate('(async () => { const generation = "edit"; const _codexSwitchVideoUrl = "blob:staged"; ' + preflight + '; return true; })()');
     assert.equal(f.videoElements.length, 1, 'Parameter changes skip the temporary decode player');
     for (const [index, changes] of [
+      { wallpaperFraming: { mode: 'contain', zoom: 1.6, x: 0.25, y: 0.8, flipHorizontal: true } },
       { wallpaperFraming: { mode: 'contain', zoom: 1.6, x: 0.25, y: 0.8 } },
       { userTransparency: 65, media: { opacity: 0.4 } },
       { media: { muted: false, volume: 0.35 } },
@@ -137,9 +138,12 @@ export async function runIntegrationTests(assetRoot) {
       assert.equal(f.observers.length, observers, 'Edits keep existing observers and stylesheet ownership');
       assert.ok(f.revoked.includes(`blob:staged-${index}`), 'Unused staged URLs are released');
       if (changes.wallpaperFraming) {
+        const flipped = changes.wallpaperFraming.flipHorizontal === true;
         assert.equal(f.rootStyle.values.get('--dream-wallpaper-fit'), 'contain');
-        assert.equal(f.rootStyle.values.get('--dream-wallpaper-position'), '25% 80%');
+        assert.equal(f.rootStyle.values.get('--dream-wallpaper-position'), flipped ? '75% 80%' : '25% 80%');
         assert.equal(f.rootStyle.values.get('--dream-wallpaper-zoom'), '1.6');
+        assert.equal(f.attrs.get('data-dream-wallpaper-flip'), flipped ? 'video' : undefined);
+        assert.equal(f.rootStyle.values.get('--dream-wallpaper-flip-shift'), flipped ? '-50%' : undefined);
       }
       if (changes.userTransparency) {
         assert.equal(Number(f.rootStyle.values.get('--ds-user-surface-alpha')), 0.35);

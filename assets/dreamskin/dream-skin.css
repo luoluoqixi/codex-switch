@@ -1571,6 +1571,10 @@ html[data-dream-skin="active"][data-dream-ui="full"] [data-local-conversation-fi
   pointer-events: none;
 }
 
+html[data-dream-wallpaper-flip="video"] #codex-dream-skin-media {
+  transform: translateX(var(--dream-wallpaper-flip-shift, 0%)) scaleX(-1) scale(var(--dream-wallpaper-zoom, 1));
+}
+
 html[data-dream-skin="active"]:has(#codex-dream-skin-media) body {
   background-image: none !important;
   background-color: transparent !important;
@@ -1581,12 +1585,29 @@ html[data-dream-skin="active"]:has(#codex-dream-skin-media) body {
    and the fixed media layer below carries the wallpaper instead. Only the
    surface-transparency rules above turn official paint clear; colors,
    borders, fonts and layout stay native. */
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before,
 html[data-dream-skin="active"][data-dream-ui="wallpaper-only"] body {
   background-image: var(--dream-wallpaper-veil), var(--dream-skin-art, none) !important;
   background-position: center, var(--dream-wallpaper-position, center) !important;
   background-size: 100% 100%, var(--dream-wallpaper-image-size, cover) !important;
   background-repeat: no-repeat !important;
   background-attachment: fixed !important;
+}
+
+/* Mirror only the wallpaper painter, never the Codex window contents. */
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body {
+  background-image: none !important;
+  isolation: isolate;
+}
+
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-attachment: scroll !important;
+  transform: scaleX(-1);
+  pointer-events: none;
 }
 
 /* The embedded messaging page paints its own canvas, independently of the

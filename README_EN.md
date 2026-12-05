@@ -71,7 +71,7 @@ The theme editor provides basic parameters, JSON/CSS editing, a folder shortcut,
 
 ### Thumbnail cache
 
-All four libraries generate previews in the background as needed, with separate `themes`, `images`, `videos`, and `wallpaper-engine` caches. Images are proportionally reduced to fit 480 × 320; changing card size does not regenerate them. Video previews depend on platform thumbnail providers, with placeholders when no decoder is available.
+Themes, images, and videos cache previews on disk as needed. Images are reduced to fit 480 × 320; changing the card size does not regenerate them. Video previews use platform thumbnail providers and show a placeholder when no decoder is available. Wallpaper Engine reads project previews directly without a disk cache. GIF previews play automatically by default; change this to hover-only in Settings → Media.
 
 Rebuild thumbnails clears and regenerates the current library’s cache. Settings can open the cache folder, clear all thumbnail caches, or calculate disk usage. Cache operations preserve originals; cleared previews regenerate as you browse.
 

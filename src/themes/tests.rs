@@ -755,7 +755,7 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     let (scripts, reject) = fake_worker(&service);
     service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
     service.set_effects(45, 80, true).unwrap();
-    let framing = Framing { contain: false, zoom: 1.5, x: 0.25, y: 0.75 };
+    let framing = Framing { flip_horizontal: true, zoom: 1.5, x: 0.25, y: 0.75, ..Framing::default() };
     service.apply_image(source.clone(), framing).unwrap();
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.image.as_ref(), Some(&source));
@@ -779,6 +779,7 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     assert_eq!(snapshot.image.as_ref(), Some(&source));
     assert!(snapshot.full_ui);
     assert!(restored_scripts.lock().unwrap()[0].contains(r#""zoom":1.5"#));
+    assert!(restored_scripts.lock().unwrap()[0].contains(r#""flipHorizontal":true"#));
     let invalid_library = temp.path().join("not-a-directory");
     fs::write(&invalid_library, b"file").unwrap();
     let isolated = restored.snapshot(invalid_library.to_str().unwrap()).unwrap();
@@ -1039,7 +1040,7 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
-    let framing = Framing { contain: true, zoom: 2., x: 0.25, y: 0.75 };
+    let framing = Framing { contain: true, flip_horizontal: true, zoom: 2., x: 0.25, y: 0.75 };
     service.apply_video_source(video.clone(), framing, Some(project.clone())).unwrap();
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(MediaMode::from_selection(snapshot.selected.as_deref()), MediaMode::WallpaperEngine);
@@ -1057,6 +1058,7 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     assert!(script.contains(r#""ui":"wallpaper-only""#));
     assert!(script.contains(r#""mode":"contain""#));
     assert!(script.contains(r#""zoom":2.0"#));
+    assert!(script.contains(r#""flipHorizontal":true"#));
     let before = fs::read(&state).unwrap();
     *reject.lock().unwrap() = true;
     assert!(restored.apply_video(video.clone(), Framing::default()).is_err());

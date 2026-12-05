@@ -1,5 +1,6 @@
 use super::*;
 use crate::media_library::Framing;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -10,6 +11,7 @@ struct ImageAdjustment {
     video: bool,
     project: Option<PathBuf>,
     contain: bool,
+    flip_horizontal: bool,
     x: Entity<SliderState>,
     y: Entity<SliderState>,
     zoom: Entity<SliderState>,
@@ -146,6 +148,7 @@ fn open_adjustment(
                     video,
                     project,
                     contain: framing.contain,
+                    flip_horizontal: framing.flip_horizontal,
                     x,
                     y,
                     zoom,
@@ -215,6 +218,7 @@ impl ImageAdjustment {
     }
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.contain = false;
+        self.flip_horizontal = false;
         for (slider, value) in [(&self.x, 50.), (&self.y, 50.), (&self.zoom, 100.)] {
             slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
         }
@@ -225,6 +229,7 @@ impl ImageAdjustment {
     fn framing(&self, cx: &App) -> Framing {
         Framing {
             contain: self.contain,
+            flip_horizontal: self.flip_horizontal,
             x: self.x.read(cx).value().start() / 100.,
             y: self.y.read(cx).value().start() / 100.,
             zoom: self.zoom.read(cx).value().start() / 100.,
@@ -333,6 +338,16 @@ impl Render for ImageAdjustment {
                                         )),
                                     )
                             }),
+                        )
+                        .child(
+                            Checkbox::new("media-flip-horizontal")
+                                .label(crate::tr!("media.flip_horizontal"))
+                                .checked(self.flip_horizontal)
+                                .on_click(cx.listener(|this, checked, window, cx| {
+                                    this.flip_horizontal = *checked;
+                                    this.save_and_apply(window, cx);
+                                    cx.notify();
+                                })),
                         )
                         .child(
                             div()

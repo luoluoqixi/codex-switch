@@ -21,7 +21,9 @@ impl Switcher {
     }
 
     pub(crate) fn close_chatgpt_from_tray(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded || self.operation_pending() { return; }
+        if !self.loaded || self.operation_pending() {
+            return;
+        }
         self.busy = true;
         let paths = self.snapshot.settings.app_paths();
         let job = cx.background_spawn(async move {
@@ -33,12 +35,13 @@ impl Switcher {
                 this.busy = false;
                 match result {
                     Ok(true) => this.confirm_close_chatgpt_from_tray(cx),
-                    Ok(false) => {},
+                    Ok(false) => {}
                     Err(error) => this.report_shell_error(format!("{error:#}"), cx),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -49,9 +52,10 @@ impl Switcher {
         self.busy = true;
         self.app_revision += 1;
         let paths = self.snapshot.settings.app_paths();
-        let job = cx.background_spawn(async move {
-            desktop::close_if_running(DesktopApp::ChatGpt, &paths)
-        });
+        let job =
+            cx.background_spawn(
+                async move { desktop::close_if_running(DesktopApp::ChatGpt, &paths) },
+            );
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -155,7 +159,7 @@ impl Switcher {
         TabBar::new("main-panels")
             .pill()
             .large()
-            .ml_0()
+            .ml_16()
             .mr_auto()
             .flex_shrink_0()
             .selected_index(match self.main_panel {

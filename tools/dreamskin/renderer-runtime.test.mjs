@@ -1153,6 +1153,16 @@ export async function runRendererRuntimeTest(assetRoot) {
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "25% 0%");
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), "max(200vw, 100vh) auto");
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-zoom"), "2");
+  vm.runInNewContext(framed.payloadFor({
+    ui: "wallpaper-only",
+    artMetadata: { ratio: 2 },
+    wallpaperFraming: { mode: "contain", zoom: 2, x: 0.25, y: 0.75, flipHorizontal: true },
+  }), framed.context);
+  assert.equal(framed.attrs.get("data-dream-wallpaper-flip"), "image");
+  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "75% 75%");
+  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), "min(200vw, 400vh) auto");
+  framed.window.__CODEX_DREAM_SKIN_STATE__.cleanup();
+  assert.equal(framed.attrs.has("data-dream-wallpaper-flip"), false);
   for (const [ratio, zoom, expected] of [
     [0.5, 2, "min(200vw, 100vh) auto"],
     [2, 1.5, "min(150vw, 300vh) auto"],

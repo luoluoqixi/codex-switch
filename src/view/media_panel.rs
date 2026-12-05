@@ -32,6 +32,7 @@ pub(super) struct MediaPanel {
     refresh_again: bool,
     initial_mode_pending: bool,
     cache_busy: bool,
+    hovered_workshop_preview: Option<PathBuf>,
     multi_select: bool,
     checked: BTreeSet<String>,
 }
@@ -51,6 +52,7 @@ impl MediaPanel {
             refresh_again: false,
             initial_mode_pending: true,
             cache_busy: false,
+            hovered_workshop_preview: None,
             multi_select: false,
             checked: BTreeSet::new(),
         }
@@ -83,6 +85,10 @@ impl MediaPanel {
 }
 
 impl Switcher {
+    pub(super) fn clear_workshop_preview_hover(&mut self) {
+        self.theme_ui.media.hovered_workshop_preview = None;
+    }
+
     pub(super) fn thumbnail_cache_cleared(&mut self, cx: &mut Context<Self>) {
         for entry in &mut self.themes.themes {
             if let Some(preview) = &mut entry.preview {
@@ -111,6 +117,7 @@ impl Switcher {
         }
         let mode = MediaMode::from_selection(self.themes.selected.as_deref());
         self.theme_ui.media.mode = mode;
+        self.clear_workshop_preview_hover();
         if let Some(path) = self.themes.media_path() {
             self.theme_ui
                 .media
@@ -127,6 +134,7 @@ impl Switcher {
         let mode = MediaMode::from_selection(Some(&selected));
         self.theme_ui.media.initial_mode_pending = false;
         self.theme_ui.media.mode = mode;
+        self.clear_workshop_preview_hover();
         self.theme_ui.media.multi_select = false;
         self.theme_ui.media.checked.clear();
         if mode == MediaMode::Themes {
@@ -175,6 +183,9 @@ impl Switcher {
             return;
         }
         let mode = self.theme_ui.media.mode;
+        if mode == MediaMode::WallpaperEngine {
+            return;
+        }
         let previews: Vec<_> = if mode == MediaMode::Themes {
             self.themes
                 .themes
@@ -429,6 +440,7 @@ impl Switcher {
                         if let Some(mode) = MediaMode::ALL.get(*ix) {
                             this.theme_ui.media.initial_mode_pending = false;
                             this.theme_ui.media.mode = *mode;
+                            this.clear_workshop_preview_hover();
                             this.theme_ui.media.multi_select = false;
                             this.theme_ui.media.checked.clear();
                             this.invalidate_media();
@@ -577,6 +589,15 @@ impl Switcher {
         let path = entry.path.clone();
         let context_path = path.clone();
         let mode = self.theme_ui.media.mode;
+        let is_workshop_gif = mode == MediaMode::WallpaperEngine
+            && entry.preview.as_ref().is_some_and(|preview| {
+                preview.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+            });
+        let hover_only = self.snapshot.settings.wallpaper_preview_hover_only;
+        let animate_gif = is_workshop_gif
+            && (!hover_only || self.theme_ui.media.hovered_workshop_preview.as_ref() == Some(&path));
+        let hover_path = (is_workshop_gif && hover_only).then(|| path.clone());
+        let row_id = SharedString::from(format!("media-row:{}", path.display()));
         let active = MediaMode::from_selection(self.themes.selected.as_deref()) == mode
             && self.themes.media_path() == Some(path.as_path());
         let can_apply = entry.can_apply(mode);
@@ -624,8 +645,10 @@ impl Switcher {
                     .size_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(theme_list::thumbnail::render_grid(
+                    .child(theme_list::thumbnail::render_media(
                         entry.preview.as_ref(),
+                        None,
+                        animate_gif,
                         cx,
                     ))
                     .child(
@@ -661,9 +684,10 @@ impl Switcher {
                     .px_2()
                     .size_full()
                     .min_w_0()
-                    .child(theme_list::thumbnail::render(
+                    .child(theme_list::thumbnail::render_media(
                         entry.preview.as_ref(),
-                        rems(height - 0.75),
+                        Some(rems(height - 0.75)),
+                        animate_gif,
                         cx,
                     ))
                     .child(
@@ -796,6 +820,7 @@ impl Switcher {
                 menu
             });
         div()
+            .id(row_id)
             .relative()
             .flex()
             .items_center()
@@ -803,6 +828,19 @@ impl Switcher {
             .w_full()
             .min_w_0()
             .h(rems(height))
+            // The card's managed tooltip already owns its hover listener.
+            .when_some(hover_path, |row, path| {
+                row.on_hover(cx.listener(move |this, hovered, _, cx| {
+                    let current = &mut this.theme_ui.media.hovered_workshop_preview;
+                    if *hovered && current.as_ref() != Some(&path) {
+                        *current = Some(path.clone());
+                        cx.notify();
+                    } else if !*hovered && current.as_ref() == Some(&path) {
+                        *current = None;
+                        cx.notify();
+                    }
+                }))
+            })
             .children((multi_select && !grid).then(|| self.render_media_checkbox(entry, cx)))
             .child(card.flex_1())
             .children((multi_select && grid).then(|| {
@@ -875,7 +913,8 @@ impl Switcher {
                     )
                     .child(self.render_theme_sort(cx))
                     .child(self.render_source_button(disabled, cx))
-                    .child(self.render_thumbnail_cache_button(cx)),
+                    .children((mode != MediaMode::WallpaperEngine)
+                        .then(|| self.render_thumbnail_cache_button(cx))),
             )
             .children((!error.is_empty()).then(|| {
                 let detail = error.clone();

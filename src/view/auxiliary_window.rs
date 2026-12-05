@@ -249,9 +249,10 @@ impl AuxiliaryWindow {
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match &self.content {
             WindowContent::Editor(editor) => editor.state.focus_handle(cx),
-            WindowContent::Settings(form) => form.version_limit.focus_handle(cx),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
-            WindowContent::Versions(_) | WindowContent::About => self.focus.clone(),
+            WindowContent::Settings(_) | WindowContent::Versions(_) | WindowContent::About => {
+                self.focus.clone()
+            }
         }
     }
 
@@ -283,8 +284,9 @@ impl AuxiliaryWindow {
         let focus = cx.focus_handle();
         let initial_focus = match &content {
             WindowContent::Editor(editor) => editor.state.focus_handle(cx),
-            WindowContent::Settings(form) => form.version_limit.focus_handle(cx),
-            WindowContent::Versions(_) | WindowContent::About => focus.clone(),
+            WindowContent::Settings(_) | WindowContent::Versions(_) | WindowContent::About => {
+                focus.clone()
+            }
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
         };
         if !kind.is_dialog() {

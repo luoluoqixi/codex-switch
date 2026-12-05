@@ -697,6 +697,11 @@ impl Switcher {
                             .retain(|name| snapshot.profiles.iter().any(|p| &p.key == name));
                         let playback_interval_changed = this.snapshot.settings.video_progress_interval
                             != snapshot.settings.video_progress_interval;
+                        if this.snapshot.settings.wallpaper_preview_hover_only
+                            != snapshot.settings.wallpaper_preview_hover_only
+                        {
+                            this.clear_workshop_preview_hover();
+                        }
                         this.snapshot = snapshot;
                         if playback_interval_changed {
                             this.start_video_playback_monitor(cx);

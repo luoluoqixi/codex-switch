@@ -55,6 +55,7 @@ impl MediaMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Framing {
     pub contain: bool,
+    pub flip_horizontal: bool,
     pub zoom: f32,
     pub x: f32,
     pub y: f32,
@@ -63,6 +64,7 @@ impl Default for Framing {
     fn default() -> Self {
         Self {
             contain: false,
+            flip_horizontal: false,
             zoom: 1.,
             x: 0.5,
             y: 0.5,
@@ -79,6 +81,7 @@ impl Framing {
         };
         Self {
             contain: v["mode"] == "contain",
+            flip_horizontal: v["flipHorizontal"].as_bool().unwrap_or(false),
             zoom: bounded("zoom", 1., 1., 3.),
             x: bounded("x", 0.5, 0., 1.),
             y: bounded("y", 0.5, 0., 1.),
@@ -86,6 +89,7 @@ impl Framing {
     }
     pub(crate) fn json(self) -> Value {
         json!({"mode": if self.contain { "contain" } else { "cover" },
+            "flipHorizontal": self.flip_horizontal,
             "zoom": self.zoom.clamp(1., 3.),
             "x": self.x.clamp(0., 1.),
             "y": self.y.clamp(0., 1.)})
@@ -669,7 +673,7 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
                     .or_else(|| {
                         ["preview.jpg", "preview.png", "preview.gif"]
                             .iter()
-                            .map(|n| path.join(n))
+                            .filter_map(|name| safe_child(&path, name).ok())
                             .find(|p| p.is_file())
                     })
                     .map(|path| ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine));

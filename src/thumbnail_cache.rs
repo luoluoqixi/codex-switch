@@ -122,6 +122,7 @@ pub(crate) fn read(preview: &ThemePreview) -> Result<Vec<u8>> {
 }
 
 fn cached(root: &Path, preview: &ThemePreview) -> Result<Vec<u8>> {
+    ensure!(preview.library() != MediaMode::WallpaperEngine, "Wallpaper Engine uses original previews");
     // Keys include path, metadata, embedded/video source kind, and a format version.
     let key = format!(
         "{:x}",
@@ -205,7 +206,7 @@ fn rebuild_at(root: &Path, mode: MediaMode, previews: &[ThemePreview]) -> Result
     }
     let mut generated = 0;
     let mut failed = 0;
-    for preview in previews.iter().filter(|p| p.library() == mode) {
+    for preview in previews.iter().filter(|p| mode != MediaMode::WallpaperEngine && p.library() == mode) {
         if cached(root, preview).is_ok() {
             generated += 1;
         } else {
@@ -392,6 +393,20 @@ mod tests {
         clear_all_at(root).unwrap();
         assert_eq!(fs::read(root.join("unrelated.txt")).unwrap(), b"keep");
         assert_eq!(usage_at(root).unwrap(), 4);
+    }
+
+    #[test]
+    fn workshop_previews_do_not_generate_disk_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("cache");
+        let original = temp.path().join("preview.png");
+        image::RgbImage::new(20, 10).save(&original).unwrap();
+        let mode = MediaMode::WallpaperEngine;
+        let preview = ThemePreview::from_file(original.clone()).for_library(mode);
+        assert!(cached(&root, &preview).is_err());
+        assert_eq!(rebuild_at(&root, mode, &[preview]).unwrap(), (0, 0));
+        assert!(!root.exists());
+        assert!(original.is_file());
     }
     #[test]
     fn cache_is_small_persistent_and_rebuild_is_isolated() {

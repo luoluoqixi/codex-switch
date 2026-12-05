@@ -77,6 +77,7 @@ pub(crate) struct Settings {
     pub theme_image_directory: String,
     pub theme_video_directory: String,
     pub wallpaper_engine_directory: String,
+    pub wallpaper_preview_hover_only: bool,
     pub launch_at_login: bool,
     pub launch_hidden_to_tray: bool,
     pub exit_on_close: bool,
@@ -96,6 +97,7 @@ impl Default for Settings {
             theme_image_directory: String::new(),
             theme_video_directory: String::new(),
             wallpaper_engine_directory: String::new(),
+            wallpaper_preview_hover_only: false,
             launch_at_login: false,
             launch_hidden_to_tray: false,
             exit_on_close: false,
@@ -144,6 +146,7 @@ impl Settings {
         object.insert("themeImageDirectory".into(), json!(self.theme_image_directory));
         object.insert("themeVideoDirectory".into(), json!(self.theme_video_directory));
         object.insert("wallpaperEngineDirectory".into(), json!(self.wallpaper_engine_directory));
+        object.insert("wallpaperPreviewHoverOnly".into(), json!(self.wallpaper_preview_hover_only));
         object.insert("launchAtLogin".into(), json!(self.launch_at_login));
         object.insert(
             "launchHiddenToTray".into(),
@@ -681,6 +684,7 @@ impl Store {
             theme_image_directory: value["themeImageDirectory"].as_str().unwrap_or_default().into(),
             theme_video_directory: value["themeVideoDirectory"].as_str().unwrap_or_default().into(),
             wallpaper_engine_directory: value["wallpaperEngineDirectory"].as_str().unwrap_or_default().into(),
+            wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"].as_bool().unwrap_or(false),
             launch_at_login: value["launchAtLogin"].as_bool().unwrap_or(false),
             launch_hidden_to_tray: value["launchHiddenToTray"].as_bool().unwrap_or(false),
             exit_on_close: value["exitOnClose"].as_bool().unwrap_or(false),
@@ -1492,6 +1496,8 @@ mod tests {
         let (_directory, store) = fixture();
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
+        fs::write(&path, r#"{"maxVersions":10}"#).unwrap();
+        assert!(!store.settings().unwrap().wallpaper_preview_hover_only);
         for effects in [
             AnimationEffects::Enabled,
             AnimationEffects::Disabled,
@@ -1508,6 +1514,7 @@ mod tests {
                 theme_image_directory: "D:/Pictures".into(),
                 theme_video_directory: "D:/Videos".into(),
                 wallpaper_engine_directory: "D:/SteamLibrary".into(),
+                wallpaper_preview_hover_only: true,
                 launch_at_login: true,
                 launch_hidden_to_tray: true,
                 exit_on_close: true,
@@ -1537,6 +1544,7 @@ mod tests {
             assert_eq!(loaded.theme_image_directory, settings.theme_image_directory);
             assert_eq!(loaded.theme_video_directory, settings.theme_video_directory);
             assert_eq!(loaded.wallpaper_engine_directory, settings.wallpaper_engine_directory);
+            assert!(loaded.wallpaper_preview_hover_only);
             assert!(loaded.launch_at_login);
             assert!(loaded.launch_hidden_to_tray);
             assert!(loaded.exit_on_close);

@@ -88,6 +88,7 @@ fn framing_and_sources_survive_reopening_and_keep_unknown_preferences() {
         y: 0.75,
         zoom: 2.,
         contain: false,
+        flip_horizontal: true,
     };
     let library = MediaLibrary::new(path.clone());
     library
@@ -210,6 +211,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         y: 0.8,
         zoom: 2.,
         contain: false,
+        flip_horizontal: true,
     };
     library
         .save_framing(&fs::canonicalize(&first).unwrap(), frame)

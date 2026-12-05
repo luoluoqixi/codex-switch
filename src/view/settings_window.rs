@@ -7,9 +7,44 @@ use gpui_kit::component::{
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
     switch::Switch,
+    tab::{Tab, TabBar},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Startup,
+    Profiles,
+    Media,
+    Cache,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 5] = [Self::General, Self::Startup, Self::Profiles, Self::Media, Self::Cache];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => crate::tr!("settings_window.tab_general"),
+            Self::Startup => crate::tr!("settings_window.tab_startup"),
+            Self::Profiles => crate::tr!("settings_window.tab_profiles"),
+            Self::Media => crate::tr!("settings_window.tab_media"),
+            Self::Cache => crate::tr!("settings_window.tab_cache"),
+        }
+    }
+
+    fn page_id(self) -> &'static str {
+        match self {
+            Self::General => "settings-page-general",
+            Self::Startup => "settings-page-startup",
+            Self::Profiles => "settings-page-profiles",
+            Self::Media => "settings-page-media",
+            Self::Cache => "settings-page-cache",
+        }
+    }
+}
+
 pub(super) struct SettingsForm {
+    tab: SettingsTab,
     pub(super) version_limit: Entity<InputState>,
     video_progress_interval: Entity<InputState>,
     pub(super) app_path: Entity<InputState>,
@@ -17,6 +52,7 @@ pub(super) struct SettingsForm {
     image_directory: Entity<InputState>,
     video_directory: Entity<InputState>,
     wallpaper_directory: Entity<InputState>,
+    wallpaper_preview_hover_only: bool,
     launch_at_login: bool,
     launch_hidden_to_tray: bool,
     exit_on_close: bool,
@@ -36,6 +72,7 @@ impl SettingsForm {
         cx: &mut Context<AuxiliaryWindow>,
     ) -> Self {
         Self {
+            tab: SettingsTab::General,
             launch_at_login: settings.launch_at_login,
             launch_hidden_to_tray: settings.launch_hidden_to_tray,
             exit_on_close: settings.exit_on_close,
@@ -49,6 +86,7 @@ impl SettingsForm {
             image_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_image_directory)),
             video_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_video_directory)),
             wallpaper_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.wallpaper_engine_directory)),
+            wallpaper_preview_hover_only: settings.wallpaper_preview_hover_only,
             version_limit: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.max_versions.to_string())
             }),
@@ -137,7 +175,7 @@ impl AuxiliaryWindow {
         if self.owner.read(cx).operation_pending() {
             return;
         }
-        let WindowContent::Settings(form) = &self.content else {
+        let WindowContent::Settings(form) = &mut self.content else {
             return;
         };
         let interval = form.video_progress_interval.read(cx).value();
@@ -147,6 +185,8 @@ impl AuxiliaryWindow {
             .ok()
             .and_then(Settings::parse_video_progress_interval)
         else {
+            form.tab = SettingsTab::Media;
+            form.video_progress_interval.focus_handle(cx).focus(window, cx);
             self.error = crate::tr!("settings_window.video_progress_interval_invalid").into();
             cx.notify();
             return;
@@ -161,34 +201,34 @@ impl AuxiliaryWindow {
                     .trim()
                     .trim_matches('"')
                     .to_string();
-                self.run(
-                    Operation::Settings(Settings {
-                        language: form.language,
-                        animation_effects: form.animation_effects,
-                        video_progress_interval,
-                        startup_page: form.startup_page,
-                        max_versions,
-                        theme_image_directory: form.image_directory.read(cx).value().trim().trim_matches('"').to_string(),
-                        theme_video_directory: form.video_directory.read(cx).value().trim().trim_matches('"').to_string(),
-                        wallpaper_engine_directory: form.wallpaper_directory.read(cx).value().trim().trim_matches('"').to_string(),
-                        chatgpt_app_path,
-                        theme_directory: form
-                            .theme_directory
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .trim_matches('"')
-                            .to_string(),
-                        launch_at_login: form.launch_at_login,
-                        launch_hidden_to_tray: form.launch_hidden_to_tray,
-                        exit_on_close: form.exit_on_close,
-                        auto_check_updates: form.auto_check_updates,
-                    }),
-                    window,
-                    cx,
-                );
+                let settings = Settings {
+                    language: form.language,
+                    animation_effects: form.animation_effects,
+                    video_progress_interval,
+                    startup_page: form.startup_page,
+                    max_versions,
+                    theme_image_directory: form.image_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                    theme_video_directory: form.video_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                    wallpaper_engine_directory: form.wallpaper_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                    wallpaper_preview_hover_only: form.wallpaper_preview_hover_only,
+                    chatgpt_app_path,
+                    theme_directory: form
+                        .theme_directory
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
+                    launch_at_login: form.launch_at_login,
+                    launch_hidden_to_tray: form.launch_hidden_to_tray,
+                    exit_on_close: form.exit_on_close,
+                    auto_check_updates: form.auto_check_updates,
+                };
+                self.run(Operation::Settings(settings), window, cx);
             }
             _ => {
+                form.tab = SettingsTab::Profiles;
+                form.version_limit.focus_handle(cx).focus(window, cx);
                 self.error =
                     crate::tr!("settings_window.enter_an_integer_between_1_and_1000").into();
                 cx.notify();
@@ -323,10 +363,54 @@ impl AuxiliaryWindow {
         let WindowContent::Settings(form) = &self.content else {
             unreachable!()
         };
-        div().flex_1().min_h_0().overflow_y_scrollbar().child(
-            div().flex().flex_col().gap_2().p_4()
-                // .child(div().text_lg().font_semibold().child(crate::tr!("auxiliary_window.settings")))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.language")))
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                TabBar::new("settings-tabs")
+                    .folder()
+                    .small()
+                    .menu(true)
+                    .px_4()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .selected_index(form.tab as usize)
+                    .children(SettingsTab::ALL.map(|tab| Tab::new().label(tab.label()).disabled(busy)))
+                    .on_click(cx.listener(|this, index, _, cx| {
+                        if let WindowContent::Settings(form) = &mut this.content
+                            && let Some(&tab) = SettingsTab::ALL.get(*index)
+                            && form.tab != tab
+                        {
+                            form.tab = tab;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id(form.tab.page_id())
+                    .child(
+                        match form.tab {
+                            SettingsTab::General => self.render_general_settings(form, busy, cx),
+                            SettingsTab::Startup => self.render_startup_settings(form, busy, cx),
+                            SettingsTab::Profiles => self.render_profile_settings(form, busy, cx),
+                            SettingsTab::Media => self.render_media_settings(form, busy, cx),
+                            SettingsTab::Cache => self.render_cache_settings(form, busy, cx),
+                        }
+                        .p_4(),
+                    ),
+            )
+    }
+
+    fn render_general_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
+        div().flex().flex_col().gap_2()
+                .child(div().font_semibold().child(crate::tr!("settings_window.language")))
                 .child(RadioGroup::new("language").layout(Axis::Horizontal)
                     .selected_index(Some(if form.language == Language::English { 0 } else { 1 }))
                     .children([
@@ -377,7 +461,11 @@ impl AuxiliaryWindow {
                         .on_click(cx.listener(|this, _, _, cx| this.reset_main_window_size(cx)))))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.window_size_help")))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.startup_and_closing")))
+    }
+
+    fn render_startup_settings(&self, form: &SettingsForm, busy: bool, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_col().gap_2()
+                .child(div().font_semibold().child(crate::tr!("settings_window.startup_and_closing")))
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.startup_page")))
                     .child(self.render_startup_page(form.startup_page, busy, cx)))
@@ -399,7 +487,6 @@ impl AuxiliaryWindow {
                         if let WindowContent::Settings(form) = &mut this.content { form.exit_on_close = *checked; }
                         this.error.clear(); cx.notify();
                     })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground))
                 .child(div().font_semibold().mt_2().child(crate::tr!("update.settings_heading")))
                 .child(Switch::new("auto-check-updates").label(crate::tr!("update.auto_check_updates"))
                     .checked(form.auto_check_updates).disabled(busy)
@@ -408,7 +495,11 @@ impl AuxiliaryWindow {
                         this.error.clear(); cx.notify();
                     })))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::tr!("update.auto_check_help")))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.back_up")))
+    }
+
+    fn render_profile_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
+        div().flex().flex_col().gap_2()
+                .child(div().font_semibold().child(crate::tr!("settings_window.back_up")))
                 .child(div().text_sm().child(crate::tr!("settings_window.versions_to_keep_per_profile")))
                 .child(Input::new(&form.version_limit).id("max-versions")
                     .aria_label(crate::tr!("settings_window.versions_to_keep_per_profile_1_to_1000")).disabled(busy))
@@ -426,7 +517,10 @@ impl AuxiliaryWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.choose_settings_path(false, window, cx)))))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(if cfg!(target_os = "macos") { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_app") } else { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe") }))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.theme")))
+    }
+
+    fn render_media_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
+        div().flex().flex_col().gap_2()
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.video_progress_interval")))
                     .child(Input::new(&form.video_progress_interval).id("video-progress-interval").w_24()
@@ -456,6 +550,22 @@ impl AuxiliaryWindow {
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose_media_directory(mode, window, cx)))))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(help))
                 }))
+                .child(Checkbox::new("wallpaper-preview-hover-only")
+                    .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
+                    .checked(form.wallpaper_preview_hover_only)
+                    .disabled(busy)
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.wallpaper_preview_hover_only = *checked;
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })))
+    }
+
+    fn render_cache_settings(&self, form: &SettingsForm, busy: bool, cx: &mut Context<Self>) -> Div {
+        div().flex().flex_col().gap_2()
+                .child(div().font_semibold().child(crate::tr!("settings_window.thumbnail_cache")))
                 .child(Button::new("open-thumbnail-cache").outline()
                     .icon(IconName::FolderOpen).label(crate::tr!("media.cache_open"))
                     .disabled(busy)
@@ -463,7 +573,6 @@ impl AuxiliaryWindow {
                 .child(self.render_thumbnail_cache_actions(form, busy, cx))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("media.cache_help")))
-        )
     }
 
     fn open_thumbnail_cache(&mut self, cx: &mut Context<Self>) {

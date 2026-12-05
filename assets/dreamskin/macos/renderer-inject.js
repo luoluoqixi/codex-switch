@@ -35,7 +35,7 @@
     "data-dream-skin", SHELL_ATTR, "data-dream-ui", "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
-    "data-dream-art-ready",
+    "data-dream-art-ready", "data-dream-wallpaper-flip",
   ];
   const initialRoute = new URLSearchParams(String(location.search || ""))
     .get("initialRoute") || "";
@@ -116,7 +116,7 @@
     "--dream-skin-project-label", "--dream-skin-brand-subtitle", "--dream-skin-status",
     "--dream-skin-quote", "--dream-skin-art",
     "--dream-wallpaper-fit", "--dream-wallpaper-position", "--ds-art-position",
-    "--dream-wallpaper-image-size", "--dream-wallpaper-view-box",
+    "--dream-wallpaper-image-size", "--dream-wallpaper-view-box", "--dream-wallpaper-flip-shift",
     "--ds-theme-color-background", "--ds-theme-color-panel",
     "--ds-theme-color-panel-alt", "--ds-theme-color-accent",
     "--ds-theme-color-accent-alt", "--ds-theme-color-secondary",
@@ -654,9 +654,17 @@
     setStyleProperty(root, "--ds-theme-image-focus-x", String(Number(focusX.toFixed(4))));
     setStyleProperty(root, "--ds-theme-image-focus-y", String(Number(focusY.toFixed(4))));
     const framing = THEME.wallpaperFraming;
+    const flip = UI_MODE === "wallpaper-only" && framing?.flipHorizontal === true;
+    if (flip) {
+      setAttribute(root, "data-dream-wallpaper-flip", videoActive ? "video" : "image");
+    } else if (root.getAttribute("data-dream-wallpaper-flip") !== null) {
+      root.removeAttribute("data-dream-wallpaper-flip");
+      root.style.removeProperty("--dream-wallpaper-flip-shift");
+    }
     if (framing) {
       const { mode, zoom, x, y } = framing;
-      const position = `${x * 100}% ${y * 100}%`;
+      const positionX = flip ? 100 - x * 100 : x * 100;
+      const position = `${positionX}% ${y * 100}%`;
       const ratio = posterAspect ?? profile?.ratio;
       const imageSize = zoom > 1 && ratio > 0
         ? `${mode === "contain" ? "min" : "max"}(${100 * zoom}vw, ${100 * zoom * ratio}vh) auto` : mode;
@@ -669,6 +677,10 @@
       if (UI_MODE === "full") setStyleProperty(root, "--ds-art-position", position);
       setStyleProperty(root, "--dream-wallpaper-image-size", imageSize);
       setStyleProperty(root, "--dream-wallpaper-zoom", String(zoom));
+      if (flip && videoActive) {
+        // Reflect around the viewport center while keeping the existing zoom anchor.
+        setStyleProperty(root, "--dream-wallpaper-flip-shift", `${100 - 2 * positionX}%`);
+      }
     } else if (typeof ART.focusX === "number" || typeof ART.focusY === "number") {
       setStyleProperty(root, "--dream-wallpaper-position", `${focusXValue} ${focusYValue}`);
     }
