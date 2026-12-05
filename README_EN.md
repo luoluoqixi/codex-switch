@@ -98,13 +98,12 @@ On first launch, Chinese system locales use Simplified Chinese; other locales us
 
 Themes use a local CDP debugging connection. Windows detects existing ports owned by Codex, including Dynamic Skin’s default port. If disconnected, open or reopen Codex through this tool. Multiple theme managers controlling the same session can overwrite each other.
 
-Local videos are transferred through CDP in chunks: Rust reads 1 MiB at a time, Base64-encodes it, and sends it to Codex. After receiving the entire file, Codex creates a Blob URL and loops it in an HTML video element. **This is not streaming from the original file.** Large videos must finish transferring before initial playback; adjustments can reuse the existing Blob when the video is unchanged.
+The default `DirectFile` mode lets Codex create a Blob URL from the original file and play it on a loop. It does not need a full-file transfer before playback, and Codex Switch imposes no file size threshold. Adjusting an unchanged video can reuse the existing source.
 
 - H.264 MP4 and VP9 WebM are recommended. Other codecs depend on Codex.
-- 512 MiB is a recommendation, **not a hard limit**. Switching to a larger video prompts about its size, memory, and loading time; you can continue or cancel. Adjustments to the current video do not repeat the prompt.
+- Developers can change `VIDEO_PLAYBACK` to `ChunkedCdp` to send 1 MiB chunks over CDP before playback. Only this mode asks for confirmation when switching to a video above 512 MiB. You can still continue.
 - Cancel apply interrupts transfer or playback waits and restores the previous theme selection. It keeps the video and saved adjustments.
 - The transport does not write a complete temporary video copy or put originals in the thumbnail cache. Chromium manages Blob storage, so memory-only storage is not guaranteed.
-- Release builds reduce Rust encoding and message-processing overhead but cannot eliminate full-file transfer or browser-side conversion costs.
 
 ## Development and packaging
 

@@ -360,8 +360,9 @@ impl Switcher {
         }
         if let Operation::ApplyVideo(path, _, _) = &operation
             && self.themes.video.as_ref() != Some(path)
+            && let Some(threshold) = crate::themes::video_confirmation_threshold()
         {
-            self.prepare_video_operation(operation, origin, cx);
+            self.prepare_video_operation(operation, threshold, origin, cx);
             return;
         }
         self.run_approved_operation(operation, origin, cx);

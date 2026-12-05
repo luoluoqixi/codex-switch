@@ -704,7 +704,7 @@
   "media.video_sound_saved": "Video sound preference saved.",
   "media.video_sound_failed": "Codex could not start playback with sound. Its autoplay policy may have blocked playback. Enable mute and try again.",
   "media.large_video_title": "Apply large video wallpaper?",
-  "media.large_video_detail": "“{name}” is {size} MiB, exceeding the recommended 512 MiB. Loading may take longer and use considerable memory. Playback depends on Codex codecs and available resources. Continue applying?",
+  "media.large_video_detail": "“{name}” is {size} MiB, exceeding the recommended {threshold} MiB. Loading may take longer and use considerable memory. Playback depends on Codex codecs and available resources. Continue applying?",
   "media.large_video_continue": "Continue applying",
   "library_sort.name_asc": "Name: A–Z",
   "library_sort.name_desc": "Name: Z–A",

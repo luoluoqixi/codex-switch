@@ -1,4 +1,4 @@
-//! Bounded CDP chunks feed a page-owned Blob, as in Dynamic Skin's file transport.
+//! Local videos use a page-owned Blob URL regardless of how the Blob is sourced.
 //! No HTTP listener, CSP bypass, page reload, or video bytes in startup scripts.
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -15,7 +15,33 @@ const PREFIX: &str = "// codex-switch-video:";
 // Keep bounded memory/cancellation points while cutting synchronous CDP round
 // trips to one quarter of the previous 256 KiB transport.
 const CHUNK_BYTES: usize = 1024 * 1024;
-const CLEAR: &str = "(() => { const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; return true; })()";
+pub(super) const CLEAR: &str = "(() => { const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; return true; })()";
+
+#[derive(Clone, Copy)]
+#[allow(dead_code, reason = "The alternate transport is selected through VIDEO_PLAYBACK")]
+pub(super) enum VideoPlayback {
+    DirectFile,
+    ChunkedCdp,
+}
+
+// Switch to ChunkedCdp here to restore the previous video transport.
+pub(super) const VIDEO_PLAYBACK: VideoPlayback = VideoPlayback::DirectFile;
+const CHUNKED_VIDEO_CONFIRM_BYTES: u64 = 512 * 1024 * 1024;
+
+pub(crate) const fn video_confirmation_threshold() -> Option<u64> {
+    match VIDEO_PLAYBACK {
+        VideoPlayback::DirectFile => None,
+        VideoPlayback::ChunkedCdp => Some(CHUNKED_VIDEO_CONFIRM_BYTES),
+    }
+}
+
+pub(super) const FILE_INPUT: &str = "(() => { const input = document.createElement('input'); input.type = 'file'; return input; })()";
+pub(super) const STAGE_FILE: &str = r#"function (size) {
+  const file = this.files?.[0];
+  if (!(file instanceof File) || file.size !== size) return false;
+  window.__CODEX_SWITCH_VIDEO_TRANSFER__ = {blob: file, url: URL.createObjectURL(file)};
+  return true;
+}"#;
 
 pub(super) struct VideoSource {
     path: PathBuf,
@@ -96,40 +122,58 @@ impl VideoSource {
         );
         Ok(Some(source))
     }
-    pub fn transfer(&self, control: Option<&super::VideoApply>, mut evaluate: impl FnMut(&str) -> Result<Value>) -> Result<()> {
-        let result = self.transfer_inner(control, &mut evaluate);
-        if result.is_err() {
-            let _ = evaluate(CLEAR);
-        }
-        result
+
+    pub fn file_path(&self) -> &Path {
+        &self.path
     }
-    fn transfer_inner(&self, control: Option<&super::VideoApply>, evaluate: &mut impl FnMut(&str) -> Result<Value>) -> Result<()> {
-        if let Some(control) = control { control.check()?; }
-        let identity = serde_json::to_string(&self.identity)?;
-        let reused = evaluate(&format!(
-            r#"(() => {{
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn check_unchanged(&self) -> Result<()> {
+        ensure!(
+            Self::new(&self.path)?.identity == self.identity,
+            "Video changed during transfer"
+        );
+        Ok(())
+    }
+
+    pub fn prepare_script(&self, method: VideoPlayback) -> String {
+        let initialize = match method {
+            VideoPlayback::DirectFile => "delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;".to_owned(),
+            VideoPlayback::ChunkedCdp => format!(
+                "window.__CODEX_SWITCH_VIDEO_TRANSFER__ = {{chunks: [], received: 0, size: {}}};",
+                self.size
+            ),
+        };
+        // The identity is a hex digest, independent of the chosen transport.
+        let identity = &self.identity;
+        format!(r#"(() => {{
           const old = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (old?.url) URL.revokeObjectURL(old.url);
           const active = window.__CODEX_DREAM_SKIN_STATE__;
           const rollback = window.__CODEX_SWITCH_VIDEO_APPLY__;
-          const blob = active?.localFileIdentity === {identity} ? active.localFileBlob
-            : (rollback?.cancelled || rollback?.restoring) && rollback.previousIdentity === {identity} ? rollback.previousBlob : null;
+          const blob = active?.localFileIdentity === '{identity}' ? active.localFileBlob
+            : (rollback?.cancelled || rollback?.restoring) && rollback.previousIdentity === '{identity}' ? rollback.previousBlob : null;
           if (blob instanceof Blob) {{
             window.__CODEX_SWITCH_VIDEO_TRANSFER__ = {{blob, url: URL.createObjectURL(blob)}};
             return true;
           }}
-          window.__CODEX_SWITCH_VIDEO_TRANSFER__ = {{chunks: [], received: 0, size: {size}}};
+          {initialize}
           return false;
-        }})()"#,
-            size = self.size
-        ))?;
-        if reused == true {
-            return Ok(());
-        }
+        }})()"#)
+    }
+
+    pub fn transfer_chunks(
+        &self,
+        control: Option<&super::VideoApply>,
+        mut evaluate: impl FnMut(&str) -> Result<Value>,
+    ) -> Result<()> {
         let started = Instant::now();
         // Larger, explicitly approved files keep bounded chunks and receive a
         // proportionate transfer budget instead of hitting the old size cap.
         let timeout = Duration::from_secs(180_u64.saturating_mul(
-            1 + self.size / super::LARGE_VIDEO_BYTES,
+            1 + self.size / CHUNKED_VIDEO_CONFIRM_BYTES,
         ));
         let mut file = File::open(&self.path)?;
         let metadata = file.metadata()?;
@@ -164,11 +208,10 @@ impl VideoSource {
         let after = file.metadata()?;
         if let Some(control) = control { control.check()?; }
         ensure!(
-            after.len() == metadata.len()
-                && after.modified()? == metadata.modified()?
-                && Self::new(&self.path)?.identity == self.identity,
+            after.len() == metadata.len() && after.modified()? == metadata.modified()?,
             "Video changed during transfer"
         );
+        self.check_unchanged()?;
         let completed = evaluate(&format!(
             r#"(() => {{
           const transfer = window.__CODEX_SWITCH_VIDEO_TRANSFER__;
@@ -211,56 +254,52 @@ mod tests {
         assert!(VideoSource::from_script("// codex-switch-video:not-base64\ntrue").is_err());
     }
     #[test]
-    fn transfer_uses_bounded_chunks_and_clears_partial_state_on_rejection() {
+    fn transfer_uses_bounded_chunks_and_stops_on_rejection() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("video.webm");
         fs::write(&path, vec![3; CHUNK_BYTES * 2 + 20]).unwrap();
         let source = VideoSource::new(&path).unwrap();
         let mut calls = Vec::new();
         source
-            .transfer(None, |script| {
+            .transfer_chunks(None, |script| {
                 calls.push(script.to_owned());
-                Ok(json!(calls.len() != 1))
+                Ok(json!(true))
             })
             .unwrap();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 4);
         assert!(calls.iter().all(|script| script.len() < 1_500_000));
-        let mut cleared = false;
+        let mut rejected_calls = 0;
         assert!(
             source
-                .transfer(None, |script| {
-                    if script == CLEAR {
-                        cleared = true;
-                    }
+                .transfer_chunks(None, |_| {
+                    rejected_calls += 1;
                     Ok(json!(false))
                 })
                 .is_err()
         );
-        assert!(cleared);
-        File::create(&path).unwrap().set_len(super::super::LARGE_VIDEO_BYTES + 1).unwrap();
-        assert!(VideoSource::new(&path).is_ok(), "Large files require UI approval, not a transport rejection");
+        assert_eq!(rejected_calls, 1);
+        File::create(&path)
+            .unwrap()
+            .set_len(CHUNKED_VIDEO_CONFIRM_BYTES + 1)
+            .unwrap();
+        assert!(VideoSource::new(&path).is_ok(), "The legacy confirmation threshold is not a transport limit");
     }
 
     #[test]
-    fn cancellation_stops_reading_chunks_and_clears_partial_page_state() {
+    fn cancellation_stops_reading_chunks() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("cancel.mp4");
         fs::write(&path, vec![7; CHUNK_BYTES * 3]).unwrap();
         let source = VideoSource::new(&path).unwrap();
         let control = super::super::VideoApply::default();
         let mut chunks = 0;
-        let mut cleared = false;
-        let error = source.transfer(Some(&control), |script| {
-            if script == CLEAR { cleared = true; return Ok(json!(true)); }
-            if script.contains("const binary = atob") {
-                chunks += 1;
-                control.cancel();
-                return Ok(json!(true));
-            }
-            Ok(json!(false))
+        let error = source.transfer_chunks(Some(&control), |script| {
+            assert!(script.contains("const binary = atob"));
+            chunks += 1;
+            control.cancel();
+            Ok(json!(true))
         }).unwrap_err();
         assert!(error.is::<super::super::VideoApplyCancelled>());
         assert_eq!(chunks, 1);
-        assert!(cleared);
     }
 }

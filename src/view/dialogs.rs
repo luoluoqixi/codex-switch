@@ -22,7 +22,11 @@ impl Switcher {
     }
 
     pub(super) fn prepare_video_operation(
-        &mut self, operation: Operation, origin: Option<AnyWindowHandle>, cx: &mut Context<Self>,
+        &mut self,
+        operation: Operation,
+        threshold: u64,
+        origin: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
     ) {
         let Operation::ApplyVideo(path, _, _) = &operation else { return; };
         let path = path.clone();
@@ -35,11 +39,12 @@ impl Switcher {
             let _ = this.update(cx, |this, cx| {
                 this.prompt_open = false;
                 match result {
-                    Ok((path, bytes)) if bytes > crate::themes::LARGE_VIDEO_BYTES => {
+                    Ok((path, bytes)) if bytes > threshold => {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        const MIB: u64 = 1024 * 1024;
                         this.confirm_with_origin(
                             crate::tr!("media.large_video_title").into(),
-                            crate::tr!("media.large_video_detail"; name = name, size = format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))),
+                            crate::tr!("media.large_video_detail"; name = name, size = format!("{:.1}", bytes as f64 / MIB as f64), threshold = threshold / MIB),
                             crate::tr!("media.large_video_continue"),
                             ConfirmAction::LargeVideo(operation), origin, cx,
                         );

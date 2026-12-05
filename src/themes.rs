@@ -13,7 +13,7 @@ mod video_apply;
 mod playback;
 pub(crate) use playback::{VideoPlayback, VideoSeek};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
-pub(crate) const LARGE_VIDEO_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use editor::ThemeDocument;
 pub(crate) use preview::ThemePreview;
 

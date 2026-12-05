@@ -704,7 +704,7 @@
   "media.video_sound_saved": "已保存视频声音设置。",
   "media.video_sound_failed": "Codex 未能开始有声播放，可能被自动播放策略阻止。请保持静音后重试。",
   "media.large_video_title": "应用大视频背景？",
-  "media.large_video_detail": "“{name}”大小为 {size} MiB，超过建议的 512 MiB。加载可能耗时较长，并占用较多内存；实际能否播放取决于 Codex 的解码器和可用资源。是否继续应用？",
+  "media.large_video_detail": "“{name}”大小为 {size} MiB，超过建议的 {threshold} MiB。加载可能耗时较长，并占用较多内存；实际能否播放取决于 Codex 的解码器和可用资源。是否继续应用？",
   "media.large_video_continue": "继续应用",
   "library_sort.name_asc": "名称：升序",
   "library_sort.name_desc": "名称：降序",

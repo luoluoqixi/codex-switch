@@ -1,5 +1,8 @@
 //! Small synchronous CDP client. Used exclusively on the optional theme thread.
-use super::{DEBUG_PORT, ThemeStatus, payload};
+use super::{
+    DEBUG_PORT, ThemeStatus, payload,
+    video_transfer::{self, VIDEO_PLAYBACK, VideoPlayback, VideoSource},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -157,9 +160,12 @@ impl Session {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        let control = (method == "Runtime.evaluate")
-            .then(|| self.control.clone())
-            .flatten();
+        let control = matches!(
+            method,
+            "Runtime.evaluate" | "DOM.setFileInputFiles" | "Runtime.callFunctionOn"
+        )
+        .then(|| self.control.clone())
+        .flatten();
         if let Some(control) = &control {
             control.check()?;
         }
@@ -255,6 +261,10 @@ impl Session {
             json!({"expression": expression, "awaitPromise": true, "returnByValue": true}),
             timeout,
         )?;
+        Ok(Self::runtime_result(&result)?["value"].clone())
+    }
+
+    fn runtime_result(result: &Value) -> Result<&Value> {
         if let Some(exception) = result.get("exceptionDetails") {
             bail!(
                 crate::tr!("cdp.theme_rendering_failed"; arg0 = exception["exception"]["description"]
@@ -263,7 +273,61 @@ impl Session {
                     .unwrap_or(crate::tr!("cdp.unknown_error")))
             );
         }
-        Ok(result["result"]["value"].clone())
+        Ok(&result["result"])
+    }
+
+    fn stage_video(&mut self, video: &VideoSource, playback: VideoPlayback) -> Result<()> {
+        let control = self.control.clone();
+        let result = (|| {
+            if self.evaluate(&video.prepare_script(playback))? != true {
+                match playback {
+                    VideoPlayback::DirectFile => self.stage_video_file(video)?,
+                    VideoPlayback::ChunkedCdp => video
+                        .transfer_chunks(control.as_ref(), |expression| self.evaluate(expression))?,
+                }
+            }
+            control.as_ref().map_or(Ok(()), super::VideoApply::check)
+        })();
+        if result.is_err() {
+            // Cleanup must still run after the cancellation handle has fired.
+            self.control = None;
+            let _ = self.evaluate(video_transfer::CLEAR);
+            self.control = control;
+        }
+        result
+    }
+
+    fn stage_video_file(&mut self, video: &VideoSource) -> Result<()> {
+        const OBJECT_GROUP: &str = "codex-switch-video-input";
+        let result = (|| {
+            // The detached input avoids changing the page or firing events on its UI.
+            let remote = self.call(
+                "Runtime.evaluate",
+                json!({"expression": video_transfer::FILE_INPUT, "objectGroup": OBJECT_GROUP}),
+            )?;
+            let id = Self::runtime_result(&remote)?["objectId"]
+                .as_str()
+                .context("Codex did not return the video file input")?;
+            self.call(
+                "DOM.setFileInputFiles",
+                json!({"objectId": id, "files": [video.file_path()]}),
+            )?;
+            let staged = self.call(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": id, "functionDeclaration": video_transfer::STAGE_FILE,
+                    "arguments": [{"value": video.size()}], "returnByValue": true,
+                }),
+            )?;
+            ensure!(
+                Self::runtime_result(&staged)?["value"] == true,
+                "Codex could not open the selected video file"
+            );
+            video.check_unchanged()
+        })();
+        // Also release the input when cancellation hid its object ID from us.
+        let _ = self.call("Runtime.releaseObjectGroup", json!({"objectGroup": OBJECT_GROUP}));
+        result
     }
 
     fn install(&mut self, script: &str) -> Result<()> {
@@ -347,9 +411,8 @@ impl Session {
             || probe["active"] != true
             || probe["revision"].as_str() != self.generation.as_deref()
         {
-            if let Some(video) = super::video_transfer::VideoSource::from_script(script)? {
-                let control = self.control.clone();
-                video.transfer(control.as_ref(), |expression| self.evaluate(expression))?;
+            if let Some(video) = VideoSource::from_script(script)? {
+                self.stage_video(&video, VIDEO_PLAYBACK)?;
             }
             let result = self.evaluate(script)?;
             if result["cancelled"] == true {
@@ -1300,6 +1363,121 @@ mod tests {
                 assert_eq!(registrations.len(), if switch_theme { 4 } else { 3 });
             }
         }
+    }
+
+    #[test]
+    fn video_transport_can_stage_a_local_path_or_send_chunks_and_cleans_up_on_error() {
+        use std::{fs, net::TcpListener, thread};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("测试 video.mp4");
+        fs::write(&path, b"test video").unwrap();
+        let path = fs::canonicalize(path).unwrap();
+        let video = VideoSource::new(&path).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cases = [
+            (VIDEO_PLAYBACK, false, true, false),
+            (VideoPlayback::DirectFile, false, false, false),
+            (VideoPlayback::DirectFile, true, true, false),
+            (VideoPlayback::ChunkedCdp, false, true, false),
+            (VideoPlayback::DirectFile, false, true, true),
+        ];
+        let control = super::super::VideoApply::default();
+        let server_control = control.clone();
+        let size = video.size();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut reply = |method: &str, result: Value, cancel: bool| -> Value {
+                let Message::Text(request) = socket.read().unwrap() else {
+                    panic!("expected CDP request");
+                };
+                let request: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["method"], method);
+                if cancel {
+                    server_control.cancel();
+                }
+                socket
+                    .send(Message::Text(
+                        json!({"id": request["id"], "result": result}).to_string().into(),
+                    ))
+                    .unwrap();
+                request["params"].clone()
+            };
+            for (mode, reuse, success, cancel) in cases {
+                let prep = reply("Runtime.evaluate", json!({"result":{"value":reuse}}), false);
+                assert!(prep["expression"].as_str().unwrap().contains("previousBlob"));
+                if reuse {
+                    continue;
+                }
+                match mode {
+                    VideoPlayback::DirectFile => {
+                        let input = reply(
+                            "Runtime.evaluate",
+                            json!({"result":{"objectId":"input-1"}}),
+                            false,
+                        );
+                        assert_eq!(input["expression"], video_transfer::FILE_INPUT);
+                        let select = reply("DOM.setFileInputFiles", json!({}), false);
+                        assert_eq!(select, json!({"objectId":"input-1", "files":[path]}));
+                        let stage = reply(
+                            "Runtime.callFunctionOn",
+                            json!({"result":{"value":success}}),
+                            false,
+                        );
+                        assert_eq!(stage["objectId"], "input-1");
+                        assert_eq!(stage["functionDeclaration"], video_transfer::STAGE_FILE);
+                        assert_eq!(stage["arguments"], json!([{"value":size}]));
+                        let released = reply("Runtime.releaseObjectGroup", json!({}), cancel);
+                        assert_eq!(released["objectGroup"], input["objectGroup"]);
+                    }
+                    VideoPlayback::ChunkedCdp => {
+                        assert!(prep["expression"].as_str().unwrap().contains("chunks: []"));
+                        let chunk = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                        assert!(chunk["expression"].as_str().unwrap().contains("atob("));
+                        let assemble = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                        assert!(assemble["expression"].as_str().unwrap().contains("new Blob(transfer.chunks"));
+                    }
+                }
+                if !success || cancel {
+                    let cleanup = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                    assert_eq!(cleanup["expression"], video_transfer::CLEAR);
+                }
+            }
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let url = format!("ws://{address}/devtools/page/test");
+        let (socket, _) = tungstenite::client(&url, stream).unwrap();
+        let mut session = Session {
+            port: address.port(),
+            socket,
+            next_id: 0,
+            script_id: None,
+            effects_script_id: None,
+            effects_source: None,
+            applied: false,
+            first_seen: Instant::now(),
+            url,
+            broken: false,
+            failure: None,
+            revision: 0,
+            generation: None,
+            control: None,
+        };
+        for (mode, _, success, cancel) in cases {
+            if cancel {
+                session.control = Some(control.clone());
+            }
+            let result = session.stage_video(&video, mode);
+            if cancel {
+                assert!(result.unwrap_err().is::<super::super::VideoApplyCancelled>());
+            } else {
+                assert_eq!(result.is_ok(), success);
+            }
+        }
+        server.join().unwrap();
     }
 
     #[test]
