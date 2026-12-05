@@ -11,6 +11,8 @@ mod video_wallpaper;
 mod video_transfer;
 mod video_apply;
 mod playback;
+mod web_wallpaper;
+pub(crate) const WEB_SELECTION_PREFIX: &str = "wallpaper-engine-live-web:";
 pub(crate) use playback::{VideoPlayback, VideoSeek};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
@@ -198,11 +200,15 @@ impl ThemeSnapshot {
     /// The library item may be a Wallpaper Engine project, while video holds
     /// the actual media file needed by the shared video player.
     pub(crate) fn media_path(&self) -> Option<&Path> {
-        if let Some(project) = self.selected.as_deref().and_then(|id| id.strip_prefix("wallpaper-engine:")) {
+        if let Some(project) = self.selected.as_deref().and_then(|id| id.strip_prefix("wallpaper-engine:").or_else(|| id.strip_prefix(WEB_SELECTION_PREFIX))) {
             Some(Path::new(project))
         } else {
             self.image.as_deref().or(self.video.as_deref())
         }
+    }
+
+    pub(crate) fn web_active(&self) -> bool {
+        self.selected.as_deref().is_some_and(web_wallpaper::is_selection)
     }
 }
 
@@ -282,6 +288,7 @@ pub(crate) struct ThemeService {
     inner: Arc<Mutex<Library>>,
 }
 struct Library {
+    web_framing: crate::media_library::Framing,
     state_path: PathBuf,
     restored: bool,
     selected: Option<String>,
@@ -351,6 +358,7 @@ impl ThemeService {
         Self {
             inner: Arc::new(Mutex::new(Library {
                 state_path,
+                web_framing: Default::default(),
                 restored: false,
                 selected: None,
                 image: None,
@@ -378,11 +386,13 @@ impl ThemeService {
         let themes = match scan_result {
             Ok(themes) => themes,
             Err(error) => {
+                let mut has_web_selection = library.selected.as_deref().is_some_and(web_wallpaper::is_selection);
                 if !library.restored && let Ok(saved) = library.load_saved() {
                     library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
                     library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
+                    has_web_selection = saved["selected"].as_str().is_some_and(web_wallpaper::is_selection);
                 }
-                if library.image.is_some() || library.video.is_some() {
+                if library.image.is_some() || library.video.is_some() || has_web_selection {
                     library_error = Some(format!("{error:#}"));
                     Vec::new()
                 } else {
@@ -404,7 +414,7 @@ impl ThemeService {
         if library
             .selected
             .as_ref()
-            .is_some_and(|id| library.image.is_none() && library.video.is_none() && !themes.iter().any(|theme| &theme.id == id))
+            .is_some_and(|id| library.image.is_none() && library.video.is_none() && !web_wallpaper::is_selection(id) && !themes.iter().any(|theme| &theme.id == id))
         {
             library.disable()?;
             library.save()?;
@@ -554,7 +564,7 @@ impl ThemeService {
         }
         let mut effects = library.effects;
         update(&mut effects);
-        let script = if library.video.is_some() {
+        let script = if library.video.is_some() || library.selected.as_deref().is_some_and(web_wallpaper::is_selection) {
             library.selected.as_deref().map(|id| library.build_active(id, effects)).transpose()?
         } else { None };
         let previous = std::mem::replace(&mut library.effects, effects);
@@ -636,6 +646,7 @@ impl Library {
         let saved: Value = serde_json::from_slice(&fs::read(&self.state_path)?)
             .context(crate::tr!("themes.invalid_theme_state_file_format"))?;
         self.effects = Effects::from_saved(&saved);
+        self.web_framing = crate::media_library::Framing::from_json(&saved["webFraming"]);
         Ok(saved)
     }
 
@@ -644,7 +655,7 @@ impl Library {
         self.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
         self.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         if let Some(id) = saved["selected"].as_str() {
-            if self.image.is_none() && self.video.is_none() && !themes.iter().any(|theme| theme.id == id) {
+            if self.image.is_none() && self.video.is_none() && !web_wallpaper::is_selection(id) && !themes.iter().any(|theme| theme.id == id) {
                 self.save()?;
                 return Ok(());
             }
@@ -665,7 +676,7 @@ impl Library {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(
             &mut file,
-            &json!({"selected": self.selected, "effects": self.effects.saved(), "image": self.image.as_ref().map(|image| image.saved()), "video": self.video.as_ref().map(|video| video.saved())}),
+            &json!({"selected": self.selected, "effects": self.effects.saved(), "image": self.image.as_ref().map(|image| image.saved()), "video": self.video.as_ref().map(|video| video.saved()), "webFraming": self.selected.as_deref().filter(|id| web_wallpaper::is_selection(id)).map(|_| self.web_framing.json())}),
         )?;
         file.flush()?;
         file.persist(&self.state_path)
@@ -757,8 +768,9 @@ fn run_worker(
             .lock()
             .map(|status| status.clone())
             .unwrap_or(ThemeStatus::Off);
-        let (reply, previous_script, control) = match receiver
-            .recv_timeout(next_refresh.saturating_duration_since(std::time::Instant::now()))
+        let delay = next_refresh.saturating_duration_since(std::time::Instant::now());
+        let delay = if connection.has_live_wallpaper() { delay.min(Duration::from_millis(33)) } else { delay };
+        let (reply, previous_script, control) = match receiver.recv_timeout(delay)
         {
             Ok(WorkerCommand::Update(source, reply, control)) => {
                 let previous = script.replace(source);
@@ -803,9 +815,22 @@ fn run_worker(
                 (None, None, None)
             }
             Ok(WorkerCommand::Stop) => break,
-            // Closing a CDP socket does not undo styles already in the page.
-            // Only an explicit Off command should execute renderer cleanup.
-            Ok(WorkerCommand::Detach) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            // Static themes survive detach. Web frames depend on this worker,
+            // so remove the canvas even when capture is waiting to recover.
+            Ok(WorkerCommand::Detach) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return if script.as_deref().is_some_and(web_wallpaper::is_payload) {
+                    connection.clear()
+                } else {
+                    Ok(())
+                };
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < next_refresh => {
+                if let Err(error) = connection.pump_web_wallpaper()
+                    && let Ok(mut slot) = errors.lock() {
+                    *slot = Some(format!("{error:#}"));
+                }
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => (None, None, None),
         };
         next_refresh = std::time::Instant::now() + Duration::from_millis(1500);

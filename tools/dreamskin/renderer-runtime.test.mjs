@@ -321,7 +321,7 @@ export function makeFixture({
     return node;
   };
   const makeCanvasElement = () => {
-    const node = {
+    const node = Object.assign(makeDomNode("canvas"), {
       width: 0,
       height: 0,
       captured: null,
@@ -338,7 +338,8 @@ export function makeFixture({
         node.encoded = { mime, quality, width: node.width, height: node.height };
         return "data:image/jpeg;base64,cG9zdGVyLWZyYW1l";
       },
-    };
+      remove() { if (node.id) nodes.delete(node.id); node.parentElement = null; },
+    });
     canvasElements.push(node);
     return node;
   };
@@ -385,8 +386,10 @@ export function makeFixture({
         removeEventListener(type) { listeners.delete(`media:${type}`); },
       };
     },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, callback) { listeners.set("window:" + type, callback); },
+    removeEventListener(type, callback) {
+      if (listeners.get("window:" + type) === callback) listeners.delete("window:" + type);
+    },
   };
   const context = {
     window,
@@ -483,6 +486,56 @@ export async function runRendererRuntimeTest(assetRoot) {
   const template = await fs.readFile(path.join(assetRoot, "renderer-inject.js"), "utf8");
   const css = await fs.readFile(path.join(assetRoot, "dream-skin.css"), "utf8");
   fixture.template = template;
+
+  {
+    const web = makeFixture();
+    let completeDecode;
+    let closed = 0;
+    web.context.createImageBitmap = () => new Promise(resolve => { completeDecode = resolve; });
+    const installed = vm.runInNewContext(web.payloadFor({ui: "wallpaper-only", media: {type: "web-frames"}}), web.context);
+    assert.equal(installed.installed, true);
+    const state = web.window.__CODEX_DREAM_SKIN_STATE__;
+    const canvas = web.nodes.get("codex-dream-skin-media");
+    const bitmap = () => ({width: 1280, height: 720, close() { closed++; }});
+    assert.equal(state.drawWebWallpaper("/9j/"), true);
+    assert.equal(state.drawWebWallpaper("/9j/"), false, "Do not queue frames while decoding");
+    completeDecode(bitmap());
+    await new Promise(setImmediate);
+    assert.equal(canvas.captured.source.width, 1280);
+    assert.equal(canvas.captured.source.height, 720);
+    assert.equal(closed, 1);
+    web.root.clientWidth = 1600;
+    web.root.clientHeight = 900;
+    const pointer = (type, x, y, fields = {}) => web.listeners.get("window:" + type)({
+      type, pointerType: "mouse", isTrusted: true, clientX: x, clientY: y, button: 0, timeStamp: 1, ...fields,
+    });
+    pointer("pointermove", 800, 450, { isTrusted: false });
+    assert.equal(state.exchangeWebWallpaper(null).input.length, 0);
+    pointer("pointermove", 400, 225);
+    pointer("pointermove", 800, 450);
+    pointer("pointerdown", 800, 450);
+    pointer("pointerup", 800, 450);
+    assert.deepEqual(JSON.parse(JSON.stringify(state.exchangeWebWallpaper(null).input)).map(({type, x, y}) => [type, x, y]),
+      [["move", .5, .5], ["down", .5, .5], ["up", .5, .5]]);
+    assert.equal(state.updateWebFraming({ id: state.themeId, ui: state.ui, media: {type: "web-frames"},
+      wallpaperFraming: {mode: "contain", zoom: 1, x: .5, y: .5, flipHorizontal: true} }, "updated"), true);
+    web.root.clientHeight = 1100;
+    pointer("pointermove", 400, 550);
+    const flipped = state.exchangeWebWallpaper(null).input[0];
+    assert.equal(flipped.x, .75);
+    assert.equal(flipped.y, .5);
+    pointer("pointermove", 400, 10);
+    assert.equal(state.exchangeWebWallpaper(null).input[0].type, "reset");
+    const lastDraw = canvas.captured;
+    assert.equal(state.drawWebWallpaper("/9j/"), true);
+    state.cleanup();
+    completeDecode(bitmap());
+    await new Promise(setImmediate);
+    assert.equal(closed, 2);
+    assert.equal(canvas.captured, lastDraw, "Do not draw decoded frames after cleanup");
+    assert.equal(web.listeners.has("window:pointermove"), false);
+    assert.equal(web.nodes.has("codex-dream-skin-media"), false);
+  }
 
   assert.match(template, /adoptedStyleSheets/);
   assert.match(template, /CSSStyleSheet/);

@@ -27,6 +27,8 @@ impl Library {
             payload::build_image(&image.path, image.framing, effects)
         } else if let Some(video) = &self.video {
             video.build(effects)
+        } else if let Some(project) = id.strip_prefix(WEB_SELECTION_PREFIX) {
+            web_wallpaper::build(Path::new(project), self.web_framing, effects)
         } else {
             payload::build_with_effects(Path::new(id), effects)
         }

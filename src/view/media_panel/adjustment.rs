@@ -8,8 +8,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 struct ImageAdjustment {
     owner: Entity<Switcher>,
     path: PathBuf,
-    video: bool,
-    project: Option<PathBuf>,
+    source: AdjustmentSource,
     contain: bool,
     flip_horizontal: bool,
     x: Entity<SliderState>,
@@ -18,6 +17,12 @@ struct ImageAdjustment {
     focus: FocusHandle,
     pending: Option<Framing>,
     _subscriptions: Vec<Subscription>,
+}
+
+enum AdjustmentSource {
+    Image,
+    Video(Option<PathBuf>),
+    Web,
 }
 
 fn is_active(snapshot: &crate::themes::ThemeSnapshot, path: &Path, video: bool, project: Option<&Path>) -> bool {
@@ -38,18 +43,20 @@ impl Switcher {
             return;
         };
         let mode = self.theme_ui.media.mode;
-        if !entry.can_apply(mode) { return; }
+        if !entry.can_adjust(mode) { return; }
         let path = match entry.playback_path(mode) {
             Ok(path) => path,
             Err(error) => { self.report_shell_error(format!("{error:#}"), cx); return; }
         };
-        let video = mode != MediaMode::Images;
-        let project = (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone());
+        let source = if entry.is_web(mode) { AdjustmentSource::Web }
+            else if mode != MediaMode::Images {
+                AdjustmentSource::Video((mode == MediaMode::WallpaperEngine).then(|| entry.path.clone()))
+            } else { AdjustmentSource::Image };
         let framing = self.theme_ui.media.snapshot.framing(&path);
         let parent = window.window_handle();
         let owner = cx.entity();
         cx.defer(move |cx| {
-            let result = open_adjustment(owner.clone(), path, video, project, framing, parent, cx);
+            let result = open_adjustment(owner.clone(), path, source, framing, parent, cx);
             if let Err(error) = result {
                 owner.update(cx, |this, cx| {
                     this.report_shell_error(format!("{error:#}"), cx)
@@ -61,8 +68,7 @@ impl Switcher {
 fn open_adjustment(
     owner: Entity<Switcher>,
     path: PathBuf,
-    video: bool,
-    project: Option<PathBuf>,
+    source: AdjustmentSource,
     framing: Framing,
     parent: AnyWindowHandle,
     cx: &mut App,
@@ -145,8 +151,7 @@ fn open_adjustment(
                 ImageAdjustment {
                     owner: child_owner,
                     path,
-                    video,
-                    project,
+                    source,
                     contain: framing.contain,
                     flip_horizontal: framing.flip_horizontal,
                     x,
@@ -187,6 +192,15 @@ fn open_adjustment(
     Ok(())
 }
 impl ImageAdjustment {
+    fn active(&self, owner: &Switcher) -> bool {
+        let snapshot = &owner.themes;
+        match &self.source {
+            AdjustmentSource::Web => snapshot.web_active() && snapshot.media_path() == Some(&self.path),
+            AdjustmentSource::Image => is_active(snapshot, &self.path, false, None),
+            AdjustmentSource::Video(project) => is_active(snapshot, &self.path, true, project.as_deref()),
+        }
+    }
+
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_none() && !self.owner.read(cx).operation_pending() {
             crate::native_modal::release(window.window_handle(), cx);
@@ -206,13 +220,14 @@ impl ImageAdjustment {
             return;
         };
         let path = self.path.clone();
-        let video = self.video;
-        let project = self.project.clone();
-        let active = is_active(&self.owner.read(cx).themes, &path, video, project.as_deref());
+        let active = self.active(self.owner.read(cx));
+        let operation = if !active { Operation::SaveFraming(path, framing) }
+            else { match &self.source {
+                AdjustmentSource::Image => Operation::ApplyImage(path, framing),
+                AdjustmentSource::Video(project) => Operation::ApplyVideo(path, framing, project.clone()),
+                AdjustmentSource::Web => Operation::ApplyWeb(path, framing),
+            } };
         self.owner.update(cx, |owner, cx| {
-            let operation = if !active { Operation::SaveFraming(path, framing) }
-                else if video { Operation::ApplyVideo(path, framing, project) }
-                else { Operation::ApplyImage(path, framing) };
             owner.run(operation, window, cx);
         });
     }
@@ -240,7 +255,7 @@ impl Render for ImageAdjustment {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.owner.read(cx).operation_pending();
         let owner = self.owner.read(cx);
-        let active = is_active(&owner.themes, &self.path, self.video, self.project.as_deref());
+        let active = self.active(owner);
         let message = owner.message.clone();
         let error = owner.is_error;
         let cancelling = owner.video_apply.as_ref().map(crate::themes::VideoApply::cancelled);

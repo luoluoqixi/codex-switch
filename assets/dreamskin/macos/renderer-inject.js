@@ -63,7 +63,8 @@
   // playback position. A changed file or renderer still takes the full install path.
   const installedState = window[STATE_KEY];
   if (installedState?.version === VERSION && installedState.styleRevision === STYLE_REVISION &&
-      installedState.updateLocalVideo?.(THEME, PAYLOAD_REVISION)) {
+      (installedState.updateLocalVideo?.(THEME, PAYLOAD_REVISION) ||
+        installedState.updateWebFraming?.(THEME, PAYLOAD_REVISION))) {
     const operation = window.__CODEX_SWITCH_VIDEO_APPLY__;
     if (operation) operation.updated = true;
     return {
@@ -263,6 +264,8 @@
   };
   // Codex Switch preloads a local file into a decoded Blob before replacing
   // the active wallpaper. Unlike live/fMP4 streams, file playback must loop.
+  const webFrames = rawMedia.type === "web-frames";
+  let webDecoding = false;
   let mediaUrl = videoConfig.mediaType === "video" && typeof rawMedia.fileUrl === "string"
     ? rawMedia.fileUrl : null;
   let posterArtUrl = null;
@@ -633,7 +636,7 @@
     // this, the shell keeps its opaque --ds-bg and the fixed video layer is
     // only visible around the content surfaces, never through them.
     const videoActive = videoConfig.mediaType === "video";
-    const wide = videoActive || profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
+    const wide = webFrames || videoActive || profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
     const aspect = profile?.aspect || "unknown";
     const focusXValue = `${(clamp(focusX, 0, 1) * 100).toFixed(2)}%`;
     const focusYValue = `${(clamp(focusY, 0, 1) * 100).toFixed(2)}%`;
@@ -656,7 +659,7 @@
     const framing = THEME.wallpaperFraming;
     const flip = UI_MODE === "wallpaper-only" && framing?.flipHorizontal === true;
     if (flip) {
-      setAttribute(root, "data-dream-wallpaper-flip", videoActive ? "video" : "image");
+      setAttribute(root, "data-dream-wallpaper-flip", videoActive || webFrames ? "video" : "image");
     } else if (root.getAttribute("data-dream-wallpaper-flip") !== null) {
       root.removeAttribute("data-dream-wallpaper-flip");
       root.style.removeProperty("--dream-wallpaper-flip-shift");
@@ -677,7 +680,7 @@
       if (UI_MODE === "full") setStyleProperty(root, "--ds-art-position", position);
       setStyleProperty(root, "--dream-wallpaper-image-size", imageSize);
       setStyleProperty(root, "--dream-wallpaper-zoom", String(zoom));
-      if (flip && videoActive) {
+      if (flip && (videoActive || webFrames)) {
         // Reflect around the viewport center while keeping the existing zoom anchor.
         setStyleProperty(root, "--dream-wallpaper-flip-shift", `${100 - 2 * positionX}%`);
       }
@@ -1086,6 +1089,17 @@
     // the media element on a cleaned-up or replaced install.
     if (window[DISABLED_KEY] || window[STATE_KEY]?.installToken !== installToken) return null;
     let media = document.getElementById(MEDIA_ID);
+    if (webFrames) {
+      if (!shellElementPresent()) { media?.remove(); return null; }
+      if (!media || media.parentElement !== document.body) {
+        media?.remove();
+        media = document.createElement("canvas");
+        media.id = MEDIA_ID;
+        media.setAttribute("aria-hidden", "true");
+        document.body.appendChild(media);
+      }
+      return media;
+    }
     if (videoConfig.mediaType !== "video" || !shellElementPresent()) {
       media?.remove();
       return null;
@@ -1233,7 +1247,7 @@
     if (window[STREAM_OWNER_KEY]?.token === installToken) {
       window[STREAM_OWNER_KEY] = null;
     }
-    const media = document.getElementById(MEDIA_ID);
+    let media = document.getElementById(MEDIA_ID);
     media?.pause?.();
     media?.removeAttribute?.("src");
     media?.load?.();
@@ -1901,6 +1915,10 @@
     if (state?.visibilityHandler) {
       document.removeEventListener?.("visibilitychange", state.visibilityHandler);
     }
+    if (webFrames) {
+      for (const type of WEB_POINTER_EVENTS) window.removeEventListener?.(type, webPointerEvent, true);
+      window.removeEventListener?.("blur", leaveWebWallpaper, true);
+    }
     stopStream();
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     mediaUrl = null;
@@ -1911,6 +1929,108 @@
     media?.load?.();
     media?.remove();
     delete window[STATE_KEY];
+    return true;
+  };
+
+  const WEB_POINTER_EVENTS = ["pointermove", "pointerdown", "pointerup", "pointerout", "pointercancel"];
+  const webInput = [];
+  let webButtons = 0;
+  let webHover = false;
+  const webClicks = new Map();
+  const queueWebPointer = (event) => {
+    if (event.type === "move" && webInput.at(-1)?.type === "move") webInput.pop();
+    if (webInput.length >= 48) {
+      webInput.length = 0;
+      webInput.push({ type: "reset" });
+      webButtons = 0;
+      webClicks.clear();
+      return;
+    }
+    webInput.push(event);
+  };
+  const leaveWebWallpaper = () => {
+    if (webHover || webButtons) queueWebPointer({ type: "reset" });
+    webHover = false;
+    webButtons = 0;
+  };
+  const webPointerEvent = (event) => {
+    if (!event.isTrusted || event.pointerType !== "mouse") return;
+    if (event.type === "pointercancel" || (event.type === "pointerout" && !event.relatedTarget)) {
+      leaveWebWallpaper();
+      return;
+    }
+    if (event.type === "pointerout") return;
+    const canvas = document.getElementById(MEDIA_ID);
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    if (!canvas || document.hidden || videoConfig.wallpaperReveal <= 0 || !width || !height) {
+      leaveWebWallpaper();
+      return;
+    }
+    const { mode = "cover", zoom = 1, x = .5, y = .5, flipHorizontal = false } = THEME.wallpaperFraming ?? {};
+    const scale = (mode === "contain" ? Math.min : Math.max)(width / canvas.width, height / canvas.height) * zoom;
+    const w = canvas.width * scale;
+    const h = canvas.height * scale;
+    const px = (event.clientX - (width - w) * x) / w;
+    const py = (event.clientY - (height - h) * y) / h;
+    const inside = px >= 0 && px < 1 && py >= 0 && py < 1;
+    const type = event.type === "pointerdown" ? "down" : event.type === "pointerup" ? "up" : "move";
+    const mask = [1, 4, 2][event.button] ?? 0;
+    if (type !== "move" && (!mask || (type === "down" ? !inside : !(webButtons & mask)))) return;
+    if (type === "move" && !inside && !webButtons) { leaveWebWallpaper(); return; }
+    webHover = inside;
+    let clicks = 0;
+    if (type === "down") {
+      const previous = webClicks.get(event.button);
+      clicks = previous && event.timeStamp - previous.at < 500 &&
+        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 5 ? previous.count % 3 + 1 : 1;
+      webClicks.set(event.button, { at: event.timeStamp, x: event.clientX, y: event.clientY, count: clicks });
+      webButtons |= mask;
+    } else if (type === "up") {
+      clicks = webClicks.get(event.button)?.count ?? 1;
+      webButtons &= ~mask;
+    }
+    queueWebPointer({ type, x: inside ? (flipHorizontal ? 1 - px : px) : -1,
+      y: inside ? py : -1, button: type === "move" ? 0 : event.button, buttons: webButtons, clicks });
+  };
+  const exchangeWebWallpaper = (jpeg) => {
+    if (!webFrames) return null;
+    const accepted = jpeg !== null && drawWebWallpaper(jpeg);
+    return { accepted, input: webInput.splice(0) };
+  };
+
+  const updateWebFraming = (next, revision) => {
+    const state = window[STATE_KEY];
+    if (!webFrames || window[DISABLED_KEY] || state?.installToken !== installToken ||
+        next?.id !== THEME.id || next.ui !== UI_MODE || next.media?.type !== "web-frames") return false;
+    THEME.wallpaperFraming = next.wallpaperFraming;
+    state.revision = revision;
+    applyRootState(document.documentElement);
+    return true;
+  };
+
+  const drawWebWallpaper = (jpeg) => {
+    if (!webFrames || webDecoding || document.hidden || videoConfig.wallpaperReveal <= 0 ||
+        typeof jpeg !== "string" || jpeg.length > 2 * 1024 * 1024) return false;
+    const canvas = syncMediaElement();
+    if (!canvas) return false;
+    webDecoding = true;
+    void (async () => {
+      let frame;
+      try {
+        const bytes = Uint8Array.from(atob(jpeg), (char) => char.charCodeAt(0));
+        frame = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+        if (window[STATE_KEY]?.installToken !== installToken || canvas.parentElement !== document.body) return;
+        if (canvas.width !== frame.width) canvas.width = frame.width;
+        if (canvas.height !== frame.height) canvas.height = frame.height;
+        canvas.getContext("2d")?.drawImage(frame, 0, 0);
+      } catch {
+        // Ignore a bad frame; the producer will send a newer one.
+      } finally {
+        frame?.close();
+        webDecoding = false;
+      }
+    })();
     return true;
   };
 
@@ -2015,6 +2135,9 @@
     canUpdateLocalVideo,
     updateLocalVideo,
     updateEffects,
+    drawWebWallpaper,
+    exchangeWebWallpaper,
+    updateWebFraming,
     videoPlayback,
     seekVideo,
     stopStream,
@@ -2064,7 +2187,12 @@
     ensure({ root: true });
   }, 30000);
   window[STATE_KEY].timer = timer;
+  if (webFrames) {
+    for (const type of WEB_POINTER_EVENTS) window.addEventListener?.(type, webPointerEvent, true);
+    window.addEventListener?.("blur", leaveWebWallpaper, true);
+  }
   const visibilityHandler = () => {
+    if (webFrames && document.hidden) leaveWebWallpaper();
     syncMediaElement();
     syncStreamState();
   };

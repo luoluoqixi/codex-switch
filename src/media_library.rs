@@ -38,7 +38,7 @@ impl MediaMode {
         match selected {
             Some(id) if id.starts_with("image:") => Self::Images,
             Some(id) if id.starts_with("video:") => Self::Videos,
-            Some(id) if id.starts_with("wallpaper-engine:") || id.starts_with("wallpaper:") => Self::WallpaperEngine,
+            Some(id) if id.starts_with("wallpaper-engine:") || id.starts_with(crate::themes::WEB_SELECTION_PREFIX) || id.starts_with("wallpaper:") => Self::WallpaperEngine,
             _ => Self::Themes,
         }
     }
@@ -112,12 +112,20 @@ impl MediaEntry {
         self.path.to_string_lossy().into_owned()
     }
     pub(crate) fn can_apply(&self, mode: MediaMode) -> bool {
+        self.can_adjust(mode)
+    }
+    pub(crate) fn is_web(&self, mode: MediaMode) -> bool {
+        cfg!(windows) && mode == MediaMode::WallpaperEngine && self.kind == "web"
+    }
+    pub(crate) fn can_adjust(&self, mode: MediaMode) -> bool {
         matches!(mode, MediaMode::Images | MediaMode::Videos)
-            || (mode == MediaMode::WallpaperEngine && self.kind == "video")
+            || (mode == MediaMode::WallpaperEngine && self.kind == "video") || self.is_web(mode)
     }
     pub(crate) fn playback_path(&self, mode: MediaMode) -> Result<PathBuf> {
-        ensure!(self.can_apply(mode), "Only video Wallpaper Engine projects can be applied");
-        if mode == MediaMode::WallpaperEngine {
+        ensure!(self.can_adjust(mode), "This wallpaper has no adjustable image or video file");
+        if self.is_web(mode) {
+            Ok(self.path.clone())
+        } else if mode == MediaMode::WallpaperEngine {
             wallpaper_video(&self.path)
         } else {
             Ok(self.path.clone())
@@ -741,12 +749,26 @@ fn workshop_directory(library: &Path) -> PathBuf {
 /// Resolve the project's declared video again at application time. Never play
 /// an embedded scene asset or follow a project file outside its own directory.
 pub(crate) fn wallpaper_video(project: &Path) -> Result<PathBuf> {
+    let path = wallpaper_entry(project, "video")?;
+    ensure!(video_extension(&path), "Unsupported wallpaper video file");
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn wallpaper_web(project: &Path) -> Result<PathBuf> {
+    let path = wallpaper_entry(project, "web")?;
+    ensure!(path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")),
+        "The Web wallpaper must declare a local HTML file");
+    Ok(path)
+}
+
+fn wallpaper_entry(project: &Path, kind: &str) -> Result<PathBuf> {
     let bytes = read_bounded(&project.join("project.json"), 1024 * 1024)?;
     let raw: Value = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
-    ensure!(raw["type"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("video")),
-        "Only video Wallpaper Engine projects can be applied");
+    ensure!(raw["type"].as_str().is_some_and(|value| value.eq_ignore_ascii_case(kind)),
+        "Wallpaper Engine project is not of type {kind}");
     let path = safe_child(project, raw["file"].as_str().unwrap_or_default())?;
-    ensure!(path.is_file() && video_extension(&path), "Unsupported wallpaper video file");
+    ensure!(path.is_file(), "Wallpaper Engine entry is not a file");
     Ok(path)
 }
 

@@ -712,8 +712,8 @@ impl Switcher {
                                 crate::tr!("theme_controls.mode_help"),
                                 crate::tr!("theme_panel.effects_help"),
                             ))
-                            .checked(self.theme_ui.full_ui && self.themes.image.is_none() && self.themes.video.is_none())
-                            .disabled(effects_disabled || self.themes.image.is_some() || self.themes.video.is_some())
+                            .checked(self.theme_ui.full_ui && self.themes.image.is_none() && self.themes.video.is_none() && !self.themes.web_active())
+                            .disabled(effects_disabled || self.themes.image.is_some() || self.themes.video.is_some() || self.themes.web_active())
                             .on_click(cx.listener(|this, value, _, cx| {
                                 this.theme_ui.full_ui = *value;
                                 this.theme_ui.dirty = true;

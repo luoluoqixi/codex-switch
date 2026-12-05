@@ -1,0 +1,632 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
+use windows::{
+    Win32::{
+        Foundation::RECT,
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, IStream},
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+        },
+    },
+    core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w},
+};
+
+mod interaction;
+pub(in crate::themes) use interaction::Audio;
+use interaction::{AudioOutput, Pointer};
+
+const WIDTH: i32 = 1280;
+const HEIGHT: i32 = 720;
+const HOST: &str = "wallpaper.test";
+const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const MAX_FRAME: usize = 2 * 1024 * 1024;
+
+type Latest = Arc<Mutex<Option<(u64, Arc<str>)>>>;
+
+pub(in crate::themes) struct Capture {
+    pub project: PathBuf,
+    latest: Latest,
+    stop: Arc<AtomicBool>,
+    audio: Arc<Mutex<Audio>>,
+    input: Arc<Mutex<Vec<Value>>>,
+    thread: Option<JoinHandle<Result<()>>>,
+}
+
+impl Capture {
+    pub fn start(project: PathBuf, prefs: Audio) -> Result<Self> {
+        let entry = crate::media_library::wallpaper_web(&project)?;
+        let latest = Latest::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let audio = Arc::new(Mutex::new(prefs));
+        let input = Arc::new(Mutex::new(Vec::new()));
+        let (ready, result) = mpsc::sync_channel(1);
+        let thread = {
+            let (project, latest, stop) = (project.clone(), latest.clone(), stop.clone());
+            let (audio, input) = (audio.clone(), input.clone());
+            thread::Builder::new()
+                .name("web-wallpaper".into())
+                .spawn(move || {
+                    let outcome = run(&project, &entry, &latest, &stop, &ready, &audio, &input);
+                    if let Err(error) = &outcome {
+                        let _ = ready.try_send(Err(format!("{error:#}")));
+                    }
+                    outcome
+                })?
+        };
+        let capture = Self {
+            project,
+            latest,
+            stop,
+            audio,
+            input,
+            thread: Some(thread),
+        };
+        match result
+            .recv_timeout(Duration::from_secs(18))
+            .context("WebView2 did not produce a wallpaper frame")?
+        {
+            Ok(()) => Ok(capture),
+            Err(error) => bail!("{error}"),
+        }
+    }
+
+    pub fn set_audio(&self, audio: Audio) {
+        if let Ok(mut saved) = self.audio.lock() {
+            *saved = audio;
+        }
+    }
+
+    pub fn input(&self, events: Value) {
+        if let Value::Array(events) = events
+            && !events.is_empty()
+            && let Ok(mut queue) = self.input.lock()
+        {
+            if queue.len() + events.len() > 96 {
+                queue.clear();
+                queue.push(json!({"type":"reset"}));
+            } else {
+                queue.extend(events);
+            }
+        }
+    }
+
+    pub fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>> {
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.thread
+                .take()
+                .unwrap()
+                .join()
+                .map_err(|_| anyhow::anyhow!("WebView2 thread panicked"))??;
+            bail!("WebView2 capture stopped");
+        }
+        Ok(self.latest.lock().ok().and_then(|slot| slot.clone()))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn pump() {
+    let mut message = MSG::default();
+    unsafe {
+        for _ in 0..64 {
+            if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                break;
+            }
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+fn wait<T>(rx: mpsc::Receiver<T>, stop: &AtomicBool) -> Result<T> {
+    let now = Instant::now();
+    loop {
+        pump();
+        match rx.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(mpsc::TryRecvError::Disconnected) => bail!("WebView2 callback was dropped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        ensure!(
+            !stop.load(Ordering::Relaxed) && now.elapsed() < Duration::from_secs(8),
+            "WebView2 operation timed out or stopped"
+        );
+        thread::sleep(Duration::from_millis(4));
+    }
+}
+
+fn run(
+    project: &Path,
+    entry: &Path,
+    latest: &Latest,
+    stop: &AtomicBool,
+    ready: &mpsc::SyncSender<std::result::Result<(), String>>,
+    audio: &Mutex<Audio>,
+    input: &Mutex<Vec<Value>>,
+) -> Result<()> {
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    struct Controller<'a> {
+        inner: ICoreWebView2Controller,
+        env: &'a ICoreWebView2Environment5,
+        exit_token: i64,
+        exited: &'a mpsc::Receiver<()>,
+    }
+    impl Drop for Controller<'_> {
+        fn drop(&mut self) {
+            let _ = unsafe { self.inner.Close() };
+            // WebView2 can still hold files open after Close returns.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < deadline
+                && matches!(self.exited.try_recv(), Err(mpsc::TryRecvError::Empty))
+            {
+                pump();
+                thread::sleep(Duration::from_millis(4));
+            }
+            let _ = unsafe { self.env.remove_BrowserProcessExited(self.exit_token) };
+        }
+    }
+
+    let profile = tempfile::Builder::new()
+        .prefix("codex-switch-web-")
+        .tempdir()?;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    }
+    let _apartment = Apartment;
+    let (tx, rx) = mpsc::channel();
+    unsafe {
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &HSTRING::from(profile.path().as_os_str()),
+            None,
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, env| {
+                let _ = tx.send((status, env));
+                Ok(())
+            })),
+        )
+        .context("Could not start the system WebView2 Runtime")?;
+    }
+    let (status, env) = wait(rx, stop)?;
+    status.context("Could not start the system WebView2 Runtime")?;
+    let env = env.context("WebView2 environment unavailable")?;
+    let exit_env = env.cast::<ICoreWebView2Environment5>()?;
+    let (exit_tx, exited) = mpsc::channel();
+    let mut exit_token = 0;
+    unsafe {
+        exit_env.add_BrowserProcessExited(
+            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                let _ = exit_tx.send(());
+                Ok(())
+            })),
+            &mut exit_token,
+        )?;
+    }
+    let (tx, rx) = mpsc::channel();
+    unsafe {
+        env.CreateCoreWebView2Controller(
+            HWND_MESSAGE,
+            &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+                move |status, controller| {
+                    let _ = tx.send((status, controller));
+                    Ok(())
+                },
+            )),
+        )?;
+    }
+    let (status, controller) = wait(rx, stop)?;
+    status?;
+    let controller = Controller {
+        inner: controller.context("WebView2 controller unavailable")?,
+        env: &exit_env,
+        exit_token,
+        exited: &exited,
+    };
+    let core = unsafe {
+        controller.inner.SetBounds(RECT {
+            right: WIDTH,
+            bottom: HEIGHT,
+            ..Default::default()
+        })?;
+        controller.inner.SetIsVisible(true)?;
+        let scale = controller.inner.cast::<ICoreWebView2Controller3>()?;
+        scale.SetShouldDetectMonitorScaleChanges(false)?;
+        scale.SetRasterizationScale(1.)?;
+        controller.inner.CoreWebView2()?
+    };
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut failure_token = 0;
+    unsafe {
+        let failed = failed.clone();
+        core.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    args.ProcessFailedKind(&mut kind)?;
+                    if matches!(
+                        kind,
+                        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                            | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                    ) {
+                        failed.set(true);
+                    }
+                }
+                Ok(())
+            })),
+            &mut failure_token,
+        )?;
+    }
+    configure(&env, &core, project)?;
+    let mut audio_output = AudioOutput::new(&env, &core)?;
+    let mut pointer = Pointer::default();
+    let relative = entry.strip_prefix(project)?;
+    let mut url = reqwest::Url::parse("https://wallpaper.test/")?;
+    {
+        let mut parts = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Invalid wallpaper origin"))?;
+        parts.pop_if_empty();
+        for component in relative {
+            parts.push(component.to_str().context("Invalid wallpaper file name")?);
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut navigation_token = 0;
+    unsafe {
+        core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let mut success = BOOL(0);
+                if let Some(args) = args {
+                    args.IsSuccess(&mut success)?;
+                }
+                let _ = tx.send(success.as_bool());
+                Ok(())
+            })),
+            &mut navigation_token,
+        )?;
+        core.Navigate(&HSTRING::from(url.as_str()))?;
+    }
+    ensure!(wait(rx, stop)?, "Web wallpaper navigation failed");
+    unsafe {
+        core.remove_NavigationCompleted(navigation_token)?;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let mut token = 0;
+    let listener = unsafe { core.GetDevToolsProtocolEventReceiver(w!("Page.screencastFrame"))? };
+    let output = latest.clone();
+    let mut last = None::<Instant>;
+    let mut version = 0;
+    unsafe {
+        listener.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let mut data = PWSTR::null();
+                args.ParameterObjectAsJson(&mut data)?;
+                let data = take_pwstr(data);
+                if let Ok(frame) = serde_json::from_str::<Value>(&data) {
+                    if let Some(id) = frame["sessionId"].as_u64() {
+                        sender.CallDevToolsProtocolMethod(
+                            w!("Page.screencastFrameAck"),
+                            &HSTRING::from(json!({"sessionId": id}).to_string()),
+                            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                                |_, _| Ok(()),
+                            )),
+                        )?;
+                    }
+                    if last.is_none_or(|at| at.elapsed() >= FRAME_INTERVAL)
+                        && let Some(jpeg) = frame["data"]
+                            .as_str()
+                            .filter(|s| s.starts_with("/9j/") && s.len() <= MAX_FRAME)
+                        && let Ok(mut output) = output.lock()
+                    {
+                        last = Some(Instant::now());
+                        version += 1;
+                        *output = Some((version, Arc::from(jpeg)));
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.CallDevToolsProtocolMethod(w!("Page.startScreencast"), w!(r#"{"format":"jpeg","quality":75,"maxWidth":1280,"maxHeight":720,"everyNthFrame":1}"#),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| { let _ = tx.send(status); Ok(()) })))?;
+    }
+    wait(rx, stop)??;
+    let mut announced = false;
+    let started = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        pump();
+        let events = input
+            .lock()
+            .map(|mut input| std::mem::take(&mut *input))
+            .unwrap_or_default();
+        for event in events {
+            pointer.dispatch(&core, &event)?;
+        }
+        if let Ok(value) = audio.lock().map(|value| *value) {
+            audio_output.update(value)?;
+        }
+        ensure!(
+            !failed.get(),
+            "WebView2 wallpaper process exited unexpectedly"
+        );
+        if !announced && latest.lock().is_ok_and(|value| value.is_some()) {
+            let _ = ready.try_send(Ok(()));
+            announced = true;
+        }
+        ensure!(
+            announced || started.elapsed() < Duration::from_secs(6),
+            "WebView2 did not return a wallpaper frame"
+        );
+        thread::sleep(Duration::from_millis(4));
+    }
+    unsafe {
+        listener.remove_DevToolsProtocolEventReceived(token)?;
+        core.remove_ProcessFailed(failure_token)?;
+    }
+    Ok(())
+}
+
+fn allowed_url(uri: &str) -> bool {
+    reqwest::Url::parse(uri).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some(HOST)
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+fn configure(env: &ICoreWebView2Environment, core: &ICoreWebView2, project: &Path) -> Result<()> {
+    let mut token = 0;
+    let folder = project.to_str().context("Invalid wallpaper folder name")?;
+    let folder = if let Some(path) = folder.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{path}")
+    } else {
+        folder.strip_prefix(r"\\?\").unwrap_or(folder).to_owned()
+    };
+    unsafe {
+        let settings = core.Settings()?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        core.cast::<ICoreWebView2_8>()?.SetIsMuted(true)?;
+        core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    args.SetCancel(!allowed_url(&take_pwstr(uri)))?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    args.SetCancel(uri != "about:blank" && !allowed_url(&uri))?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(|_, args| {
+                if let Some(args) = args {
+                    args.SetCancel(true)?;
+                    args.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.cast::<ICoreWebView2_18>()?
+            .add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        args.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        core.cast::<ICoreWebView2_3>()?
+            .SetVirtualHostNameToFolderMapping(
+                &HSTRING::from(HOST),
+                &HSTRING::from(folder),
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
+            )?;
+        core.cast::<ICoreWebView2_22>()?
+            .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        let env = env.clone();
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !allowed_url(&uri)
+                        && !uri.starts_with("data:")
+                        && !uri.starts_with("blob:https://wallpaper.test/")
+                    {
+                        let response = env.CreateWebResourceResponse(
+                            None::<&IStream>,
+                            403,
+                            w!("Forbidden"),
+                            w!(""),
+                        )?;
+                        args.SetResponse(&response)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Requires the WebView2 runtime and an interactive Windows session"]
+    fn headless_wallpaper_receives_hover_click_and_leave() {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(
+            fixture.path().join("project.json"),
+            r#"{"type":"web","file":"index.html"}"#,
+        )
+        .unwrap();
+        std::fs::write(fixture.path().join("index.html"), r#"<!doctype html><style>
+          body { margin: 0; background: #000; }
+          #tile { width: 640px; height: 360px; background: #f00; }
+          #tile:hover { background: #0f0; }
+          #tile.clicked:hover { background: #00f; }
+          </style><div id="tile" onclick="if(event.isTrusted) this.classList.add('clicked')"></div>"#).unwrap();
+        let mut capture = Capture::start(
+            std::fs::canonicalize(fixture.path()).unwrap(),
+            Audio::default(),
+        )
+        .unwrap();
+        let await_color = |capture: &mut Capture, channel: usize| {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let cutoff = Instant::now() + Duration::from_secs(4);
+            loop {
+                let (_, jpeg) = capture.latest().unwrap().unwrap();
+                let image = image::load_from_memory(&STANDARD.decode(jpeg.as_bytes()).unwrap())
+                    .unwrap()
+                    .to_rgb8();
+                let color = image.get_pixel(100, 100).0;
+                if color[channel] > 220
+                    && color
+                        .iter()
+                        .enumerate()
+                        .all(|(i, value)| i == channel || *value < 30)
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < cutoff,
+                    "Expected color channel {channel}, got {color:?}"
+                );
+                thread::sleep(Duration::from_millis(30));
+            }
+        };
+        await_color(&mut capture, 0);
+        capture.input(json!([{"type":"move","x":0.25,"y":0.25}]));
+        await_color(&mut capture, 1);
+        capture.input(json!([
+            {"type":"down","x":0.25,"y":0.25,"button":0,"clicks":1},
+            {"type":"up","x":0.25,"y":0.25,"button":0,"clicks":1}
+        ]));
+        await_color(&mut capture, 2);
+        capture.input(json!([{"type":"reset"}]));
+        await_color(&mut capture, 0);
+    }
+
+    #[test]
+    #[ignore = "Requires the WebView2 runtime and an interactive Windows session"]
+    fn headless_capture_delivers_changing_frames() {
+        let fixture = tempfile::tempdir().unwrap();
+        let project = if let Some(project) = std::env::var_os("CODEX_SWITCH_WEB_TEST_PROJECT") {
+            PathBuf::from(project)
+        } else {
+            std::fs::write(
+                fixture.path().join("project.json"),
+                r#"{"type":"web","file":"index.html"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                fixture.path().join("index.html"),
+                r#"<!doctype html><i></i><script src="theme.js"></script>"#,
+            )
+            .unwrap();
+            std::fs::write(fixture.path().join("theme.js"), r#"document.querySelector('i').animate(
+                [{transform:'translateX(0)'},{transform:'translateX(800px)'}],{duration:1000,iterations:Infinity});
+                document.querySelector('i').style.cssText='display:block;background:#246;width:100px;height:100px';"#).unwrap();
+            fixture.path().to_owned()
+        };
+        let mut capture =
+            Capture::start(std::fs::canonicalize(project).unwrap(), Audio::default()).unwrap();
+        let first = capture.latest().unwrap().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut newest = first.clone();
+        let mut changes = 0;
+        while Instant::now() < deadline {
+            if let Some((version, jpeg)) = capture.latest().unwrap()
+                && version != newest.0
+            {
+                if jpeg != newest.1 {
+                    changes += 1;
+                }
+                newest = (version, jpeg);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let delivered = newest.0 - first.0;
+        eprintln!("3 s: {delivered} captured frames, {changes} changing frames");
+        assert!(
+            delivered >= 20 && changes >= 15,
+            "No continuous animated output"
+        );
+        assert!(
+            delivered <= 93,
+            "Capture exceeded the 30 FPS forwarding cap"
+        );
+    }
+}

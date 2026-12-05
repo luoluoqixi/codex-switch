@@ -1377,6 +1377,78 @@ fn deleting_the_active_theme_stops_worker_and_preserves_global_effects() {
 }
 
 #[test]
+fn retired_web_wallpaper_selection_is_cleared_without_losing_effects() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_path = temp.path().join("state.json");
+    let root = temp.path().join("Themes");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        &state_path,
+        json!({
+            "selected": format!("wallpaper-engine-web:{}", temp.path().join("workshop/123").display()),
+            "effects": {"panelTransparency": 64, "wallpaperReveal": 82, "fullUi": true}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let service = ThemeService::new(state_path.clone());
+    let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
+    assert!(snapshot.selected.is_none());
+    assert_eq!(snapshot.status, ThemeStatus::Off);
+    assert_eq!(snapshot.transparency, 64);
+    assert_eq!(snapshot.wallpaper_reveal, 82);
+    assert!(snapshot.full_ui);
+    assert!(service.inner.lock().unwrap().worker.is_none());
+    let saved: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
+    assert!(saved["selected"].is_null());
+    assert_eq!(saved["effects"]["panelTransparency"], 64);
+}
+
+#[cfg(windows)]
+#[test]
+fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let themes = temp.path().join("Themes");
+    let project = temp.path().join("Workshop");
+    fs::create_dir(&themes).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("project.json"), r#"{"type":"web","file":"index.html"}"#).unwrap();
+    fs::write(project.join("index.html"), "<!doctype html>").unwrap();
+    let project = fs::canonicalize(project).unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, reject) = fake_worker(&service);
+    let framing = crate::media_library::Framing { contain: true, zoom: 1.5, ..Default::default() };
+    service.apply_web(project.clone(), framing).unwrap();
+    service.set_video_volume(34).unwrap();
+    service.set_video_muted(false).unwrap();
+    assert!(scripts.lock().unwrap().last().unwrap().lines().next().unwrap().contains(r#""volume":34"#));
+    service.set_effects(45, 72, false).unwrap();
+    assert!(scripts.lock().unwrap().last().unwrap().contains("\"opacity\":0.72"));
+    let snapshot = service.snapshot(themes.to_str().unwrap()).unwrap();
+    assert!(snapshot.web_active());
+    assert_eq!(snapshot.media_path(), Some(project.as_path()));
+    assert!(snapshot.video.is_none());
+    *reject.lock().unwrap() = true;
+    assert!(service.apply_web(project.clone(), Default::default()).is_err());
+    assert_eq!(service.snapshot(themes.to_str().unwrap()).unwrap().selected, snapshot.selected);
+    drop(service);
+    let service = ThemeService::new(state);
+    fake_worker(&service);
+    let unavailable = temp.path().join("unavailable-themes");
+    fs::write(&unavailable, "not a directory").unwrap();
+    let restored = service.snapshot(unavailable.to_str().unwrap()).unwrap();
+    assert_eq!(restored.selected, snapshot.selected);
+    assert!(restored.library_error.is_some());
+    assert_eq!(service.inner.lock().unwrap().web_framing, framing);
+    assert!(!restored.video_muted);
+    assert_eq!(restored.video_volume, 34);
+    service.select(themes.to_str().unwrap(), None).unwrap();
+    assert!(!service.snapshot(themes.to_str().unwrap()).unwrap().web_active());
+}
+
+#[test]
 fn effects_survive_theme_switches_off_and_service_restart() {
     let temp = tempfile::tempdir().unwrap();
     let state_path = temp.path().join("state.json");

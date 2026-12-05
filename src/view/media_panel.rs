@@ -600,6 +600,11 @@ impl Switcher {
                 }
                 return;
             }
+            if entry.is_web(mode) {
+                let framing = self.theme_ui.media.snapshot.framing(&entry.path);
+                self.run(Operation::ApplyWeb(entry.path.clone(), framing), window, cx);
+                return;
+            }
             let path = match entry.playback_path(mode) {
                 Ok(path) => path,
                 Err(error) => {
@@ -688,6 +693,8 @@ impl Switcher {
         let active = MediaMode::from_selection(self.themes.selected.as_deref()) == mode
             && self.themes.media_path() == Some(path.as_path());
         let can_apply = entry.can_apply(mode);
+        let can_adjust = entry.can_adjust(mode);
+        let is_web = entry.is_web(mode);
         let multi_select = self.theme_ui.media.multi_select
             && matches!(mode, MediaMode::Images | MediaMode::Videos);
         let selected = if multi_select {
@@ -830,7 +837,7 @@ impl Switcher {
                     let apply_owner = owner.clone();
                     let apply_path = context_path.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(if !can_apply {
+                        PopupMenuItem::new(if !can_adjust || is_web {
                             crate::tr!("media.apply_wallpaper")
                         } else if mode != MediaMode::Images {
                             crate::tr!("media.apply_video")
@@ -849,7 +856,7 @@ impl Switcher {
                         }),
                     );
                 }
-                if can_apply {
+                if can_adjust {
                     let adjust_owner = owner.clone();
                     let adjust_path = context_path.clone();
                     menu = menu.item(PopupMenuItem::new(crate::tr!("media.adjust")).on_click(
@@ -998,6 +1005,13 @@ impl Switcher {
         let no_source_matches = count == 0 && media.source_filter(mode).is_some();
         let entity = cx.entity();
         let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
+        let can_adjust = media.selected().is_some_and(|entry| entry.can_adjust(mode));
+        let selected_web = media.selected().is_some_and(|entry| entry.is_web(mode));
+        let web_controls = mode == MediaMode::WallpaperEngine && (self.themes.web_active()
+            || (self.themes.video.is_none() && selected_web));
+        let video_controls = mode == MediaMode::Videos || (mode == MediaMode::WallpaperEngine
+            && !self.themes.web_active() && (self.themes.video.is_some()
+                || media.selected().is_some_and(|entry| entry.kind == "video")));
         let error = if !media.error.is_empty() {
             media.error.clone()
         } else {
@@ -1214,7 +1228,7 @@ impl Switcher {
                                             .primary()
                                             .label(if mode == MediaMode::Images {
                                                 crate::tr!("media.apply_image")
-                                            } else if mode == MediaMode::Videos || can_apply {
+                                            } else if mode == MediaMode::Videos || (can_adjust && !selected_web) {
                                                 crate::tr!("media.apply_video")
                                             } else {
                                                 crate::tr!("media.apply_wallpaper")
@@ -1228,7 +1242,7 @@ impl Switcher {
                                                 this.activate_media(window, cx)
                                             })),
                                     )
-                                    .children(can_apply.then(|| {
+                                    .children(can_adjust.then(|| {
                                         Button::new("adjust-image")
                                             .outline()
                                             .label(crate::tr!("media.adjust"))
@@ -1273,7 +1287,7 @@ impl Switcher {
                                 },
                             )),
                     )
-                    .children(matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine).then(
+                    .children((video_controls || web_controls).then(
                         || {
                             let disabled = disabled || !self.theme_ui.synced;
                             div()
@@ -1282,8 +1296,8 @@ impl Switcher {
                                 .flex_wrap()
                                 .min_w_0()
                                 .gap_2()
-                                .child(self.render_video_progress(disabled, cx))
-                                .child(self.render_video_speed(disabled, cx))
+                                .children(video_controls.then(|| self.render_video_progress(disabled, cx)))
+                                .children(video_controls.then(|| self.render_video_speed(disabled, cx)))
                                 .child(
                                     Checkbox::new("video-muted")
                                         .label(crate::tr!("media.video_muted"))
@@ -1298,7 +1312,7 @@ impl Switcher {
                                 }))
                         },
                     ))
-                    .children((mode != MediaMode::WallpaperEngine || can_apply).then(|| {
+                    .children((mode != MediaMode::WallpaperEngine || can_apply || self.themes.web_active()).then(|| {
                         div()
                             .flex()
                             .items_center()
@@ -1306,14 +1320,14 @@ impl Switcher {
                             .child(self.render_effect_slider(
                                 false,
                                 disabled
-                                    || (self.themes.image.is_none() && self.themes.video.is_none())
+                                    || (self.themes.image.is_none() && self.themes.video.is_none() && !self.themes.web_active())
                                     || !self.theme_ui.synced,
                                 cx,
                             ))
                             .child(self.render_effect_slider(
                                 true,
                                 disabled
-                                    || (self.themes.image.is_none() && self.themes.video.is_none())
+                                    || (self.themes.image.is_none() && self.themes.video.is_none() && !self.themes.web_active())
                                     || !self.theme_ui.synced,
                                 cx,
                             ))

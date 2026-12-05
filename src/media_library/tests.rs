@@ -308,6 +308,7 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         ("2", "scene", "scene.json", false),
         ("3", "web", "index.html", true),
         ("4", "scene", "../scene.json", true),
+        ("5", "web", "index.html", false),
     ] {
         let project = workshop.join(id);
         fs::create_dir_all(&project).unwrap();
@@ -323,15 +324,17 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         if has_package {
             fs::write(project.join("scene.pkg"), b"scene").unwrap();
         }
+        if id == "5" {
+            fs::write(project.join(file), b"<!doctype html>").unwrap();
+        }
     }
 
     let mut warnings = vec![];
     let projects = scan_wallpapers(std::slice::from_ref(&workshop), &mut warnings);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("Invalid wallpaper media path"));
-    let [scene] = projects.as_slice() else {
-        panic!("Expected one packed scene");
-    };
+    assert_eq!(projects.len(), 2);
+    let scene = projects.iter().find(|project| project.kind == "scene").unwrap();
     assert_eq!(scene.path, fs::canonicalize(workshop.join("1")).unwrap());
     assert_eq!(scene.kind, "scene");
     assert_eq!(
@@ -339,6 +342,14 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         scene.path.join("preview.gif")
     );
     assert!(!scene.can_apply(MediaMode::WallpaperEngine));
+    let web = projects.iter().find(|project| project.kind == "web").unwrap();
+    assert_eq!(web.path, fs::canonicalize(workshop.join("5")).unwrap());
+    assert_eq!(web.preview.as_ref().unwrap().path(), web.path.join("preview.gif"));
+    assert_eq!(web.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
+    assert_eq!(web.can_adjust(MediaMode::WallpaperEngine), cfg!(windows));
+    if cfg!(windows) {
+        assert_eq!(web.playback_path(MediaMode::WallpaperEngine).unwrap(), web.path);
+    }
 }
 
 #[test]

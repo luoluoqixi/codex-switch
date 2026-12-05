@@ -38,7 +38,7 @@ The theme page contains four libraries:
 | Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
 | Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects; video can be applied, scene/web playback is not supported yet | Browse, apply video, adjust framing, open folder; no deletion or multi-select |
+| Wallpaper Engine | Existing Steam Workshop projects; video is supported, web is experimental on Windows, scene can be browsed | Browse, apply supported wallpapers, adjust video framing, open folder; no deletion or multi-select |
 
 ### Browse, sort, and delete
 
@@ -53,11 +53,13 @@ The theme page contains four libraries:
 
 Images and Videos default to `ThemeImages` and `ThemeVideos`. Change their default locations in Settings or Manage sources. Each library can also add, remove, change, and open additional source folders. The default source can be changed but not removed. Scans include subfolders and deduplicate overlapping sources.
 
-Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources. Scene and web are separate project types; attempting to apply either shows a not-yet-supported dialog.
+Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources.
+
+On Windows, choose Wallpaper Engine → Web, select a project, and click Apply wallpaper. The system WebView2 Runtime loads the project's local HTML in the background and sends up to 30 JPEG frames per second to a canvas in Codex, without opening another desktop window or changing Codex's CSP. The wallpaper receives mouse hover and clicks within Codex, while Codex continues to handle those clicks. Web wallpapers share mute and volume preferences with the video library. Adjust framing saves fit, zoom, position, and horizontal flip per project folder. Remote resources are not supported. Applying web wallpapers on macOS and scene wallpapers on any platform is not supported yet.
 
 ### Effects and framing
 
-- **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages can enable full styling; standalone images, videos, and Wallpaper Engine videos always use wallpaper-only mode.
+- **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages can enable full styling; standalone images, videos, and Wallpaper Engine wallpapers always use wallpaper-only mode.
 - Panel transparency and background intensity are independent: panels range from opaque (0%) to transparent (100%), and backgrounds from hidden (0%) to their original intensity (100%). Sliders apply on release. Effects and full-styling preferences persist locally across backgrounds and restarts without modifying theme packages.
 - Transparency-only changes update the existing renderer directly, without rereading artwork or rebuilding theme styles or the player. Changing full theme styling still reapplies the theme.
 - Adjust framing supports Fill window / Show entire frame, followed by additional zoom and horizontal/vertical positioning. Switching fit preserves all three slider values.

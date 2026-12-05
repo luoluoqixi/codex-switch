@@ -132,6 +132,7 @@ enum Operation {
     VideoSpeed(u8),
     ApplyImage(PathBuf, crate::media_library::Framing),
     ApplyVideo(PathBuf, crate::media_library::Framing, Option<PathBuf>),
+    ApplyWeb(PathBuf, crate::media_library::Framing),
     SaveFraming(PathBuf, crate::media_library::Framing),
     DeleteMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     OpenThemes,
@@ -384,7 +385,7 @@ impl Switcher {
         let video_apply = self.video_apply.clone();
         if matches!(operation, Operation::Refresh | Operation::DeleteMedia(_, _)) { self.invalidate_media(); }
         // A quick switch/off/delete must not discard a just-adjusted slider value.
-        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_) | Operation::DeleteMedia(_, _) | Operation::ApplyImage(_, _) | Operation::ApplyVideo(_, _, _)) {
+        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_) | Operation::DeleteMedia(_, _) | Operation::ApplyImage(_, _) | Operation::ApplyVideo(_, _, _) | Operation::ApplyWeb(..)) {
             self.take_pending_theme_effects(cx)
         } else { None };
         self.busy = true;
@@ -395,6 +396,7 @@ impl Switcher {
                 | Operation::SelectTheme(_)
                 | Operation::ApplyImage(_, _)
                 | Operation::ApplyVideo(_, _, _)
+                | Operation::ApplyWeb(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
@@ -436,6 +438,7 @@ impl Switcher {
             Operation::SelectTheme(_) => crate::tr!("view.switching_theme").into(),
             Operation::ApplyImage(_, _) => crate::tr!("media.applying_image").into(),
             Operation::ApplyVideo(_, _, _) => crate::tr!("media.applying_video").into(),
+            Operation::ApplyWeb(..) => crate::tr!("media.applying_web").into(),
             Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
             Operation::VideoMuted(_) | Operation::VideoVolume(_) => crate::tr!("media.video_sound_saving").into(),
@@ -455,7 +458,7 @@ impl Switcher {
         let image_directory = self.snapshot.settings.theme_image_directory.clone();
         let video_directory = self.snapshot.settings.theme_video_directory.clone();
         let applied_image = match &operation {
-            Operation::ApplyImage(path, framing) | Operation::ApplyVideo(path, framing, _) | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
+            Operation::ApplyImage(path, framing) | Operation::ApplyVideo(path, framing, _) | Operation::ApplyWeb(path, framing) | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
             _ => None,
         };
         let image_editor = applied_image.is_some() && crate::native_modal::active(cx).is_some();
@@ -464,6 +467,7 @@ impl Switcher {
             Operation::SelectTheme(_)
                 | Operation::ApplyImage(_, _)
                 | Operation::ApplyVideo(_, _, _)
+                | Operation::ApplyWeb(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
@@ -597,6 +601,15 @@ impl Switcher {
                             .and_then(|_| {
                                 image_framing_saved = true;
                                 theme_service.apply_video_controlled(path, framing, project, video_apply)
+                            })
+                            .map(|message| Outcome { message, ..Default::default() })
+                    }
+                    Operation::ApplyWeb(project, framing) => {
+                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
+                            .save_framing(&project, framing)
+                            .and_then(|_| {
+                                image_framing_saved = true;
+                                theme_service.apply_web(project, framing)
                             })
                             .map(|message| Outcome { message, ..Default::default() })
                     }

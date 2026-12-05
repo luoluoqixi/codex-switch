@@ -95,6 +95,8 @@ struct Session {
     revision: u64,
     generation: Option<String>,
     control: Option<super::VideoApply>,
+    #[cfg(windows)]
+    web_frame: u64,
 }
 impl Session {
     fn connect(url: &str, port: u16) -> Result<Self> {
@@ -120,6 +122,8 @@ impl Session {
             broken: false,
             failure: None,
             revision: 0,
+            #[cfg(windows)]
+            web_frame: 0,
             generation: None,
             control: None,
         })
@@ -437,6 +441,8 @@ impl Session {
                 crate::tr!("cdp.codex_has_not_confirmed_that_the_theme_styles_are")
             );
             self.applied = true;
+            #[cfg(windows)]
+            { self.web_frame = 0; }
         }
         Ok(true)
     }
@@ -469,6 +475,8 @@ pub(super) struct Runtime {
     sessions: HashMap<String, Session>,
     revision: u64,
     effects_patch: Option<String>,
+    #[cfg(windows)]
+    web_capture: Option<super::web_wallpaper::Capture>,
 }
 impl Runtime {
     pub(super) fn video_playback(
@@ -506,6 +514,8 @@ impl Runtime {
             sessions: HashMap::new(),
             revision: 0,
             effects_patch: None,
+            #[cfg(windows)]
+            web_capture: None,
         }
     }
     pub(super) fn replace(&mut self, script: &str) -> Result<ThemeStatus> {
@@ -516,10 +526,26 @@ impl Runtime {
         script: &str,
         control: Option<&super::VideoApply>,
     ) -> Result<ThemeStatus> {
+        #[cfg(windows)]
+        let web = script.lines().next()
+            .and_then(|line| line.strip_prefix(super::web_wallpaper::SCRIPT_PREFIX))
+            .map(|header| -> Result<_> {
+                let header: Value = serde_json::from_str(header)?;
+                let project = serde_json::from_value::<std::path::PathBuf>(header["project"].clone())?;
+                let audio = super::web_wallpaper::Audio {
+                    muted: header["muted"].as_bool().unwrap_or(true),
+                    volume: header["volume"].as_u64().unwrap_or(100).min(100) as u8,
+                };
+                Ok((project, audio))
+            }).transpose()?;
+        #[cfg(windows)]
+        let next_capture = web.as_ref()
+            .filter(|(path, _)| self.web_capture.as_ref().is_none_or(|active| active.project != *path))
+            .map(|(path, _)| super::web_wallpaper::Capture::start(path.clone(), Default::default())).transpose()?;
         self.effects_patch = None;
         self.revision += 1;
         let result = self.refresh_controlled(script, control);
-        if let Some(control) = control {
+        let result = if let Some(control) = control {
             let result = result.and_then(|status| control.finish().map(|_| status));
             if control.cancelled() {
                 for session in self.sessions.values_mut() {
@@ -529,12 +555,59 @@ impl Runtime {
                 }
                 return Err(super::VideoApplyCancelled.into());
             }
-            return result;
+            result
+        } else { result };
+        #[cfg(windows)]
+        if result.is_ok() {
+            if let Some((_, audio)) = web {
+                if next_capture.is_some() { self.web_capture = next_capture; }
+                if let Some(capture) = &self.web_capture { capture.set_audio(audio); }
+            } else { self.web_capture = None; }
         }
         result
     }
     pub(super) fn refresh(&mut self, script: &str) -> Result<ThemeStatus> {
+        #[cfg(windows)]
+        if self.web_capture.is_none() && super::web_wallpaper::is_payload(script) {
+            return self.replace(script);
+        }
         self.refresh_controlled(script, None)
+    }
+
+    pub(super) fn has_live_wallpaper(&self) -> bool {
+        #[cfg(windows)]
+        { self.web_capture.is_some() }
+        #[cfg(not(windows))]
+        { false }
+    }
+
+    pub(super) fn pump_web_wallpaper(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            let Some(capture) = &mut self.web_capture else { return Ok(()) };
+            let frame = match capture.latest() {
+                Ok(frame) => frame,
+                Err(error) => { self.web_capture = None; return Err(error); }
+            };
+            let Some((version, jpeg)) = frame else { return Ok(()) };
+            let mut data = None;
+            for session in self.sessions.values_mut().filter(|session| session.applied && !session.broken) {
+                let arg = if session.web_frame == version { "null" } else {
+                    // Frame data cannot become executable source.
+                    if data.is_none() { data = Some(serde_json::to_string(&*jpeg)?); }
+                    data.as_deref().unwrap_or("null")
+                };
+                let expression = format!("window.__CODEX_DREAM_SKIN_STATE__?.exchangeWebWallpaper?.({arg}) ?? null");
+                match session.evaluate_with_timeout(&expression, Duration::from_millis(300)) {
+                    Ok(mut value) => {
+                        if value["accepted"] == true { session.web_frame = version; }
+                        if let Some(input) = value.get_mut("input") { capture.input(input.take()); }
+                    }
+                    Err(_) => { session.applied = false; session.broken = true; }
+                }
+            }
+        }
+        Ok(())
     }
     pub(super) fn update_effects(&mut self, script: &str) -> Result<ThemeStatus> {
         self.effects_patch = payload::effects_patch(script);
@@ -711,6 +784,8 @@ impl Runtime {
         }
     }
     pub(super) fn clear(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        { self.web_capture = None; }
         let mut failures = Vec::new();
         for session in self.sessions.values_mut() {
             if let Err(error) = session.clear() {
@@ -1021,6 +1096,8 @@ mod tests {
                 revision: 1,
                 generation: Some("saved-theme".into()),
                 control: None,
+                #[cfg(windows)]
+                web_frame: 0,
             },
         );
         let service = ThemeService::new(state_path.to_owned());
@@ -1208,6 +1285,8 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
+            #[cfg(windows)]
+            web_frame: 0,
         };
         assert!(session.apply("first-theme", 1, None).unwrap());
         assert!(session.apply("first-theme", 1, None).unwrap());
@@ -1325,6 +1404,8 @@ mod tests {
                     revision: 0,
                     generation: None,
                     control: None,
+                    #[cfg(windows)]
+                    web_frame: 0,
                 };
                 assert!(session.apply("theme-one", 1, None).unwrap());
                 assert!(
@@ -1465,6 +1546,8 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
+            #[cfg(windows)]
+            web_frame: 0,
         };
         for (mode, _, success, cancel) in cases {
             if cancel {
@@ -1549,6 +1632,8 @@ mod tests {
             revision: 0,
             generation: None,
             control: Some(control),
+            #[cfg(windows)]
+            web_frame: 0,
         };
         let started = Instant::now();
         assert!(
@@ -1856,6 +1941,8 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
+            #[cfg(windows)]
+            web_frame: 0,
         };
         session.install("test script").unwrap();
         assert!(

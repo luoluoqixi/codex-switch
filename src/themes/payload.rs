@@ -127,13 +127,10 @@ pub(super) fn build_image(path: &Path, framing: crate::media_library::Framing, e
 
 pub(super) fn build_video(path: &Path, framing: crate::media_library::Framing, effects: super::Effects) -> Result<String> {
     let source = super::video_transfer::VideoSource::new(path)?;
-    let mut poster = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]))
-        .write_to(&mut poster, image::ImageFormat::Png)?;
     let script = build_source(path.parent().context("Missing video directory")?, json!({
         "id": format!("video:{}", path.display()),
         "name": path.file_stem().unwrap_or_default().to_string_lossy(),
-        "image": format!("data:image/png;base64,{}", STANDARD.encode(poster.into_inner())),
+        "image": transparent_art()?,
         "appearance": "auto", "wallpaperFraming": framing.json(),
         "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
             "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
@@ -142,7 +139,13 @@ pub(super) fn build_video(path: &Path, framing: crate::media_library::Framing, e
     Ok(format!("{}{script}", source.header()?))
 }
 
-fn build_source(theme_dir: &Path, mut theme: Value, effects: super::Effects, image_bytes: Option<&[u8]>) -> Result<String> {
+pub(super) fn transparent_art() -> Result<String> {
+    let mut poster = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(1, 1).write_to(&mut poster, image::ImageFormat::Png)?;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(poster.into_inner())))
+}
+
+pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::Effects, image_bytes: Option<&[u8]>) -> Result<String> {
     if !theme.is_object() {
         bail!(
             crate::tr!("payload.the_theme_configuration_root_must_be_a_json_object"; arg0 = theme_dir.display())
