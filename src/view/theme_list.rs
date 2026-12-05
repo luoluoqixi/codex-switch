@@ -1,6 +1,10 @@
 use super::*;
 use crate::themes::ThemeEntry;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::menu::PopupMenu;
+use preferences::{PreferenceWriter, ThemeLayout, ThemeView};
+mod grid;
+mod preferences;
 mod thumbnail;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +42,11 @@ pub(super) struct ThemePanel {
     multi_select: bool,
     checked: BTreeSet<String>,
     order: ThemeOrder,
+    view: ThemeView,
+    preference_writer: PreferenceWriter,
+    list_size_slider: Entity<SliderState>,
+    grid_size_slider: Entity<SliderState>,
+    grid_columns: usize,
     scroll: UniformListScrollHandle,
     panel_slider: Entity<SliderState>,
     wallpaper_slider: Entity<SliderState>,
@@ -50,7 +59,8 @@ pub(super) struct ThemePanel {
 }
 
 impl ThemePanel {
-    pub(super) fn new(cx: &mut Context<Switcher>) -> Self {
+    pub(super) fn new(path: PathBuf, cx: &mut Context<Switcher>) -> Self {
+        let (view, preference_writer) = PreferenceWriter::new(path, cx);
         let slider = |value| {
             SliderState::new()
                 .min(0.)
@@ -60,7 +70,9 @@ impl ThemePanel {
         };
         let panel_slider = cx.new(|_| slider(30.));
         let wallpaper_slider = cx.new(|_| slider(100.));
-        let subscriptions = [&panel_slider, &wallpaper_slider]
+        let list_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::List))));
+        let grid_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::Grid))));
+        let mut subscriptions: Vec<_> = [&panel_slider, &wallpaper_slider]
             .into_iter()
             .map(|state| {
                 cx.subscribe(state, |this, _, event: &SliderEvent, cx| {
@@ -75,11 +87,38 @@ impl ThemePanel {
                 })
             })
             .collect();
+        for (layout, slider) in [(ThemeLayout::List, &list_size_slider), (ThemeLayout::Grid, &grid_size_slider)] {
+            subscriptions.push(cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
+                match event {
+                    SliderEvent::Change(value) => {
+                        if this.theme_ui.view.set_size(layout, value.start()) {
+                            this.theme_ui.scroll = UniformListScrollHandle::new();
+                            this.scroll_to_selected_theme();
+                            cx.notify();
+                        }
+                    }
+                    SliderEvent::Release(_) => this.save_theme_view(cx),
+                }
+            }));
+        }
+        subscriptions.push(cx.on_app_quit(|this, _| {
+            let reply = this.theme_ui.preference_writer.save(this.theme_ui.view);
+            async move {
+                if let Ok(Err(error)) = reply.recv().await {
+                    eprintln!("Could not save theme view preferences: {error}");
+                }
+            }
+        }));
         Self {
             selected: None,
             multi_select: false,
             checked: BTreeSet::new(),
             order: ThemeOrder::default(),
+            view,
+            preference_writer,
+            list_size_slider,
+            grid_size_slider,
+            grid_columns: 1,
             scroll: UniformListScrollHandle::new(),
             panel_slider,
             wallpaper_slider,
@@ -219,7 +258,7 @@ impl Switcher {
         {
             self.theme_ui
                 .scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
+                .scroll_to_item(index / self.theme_columns(), ScrollStrategy::Nearest);
         }
     }
 
@@ -237,10 +276,24 @@ impl Switcher {
             .saturating_add_signed(direction)
             .min(self.themes.themes.len() - 1);
         self.theme_ui.selected = Some(self.themes.themes[next].id.clone());
-        self.theme_ui
-            .scroll
-            .scroll_to_item(next, ScrollStrategy::Nearest);
+        self.scroll_to_selected_theme();
         cx.notify();
+    }
+
+    fn click_theme(&mut self, key: &str, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.loaded || self.operation_pending() {
+            return;
+        }
+        window.focus(&self.theme_focus, cx);
+        if self.theme_ui.multi_select {
+            self.toggle_theme_checked(key, cx);
+            return;
+        }
+        self.theme_ui.selected = Some(key.into());
+        cx.notify();
+        if event.click_count() == 2 {
+            self.switch_selected_theme(window, cx);
+        }
     }
 
     fn toggle_theme_checked(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -324,6 +377,7 @@ impl Switcher {
             .min_w_0()
             .px_3()
             .py_0p5()
+            .h(rems(self.theme_ui.view.list_height() + 0.25))
             .children(self.theme_ui.multi_select.then(|| {
                 Checkbox::new(SharedString::from(format!("check-theme:{check_key}")))
                     .checked(self.theme_ui.checked.contains(&check_key))
@@ -346,7 +400,7 @@ impl Switcher {
                     })
                     .flex_1()
                     .min_w_0()
-                    .h_12()
+                    .h_full()
                     .disabled(disabled)
                     .accessibility_label(
                         crate::tr!("theme_panel.row_label"; name = theme.name, status = status),
@@ -358,8 +412,13 @@ impl Switcher {
                             .items_center()
                             .gap_3()
                             .w_full()
+                            .h_full()
                             .min_w_0()
-                            .child(thumbnail::render(theme.preview.as_ref(), cx))
+                            .child(thumbnail::render(
+                                theme.preview.as_ref(),
+                                rems(self.theme_ui.view.list_height() - 0.75),
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex()
@@ -384,7 +443,7 @@ impl Switcher {
                                             .text_color(cx.theme().muted_foreground)
                                             .truncate()
                                             .w_full()
-                                            .child(theme.id.clone()),
+                                            .child(theme_folder_name(&theme.id)),
                                     ),
                             )
                             .child(
@@ -392,6 +451,8 @@ impl Switcher {
                                     .flex()
                                     .flex_col()
                                     .items_end()
+                                    .h_full()
+                                    .justify_center()
                                     .gap_0p5()
                                     .flex_shrink_0()
                                     .child(
@@ -404,32 +465,16 @@ impl Switcher {
                                             })
                                             .child(status),
                                     )
-                                    .child(
+                                    .children((!theme.version.is_empty()).then(|| {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(if theme.version.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!("v{}", theme.version)
-                                            }),
-                                    ),
+                                            .child(format!("v{}", theme.version))
+                                    })),
                             ),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if this.operation_pending() {
-                            return;
-                        }
-                        if this.theme_ui.multi_select {
-                            this.toggle_theme_checked(&key, cx);
-                            return;
-                        }
-                        this.theme_ui.selected = Some(key.clone());
-                        window.focus(&this.theme_focus, cx);
-                        cx.notify();
-                        if event.click_count() == 2 {
-                            this.switch_selected_theme(window, cx);
-                        }
+                        this.click_theme(&key, event, window, cx);
                     })),
             )
             .child(
@@ -454,60 +499,7 @@ impl Switcher {
                         this.run(Operation::OpenTheme(folder_key.clone()), window, cx)
                     })),
             )
-            .context_menu(move |mut menu, _, cx| {
-                let Some(owner) = view.upgrade() else {
-                    return menu;
-                };
-                let disabled = !owner.read(cx).loaded || owner.read(cx).operation_pending();
-                let active = owner.read(cx).themes.selected.as_ref() == Some(&context_key);
-                for (label, icon, command) in [
-                    (
-                        crate::tr!("theme_panel.switch"),
-                        IconName::ArrowLeftRight,
-                        0,
-                    ),
-                    (crate::tr!("theme_panel.edit"), IconName::FilePen, 1),
-                    (
-                        crate::tr!("theme_controls.open_theme_folder"),
-                        IconName::FolderOpen,
-                        2,
-                    ),
-                    (crate::tr!("view.delete_2"), IconName::Trash, 3),
-                ] {
-                    if command == 3 {
-                        menu = menu.separator();
-                    }
-                    let view = view.clone();
-                    let id = context_key.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .icon(icon)
-                            .disabled(disabled || (command == 0 && active))
-                            .on_click(move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| match command {
-                                    0 => this.run(
-                                        Operation::SelectTheme(Some(id.clone())),
-                                        window,
-                                        cx,
-                                    ),
-                                    1 => this.edit_theme(id.clone(), window, cx),
-                                    2 => this.run(Operation::OpenTheme(id.clone()), window, cx),
-                                    _ => {
-                                        let ids = if this.theme_ui.multi_select
-                                            && this.theme_ui.checked.contains(&id)
-                                        {
-                                            this.theme_targets()
-                                        } else {
-                                            vec![id.clone()]
-                                        };
-                                        this.confirm_delete_themes(ids, window, cx);
-                                    }
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+            .context_menu(theme_context_menu(context_key, view))
     }
 
     pub(super) fn render_theme_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -519,6 +511,12 @@ impl Switcher {
             .iter()
             .find(|theme| Some(&theme.id) == self.themes.selected.as_ref());
         let entity = cx.entity();
+        let grid_observer = self.theme_grid_observer(cx);
+        let columns = self.theme_columns();
+        let layout = self.theme_ui.view.layout();
+        // Size is part of the measurement identity, not the theme's identity.
+        // GPUI Fast can cache virtual-list geometry between frames.
+        let list_id = (layout.list_id(), usize::from(self.theme_ui.view.size(layout)));
         div().id("themes-panel").flex().flex_col().flex_1().min_w_0().min_h_0()
             .child(div().flex().items_center().flex_shrink_0().gap_3().px_3().py_2().border_b_1().border_color(cx.theme().border)
                 .child(div().flex().flex_col().flex_1().min_w_0().gap_0p5()
@@ -531,6 +529,7 @@ impl Switcher {
                     .disabled(disabled).on_click(cx.listener(|this, _, window, cx| this.run(Operation::OpenThemes, window, cx)))))
             .child(div().flex().items_center().flex_shrink_0().flex_wrap().gap_2().px_3().py_2()
                 .child(div().font_semibold().flex_1().child(crate::tr!("theme_panel.themes"; count = count)))
+                .child(self.render_theme_layout(cx))
                 .child(Button::new("theme-multi-select").outline().small().selected(self.theme_ui.multi_select)
                     .label(if self.theme_ui.multi_select { crate::tr!("view.done") } else { crate::tr!("view.select") })
                     .disabled(disabled || count == 0)
@@ -544,8 +543,11 @@ impl Switcher {
                     .tooltip(crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_files")).disabled(disabled)
                     .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx)))))
             .child(div().flex().flex_col().flex_1().min_h_0().relative().track_focus(&self.theme_focus).key_context("Themes")
-                .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| this.move_theme_selection(-1, cx)))
-                .on_action(cx.listener(|this, _: &NextProfile, _, cx| this.move_theme_selection(1, cx)))
+                .on_children_prepainted(grid_observer)
+                .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| this.move_theme_selection(-(this.theme_columns() as isize), cx)))
+                .on_action(cx.listener(|this, _: &NextProfile, _, cx| this.move_theme_selection(this.theme_columns() as isize, cx)))
+                .on_action(cx.listener(|this, _: &PreviousTheme, _, cx| this.move_theme_selection(-1, cx)))
+                .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.move_theme_selection(1, cx)))
                 .on_action(cx.listener(|this, _: &FirstTheme, _, cx| this.move_theme_selection(isize::MIN, cx)))
                 .on_action(cx.listener(|this, _: &LastTheme, _, cx| this.move_theme_selection(isize::MAX, cx)))
                 .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| this.switch_selected_theme(window, cx)))
@@ -564,8 +566,11 @@ impl Switcher {
                         .child(div().font_semibold().child(crate::tr!("theme_panel.empty")))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::tr!("theme_panel.empty_help"))).into_any_element()
                 } else {
-                    uniform_list("theme-list", count, move |range, _, cx| entity.update(cx, |this, cx| {
-                        range.map(|ix| this.render_theme_row(&this.themes.themes[ix], cx).into_any_element()).collect()
+                    uniform_list(list_id, count.div_ceil(columns), move |range, _, cx| entity.update(cx, |this, cx| {
+                        range.map(|ix| match layout {
+                            ThemeLayout::List => this.render_theme_row(&this.themes.themes[ix], cx).into_any_element(),
+                            ThemeLayout::Grid => this.render_theme_grid_row(ix, columns, cx).into_any_element(),
+                        }).collect()
                     })).track_scroll(&self.theme_ui.scroll).w_full().flex_1().min_h_0().into_any_element()
                 }).child(Scrollbar::vertical(&self.theme_ui.scroll).viewport_from_layout()))
             .child(self.render_theme_actions(cx))
@@ -702,9 +707,72 @@ impl Switcher {
     }
 }
 
+fn theme_folder_name(id: &str) -> String {
+    std::path::Path::new(id)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+fn theme_context_menu(
+    key: String,
+    view: WeakEntity<Switcher>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    move |mut menu, _, cx| {
+        let Some(owner) = view.upgrade() else {
+            return menu;
+        };
+        let disabled = !owner.read(cx).loaded || owner.read(cx).operation_pending();
+        let active = owner.read(cx).themes.selected.as_ref() == Some(&key);
+        for (label, icon, command) in [
+            (crate::tr!("theme_panel.switch"), IconName::ArrowLeftRight, 0),
+            (crate::tr!("theme_panel.edit"), IconName::FilePen, 1),
+            (crate::tr!("theme_controls.open_theme_folder"), IconName::FolderOpen, 2),
+            (crate::tr!("view.delete_2"), IconName::Trash, 3),
+        ] {
+            if command == 3 {
+                menu = menu.separator();
+            }
+            let view = view.clone();
+            let id = key.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .icon(icon)
+                    .disabled(disabled || (command == 0 && active))
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| match command {
+                            0 => this.run(Operation::SelectTheme(Some(id.clone())), window, cx),
+                            1 => this.edit_theme(id.clone(), window, cx),
+                            2 => this.run(Operation::OpenTheme(id.clone()), window, cx),
+                            _ => {
+                                let ids = if this.theme_ui.multi_select && this.theme_ui.checked.contains(&id) {
+                                    this.theme_targets()
+                                } else {
+                                    vec![id.clone()]
+                                };
+                                this.confirm_delete_themes(ids, window, cx);
+                            }
+                        });
+                    }),
+            );
+        }
+        menu
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ThemeEntry, ThemeOrder};
+    use super::{ThemeEntry, ThemeOrder, theme_folder_name};
+
+    #[test]
+    fn subtitle_only_shows_the_theme_folder_name() {
+        let path = std::path::Path::new("Themes").join("雪山-theme");
+        assert_eq!(theme_folder_name(path.to_str().unwrap()), "雪山-theme");
+        assert_eq!(theme_folder_name("/theme-library/same-name/"), "same-name");
+        #[cfg(target_os = "windows")]
+        assert_eq!(theme_folder_name(r"E:\project\Themes\emilia-moonlight"), "emilia-moonlight");
+    }
 
     #[test]
     fn theme_sort_is_stable_by_identity_and_uses_modification_time() {

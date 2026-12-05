@@ -17,6 +17,7 @@ mod themes;
 mod update;
 mod view;
 mod window_placement;
+mod window_state;
 
 use gpui_kit::*;
 use std::ffi::OsString;

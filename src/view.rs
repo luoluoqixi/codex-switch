@@ -47,6 +47,8 @@ actions!(
         SelectAllThemes,
         FirstTheme,
         LastTheme,
+        PreviousTheme,
+        NextTheme,
         ToggleThemeSelection,
         EditSelectedTheme,
         SaveTheme,
@@ -67,6 +69,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SwitchProfile, Some("Profiles")),
         KeyBinding::new("up", PreviousProfile, Some("Themes")),
         KeyBinding::new("down", NextProfile, Some("Themes")),
+        KeyBinding::new("left", PreviousTheme, Some("Themes")),
+        KeyBinding::new("right", NextTheme, Some("Themes")),
         KeyBinding::new("home", FirstTheme, Some("Themes")),
         KeyBinding::new("end", LastTheme, Some("Themes")),
         KeyBinding::new("enter", SwitchProfile, Some("Themes")),
@@ -256,7 +260,7 @@ impl Switcher {
             },
             cx,
         );
-        let theme_ui = ThemePanel::new(cx);
+        let theme_ui = ThemePanel::new(store.root().join("backups/theme-view.json"), cx);
         let theme_service = ThemeService::new(store.root().join("backups/theme-state.json"));
         let mut this = Self {
             main_panel,

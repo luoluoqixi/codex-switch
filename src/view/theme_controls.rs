@@ -224,8 +224,8 @@ mod tests {
                             true
                         });
                         cx.new(|cx| {
-                            let theme_ui = ThemePanel::new(cx);
                             let root = fixture.path().to_path_buf();
+                            let theme_ui = ThemePanel::new(root.join("backups/theme-view.json"), cx);
                             let profiles = ["工作配置", "个人配置", "备用配置"]
                                 .into_iter()
                                 .enumerate()

@@ -11,6 +11,8 @@ assets::icon_assets!(
         ArrowLeftRight,
         FolderClock,
         Image,
+        LayoutGrid,
+        List,
         SlidersHorizontal,
         Trash,
         X

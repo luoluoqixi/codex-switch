@@ -19,6 +19,7 @@ pub(super) struct SettingsForm {
     language: Language,
     animation_effects: AnimationEffects,
     startup_page: MainPanel,
+    resetting_window_size: bool,
 }
 
 impl SettingsForm {
@@ -35,6 +36,7 @@ impl SettingsForm {
             language: settings.language,
             animation_effects: settings.animation_effects,
             startup_page: settings.startup_page,
+            resetting_window_size: false,
             version_limit: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.max_versions.to_string())
             }),
@@ -47,6 +49,39 @@ impl SettingsForm {
 }
 
 impl AuxiliaryWindow {
+    fn reset_main_window_size(&mut self, cx: &mut Context<Self>) {
+        let WindowContent::Settings(form) = &mut self.content else { return };
+        if form.resetting_window_size || self.owner.read(cx).operation_pending() {
+            return;
+        }
+        form.resetting_window_size = true;
+        self.error.clear();
+        self.message.clear();
+        let view = cx.entity().downgrade();
+        // Resizing the parent may synchronously render it. Release the settings
+        // view lease first, while keeping native parent modality in place.
+        cx.defer(move |cx| {
+            let request = crate::shell::reset_main_window_size(cx).map_err(|error| format!("{error:#}"));
+            cx.spawn(async move |cx| {
+                let result = match request {
+                    Ok(reply) => reply.recv().await.unwrap_or_else(|error| Err(error.to_string())),
+                    Err(error) => Err(error),
+                };
+                let _ = view.update(cx, |this, cx| {
+                    if let WindowContent::Settings(form) = &mut this.content {
+                        form.resetting_window_size = false;
+                    }
+                    match result {
+                        Ok(()) => this.message = crate::tr!("settings_window.window_size_reset").into(),
+                        Err(error) => this.error = crate::tr!("settings_window.window_size_save_failed"; error = error),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+        });
+        cx.notify();
+    }
+
     pub(super) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.owner.read(cx).operation_pending() {
             return;
@@ -268,6 +303,14 @@ impl AuxiliaryWindow {
                     })))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.animation_help")))
+                .child(div().flex().items_center().gap_3().mt_2()
+                    .child(div().text_sm().child(crate::tr!("settings_window.window_size")))
+                    .child(Button::new("reset-main-window-size").outline()
+                        .label(crate::tr!("settings_window.reset_window_size"))
+                        .disabled(busy || form.resetting_window_size)
+                        .on_click(cx.listener(|this, _, _, cx| this.reset_main_window_size(cx)))))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.window_size_help")))
                 .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.startup_and_closing")))
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.startup_page")))

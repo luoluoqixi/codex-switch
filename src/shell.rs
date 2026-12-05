@@ -3,6 +3,7 @@
 use crate::{
     store::{StartupPage, Store},
     view::Switcher,
+    window_state::MainWindowState,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
@@ -10,6 +11,8 @@ use gpui_kit::*;
 struct AppShell {
     owner: Entity<Switcher>,
     main_window: AnyWindowHandle,
+    window_state: Entity<MainWindowState>,
+    _window_state_errors: Subscription,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray: Option<tray_icon::TrayIcon>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -39,14 +42,24 @@ pub(crate) fn start(store: Store, launched_at_login: bool, startup_page: Startup
         && store
             .start_hidden_to_tray(launched_at_login)
             .unwrap_or(false);
-    let (main_window, owner) = open_window(main_options(cx, !launch_hidden), cx, |window, cx| {
+    let window_state = cx.new(|cx| MainWindowState::new(store.root().join("backups/window-state.json"), cx));
+    let options = main_options(cx, !launch_hidden, window_state.read(cx));
+    let (main_window, owner) = open_window(options, cx, |window, cx| {
         cx.new(|cx| Switcher::new(store, startup_page, window, cx))
     })
     .expect(crate::tr!("shell.could_not_open_the_codex_switch_window"));
     attach_main_close(main_window, &owner, cx);
+    attach_main_state(main_window, &window_state, cx);
+    let error_owner = owner.downgrade();
+    let window_state_errors = cx.subscribe(&window_state, move |_, event: &crate::window_state::SaveError, cx| {
+        let _ = error_owner.update(cx, |owner, cx| owner.report_shell_error(
+            crate::tr!("settings_window.window_size_save_failed"; error = event.0), cx));
+    });
     cx.set_global(AppShell {
         owner,
         main_window,
+        window_state,
+        _window_state_errors: window_state_errors,
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray: None,
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -61,17 +74,17 @@ pub(crate) fn start(store: Store, launched_at_login: bool, startup_page: Startup
     cx.activate(!launch_hidden);
 }
 
-fn main_options(cx: &App, show: bool) -> WindowOptions {
+fn main_options(cx: &App, show: bool, state: &MainWindowState) -> WindowOptions {
     let display_id = crate::window_placement::current_display_id(cx);
     WindowOptions {
         show,
         focus: show,
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             display_id,
-            size(px(800.), px(480.)),
+            state.size_for_display(display_id, cx),
             cx,
         ))),
-        window_min_size: Some(size(px(640.), px(380.))),
+        window_min_size: Some(crate::window_state::minimum_size()),
         display_id,
         titlebar: Some(TitlebarOptions {
             title: Some(crate::app_title().into()),
@@ -84,6 +97,19 @@ fn main_options(cx: &App, show: bool) -> WindowOptions {
 // The handle may outlive the native window; callers validate it with update_window.
 pub(crate) fn main_window_handle(cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<AppShell>().map(|shell| shell.main_window)
+}
+
+fn attach_main_state(handle: AnyWindowHandle, state: &Entity<MainWindowState>, cx: &mut App) {
+    let _ = cx.update_window(handle, |_, window, cx| {
+        state.update(cx, |state, cx| state.attach(window, cx));
+    });
+}
+
+pub(crate) fn reset_main_window_size(cx: &mut App) -> Result<async_channel::Receiver<crate::window_state::SaveResult>> {
+    let shell = cx.global::<AppShell>();
+    let handle = shell.main_window;
+    let state = shell.window_state.clone();
+    cx.update_window(handle, |_, window, cx| state.update(cx, |state, _| state.reset(window)))
 }
 
 fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut App) {
@@ -132,6 +158,7 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
     let shell = cx.try_global::<AppShell>()?;
     let handle = shell.main_window;
     let owner = shell.owner.clone();
+    let state = shell.window_state.clone();
     if cx
         .update_window(handle, |_, window, _| window.activate_window())
         .is_ok()
@@ -141,14 +168,16 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
         return Some(handle);
     }
     let view = owner.clone();
+    let options = main_options(cx, true, state.read(cx));
     // Opening a window renders synchronously; never call under owner.update.
-    match open_window(main_options(cx, true), cx, move |window, cx| {
+    match open_window(options, cx, move |window, cx| {
         let focus = view.read(cx).main_focus();
         focus.focus(window, cx);
         view
     }) {
         Ok((handle, _)) => {
             attach_main_close(handle, &owner, cx);
+            attach_main_state(handle, &state, cx);
             cx.global_mut::<AppShell>().main_window = handle;
             cx.activate(true);
             Some(handle)
