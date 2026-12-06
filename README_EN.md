@@ -152,6 +152,16 @@ open "target/release/bundle/osx/Codex Switch.app"
 
 `cargo build --release` only creates an executable. Use the packaging command to produce a macOS `.app` bundle.
 
+### Publish a release
+
+Commit the changes you want to release, make sure the current branch has a clean working tree, then pass the new version to the Node.js script:
+
+```sh
+node tools/release.mjs 1.0.0
+```
+
+The script updates `Cargo.toml` and `Cargo.lock`, commits the version bump, creates the `v1.0.1` tag, and prints the push command for you to run. Pushing the tag triggers GitHub Actions. Once both the Windows x64 MSI and universal macOS DMG (Apple Silicon and Intel) are built, the workflow creates a Release with generated notes and both installers. The macOS package is not notarized.
+
 ## Credits and maintenance
 
 Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin) and integrates the shared renderer, newer Codex compatibility, and wallpaper mode from [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin).

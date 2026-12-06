@@ -1,0 +1,100 @@
+name: Release installers
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: nightly-2026-10-24
+  CARGO_BUNDLE_VERSION: 0.12.0
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify tag matches both version files
+        run: node tools/release.mjs --check-tag "$GITHUB_REF_NAME"
+
+  windows:
+    needs: validate
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo ("+" + $env:RUST_TOOLCHAIN) install cargo-bundle --version $env:CARGO_BUNDLE_VERSION --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo ("+" + $env:RUST_TOOLCHAIN) build --locked --release --bin codex-switch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo ("+" + $env:RUST_TOOLCHAIN) bundle --release --format wxsmsi --binary-path target/release/codex-switch.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/bundle/wxsmsi/bin/Release/codex-switch.msi codex-switch-windows.msi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: codex-switch-windows.msi
+          if-no-files-found: error
+
+  macos:
+    needs: validate
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and package macOS universal
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          cargo "+$RUST_TOOLCHAIN" install cargo-bundle --version "$CARGO_BUNDLE_VERSION" --locked
+          for arch in aarch64 x86_64; do
+            cargo "+$RUST_TOOLCHAIN" build --locked --release --bin codex-switch --target "$arch-apple-darwin"
+          done
+          mkdir -p target/release
+          lipo -create target/aarch64-apple-darwin/release/codex-switch \
+            target/x86_64-apple-darwin/release/codex-switch -output target/release/codex-switch
+          lipo -verify_arch arm64 x86_64 target/release/codex-switch
+          codesign --force --sign - target/release/codex-switch
+          cargo "+$RUST_TOOLCHAIN" bundle --release --format dmg --binary-path target/release/codex-switch
+          cp 'target/release/bundle/dmg/Codex Switch.dmg' codex-switch-macos.dmg
+          hdiutil verify codex-switch-macos.dmg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-installer
+          path: codex-switch-macos.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*-installer'
+          path: installers
+          merge-multiple: true
+      - name: Publish tagged release with both installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME" \
+            installers/codex-switch-windows.msi installers/codex-switch-macos.dmg

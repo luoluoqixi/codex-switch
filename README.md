@@ -152,6 +152,16 @@ open "target/release/bundle/osx/Codex Switch.app"
 
 `cargo build --release` 只生成可执行文件，macOS 的 `.app` 需通过打包命令生成。
 
+### 发布新版本
+
+先提交要发布的改动，确保当前分支的工作区干净，再用 Node.js 指定新版本：
+
+```sh
+node tools/release.mjs 1.0.0
+```
+
+脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.0.1` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
+
 ## 致谢与维护
 
 主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，并集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 的共享渲染器、新版兼容处理及壁纸模式。
