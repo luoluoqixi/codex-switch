@@ -167,6 +167,7 @@ impl Switcher {
             && self.themes.transparency == snapshot.transparency
             && self.themes.wallpaper_reveal == snapshot.wallpaper_reveal
             && self.themes.full_ui == snapshot.full_ui
+            && self.themes.global_muted == snapshot.global_muted
             && self.themes.video_muted == snapshot.video_muted
             && self.themes.video_volume == snapshot.video_volume
             && self.themes.video_speed_tenths == snapshot.video_speed_tenths

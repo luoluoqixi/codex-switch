@@ -22,6 +22,14 @@ pub(crate) use web_wallpaper::{WEBVIEW2_DOWNLOAD, WebView2Initialization};
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
 
+pub(crate) fn global_mute_label(muted: bool) -> &'static str {
+    if muted {
+        crate::tr!("media.global_muted_label_on")
+    } else {
+        crate::tr!("media.global_muted_label_off")
+    }
+}
+
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -170,6 +178,7 @@ pub(crate) struct ThemeSnapshot {
     pub transparency: u8,
     pub wallpaper_reveal: u8,
     pub full_ui: bool,
+    pub global_muted: bool,
     pub video_muted: bool,
     pub video_volume: u8,
     pub video_speed_tenths: u8,
@@ -186,6 +195,7 @@ impl Default for ThemeSnapshot {
             transparency: 30,
             wallpaper_reveal: 100,
             full_ui: false,
+            global_muted: false,
             video_muted: true,
             video_volume: 100,
             video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
@@ -223,6 +233,7 @@ struct Effects {
     transparency: u8,
     wallpaper_reveal: u8,
     full_ui: bool,
+    global_muted: bool,
     video_muted: bool,
     video_volume: u8,
     video_speed_tenths: u8,
@@ -234,6 +245,7 @@ impl Default for Effects {
             transparency: 30,
             wallpaper_reveal: 100,
             full_ui: false,
+            global_muted: false,
             video_muted: true,
             video_volume: 100,
             video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
@@ -257,6 +269,9 @@ impl Effects {
                 wallpaper_reveal: percent(get("wallpaperReveal"))
                     .unwrap_or(defaults.wallpaper_reveal),
                 full_ui: get("fullUi").as_bool().unwrap_or(defaults.full_ui),
+                global_muted: get("globalMuted")
+                    .as_bool()
+                    .unwrap_or(defaults.global_muted),
                 video_muted: get("videoMuted").as_bool().unwrap_or(defaults.video_muted),
                 video_volume: percent(get("videoVolume")).unwrap_or(defaults.video_volume),
                 video_speed_tenths: percent(get("videoSpeedTenths"))
@@ -282,6 +297,7 @@ impl Effects {
             "panelTransparency": self.transparency,
             "wallpaperReveal": self.wallpaper_reveal,
             "fullUi": self.full_ui,
+            "globalMuted": self.global_muted,
             "videoMuted": self.video_muted,
             "videoVolume": self.video_volume,
             "videoSpeedTenths": self.video_speed_tenths,
@@ -455,6 +471,7 @@ impl ThemeService {
             wallpaper_reveal: library.effects.wallpaper_reveal,
             selected: library.selected.clone(),
             full_ui: library.effects.full_ui,
+            global_muted: library.effects.global_muted,
             video_muted: library.effects.video_muted,
             video_volume: library.effects.video_volume,
             video_speed_tenths: library.effects.video_speed_tenths,
@@ -562,8 +579,23 @@ impl ThemeService {
         })
     }
 
+    pub(crate) fn set_global_muted(&self, muted: bool) -> Result<String> {
+        self.update_video_preferences(|effects| effects.global_muted = muted)?;
+        Ok(if muted {
+            crate::tr!("media.global_muted_on")
+        } else {
+            crate::tr!("media.global_muted_off")
+        }
+        .into())
+    }
+
     pub(crate) fn set_video_muted(&self, muted: bool) -> Result<String> {
-        self.update_video_preferences(|effects| effects.video_muted = muted)?;
+        self.update_video_preferences(|effects| {
+            if effects.video_muted && !muted {
+                effects.global_muted = false;
+            }
+            effects.video_muted = muted;
+        })?;
         Ok(crate::tr!("media.video_sound_saved").into())
     }
 
@@ -596,7 +628,8 @@ impl ThemeService {
         }
         let mut effects = library.effects;
         update(&mut effects);
-        let script = if library.video.is_some()
+        let script = if effects.global_muted != library.effects.global_muted
+            || library.video.is_some()
             || library
                 .selected
                 .as_deref()

@@ -1323,17 +1323,29 @@ impl Switcher {
                             )
                             .children(video_controls.then(|| self.render_video_speed(disabled, cx)))
                             .child(
-                                Checkbox::new("video-muted")
-                                    .label(crate::tr!("media.video_muted"))
-                                    .checked(self.themes.video_muted)
-                                    .disabled(disabled)
-                                    .on_click(cx.listener(|this, checked, window, cx| {
-                                        this.run(Operation::VideoMuted(*checked), window, cx);
-                                    })),
-                            )
-                            .children(
-                                (!self.themes.video_muted)
-                                    .then(|| self.render_video_volume(disabled, cx)),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .ml_auto()
+                                    .flex_shrink_0()
+                                    .gap_2()
+                                    .children(
+                                        (!self.themes.video_muted)
+                                            .then(|| self.render_video_volume(disabled, cx)),
+                                    )
+                                    .child(
+                                        Checkbox::new("video-muted")
+                                            .label(crate::tr!("media.video_muted"))
+                                            .checked(self.themes.video_muted)
+                                            .disabled(disabled)
+                                            .on_click(cx.listener(|this, checked, window, cx| {
+                                                this.run(
+                                                    Operation::VideoMuted(*checked),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
                             )
                     }))
                     .children(

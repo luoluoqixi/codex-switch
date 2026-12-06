@@ -20,6 +20,8 @@ struct AppShell {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_themes: Vec<TrayTheme>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
+    tray_audio: TrayAudio,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     _tray_observer: Option<Subscription>,
 }
 impl Global for AppShell {}
@@ -34,6 +36,7 @@ enum Command {
     OpenThemeGallery,
     SwitchProfile(String),
     SwitchTheme(Option<String>),
+    ToggleGlobalMute,
     Quit,
 }
 
@@ -79,6 +82,8 @@ pub(crate) fn start(
         tray_profiles: Vec::new(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_themes: Vec::new(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        tray_audio: TrayAudio::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         _tray_observer: None,
     });
@@ -234,6 +239,10 @@ fn dispatch(command: Command, cx: &mut App) {
         return;
     }
     let owner = cx.global::<AppShell>().owner.clone();
+    if matches!(command, Command::ToggleGlobalMute) {
+        owner.update(cx, |owner, cx| owner.toggle_global_mute(cx));
+        return;
+    }
     if matches!(
         command,
         Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery
@@ -286,7 +295,10 @@ fn dispatch(command: Command, cx: &mut App) {
             Command::Show => {}
             Command::Settings => owner.show_settings(cx),
             Command::ImportTheme => owner.import_theme(window, cx),
-            Command::RestartChatGpt | Command::SwitchProfile(_) | Command::SwitchTheme(_) => {
+            Command::RestartChatGpt
+            | Command::SwitchProfile(_)
+            | Command::SwitchTheme(_)
+            | Command::ToggleGlobalMute => {
                 unreachable!()
             }
             Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery => {
@@ -367,9 +379,26 @@ fn tray_profiles(cx: &App) -> Vec<TrayProfile> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TrayAudio {
+    muted: bool,
+    enabled: bool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn tray_audio(cx: &App) -> TrayAudio {
+    let owner = cx.global::<AppShell>().owner.read(cx);
+    TrayAudio {
+        muted: owner.theme_snapshot().global_muted,
+        enabled: owner.can_toggle_global_mute(),
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn tray_menu(
     profiles: &[TrayProfile],
     themes: &[TrayTheme],
+    audio: TrayAudio,
 ) -> anyhow::Result<tray_icon::menu::Menu> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -444,6 +473,13 @@ fn tray_menu(
         ),
         &PredefinedMenuItem::separator(),
         &theme_menu,
+        &CheckMenuItem::with_id(
+            "global-mute",
+            crate::themes::global_mute_label(audio.muted),
+            audio.enabled,
+            audio.muted,
+            None,
+        ),
         &MenuItem::with_id("import-theme", crate::tr!("shell.import_theme"), true, None),
         &MenuItem::with_id(
             "open-theme-gallery",
@@ -463,16 +499,18 @@ fn tray_menu(
 fn refresh_tray_menu(cx: &mut App) {
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
+    let audio = tray_audio(cx);
     let shell = cx.global_mut::<AppShell>();
-    if shell.tray_profiles == profiles && shell.tray_themes == themes {
+    if shell.tray_profiles == profiles && shell.tray_themes == themes && shell.tray_audio == audio {
         return;
     }
     if let Some(tray) = &shell.tray {
-        match tray_menu(&profiles, &themes) {
+        match tray_menu(&profiles, &themes, audio) {
             Ok(menu) => {
                 tray.set_menu(Some(Box::new(menu)));
                 shell.tray_profiles = profiles;
                 shell.tray_themes = themes;
+                shell.tray_audio = audio;
             }
             Err(error) => eprintln!(
                 "{}",
@@ -489,8 +527,9 @@ fn install_tray(cx: &mut App) {
     };
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
+    let audio = tray_audio(cx);
     let build = || -> anyhow::Result<_> {
-        let menu = tray_menu(&profiles, &themes)?;
+        let menu = tray_menu(&profiles, &themes, audio)?;
         let image = image::load_from_memory(include_bytes!("../assets/icon.png"))?
             .resize(32, 32, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
@@ -509,6 +548,7 @@ fn install_tray(cx: &mut App) {
             cx.global_mut::<AppShell>().tray = Some(tray);
             cx.global_mut::<AppShell>().tray_profiles = profiles;
             cx.global_mut::<AppShell>().tray_themes = themes;
+            cx.global_mut::<AppShell>().tray_audio = audio;
             let owner = cx.global::<AppShell>().owner.clone();
             let observer = cx.observe(&owner, |_, cx| refresh_tray_menu(cx));
             cx.global_mut::<AppShell>()._tray_observer = Some(observer);
@@ -531,6 +571,7 @@ fn install_tray(cx: &mut App) {
                 let command = match event.id.0.as_str() {
                     "show" => Command::Show,
                     "settings" => Command::Settings,
+                    "global-mute" => Command::ToggleGlobalMute,
                     "restart-chatgpt" => Command::RestartChatGpt,
                     "close-chatgpt" => Command::CloseChatGpt,
                     "open-config-directory" => Command::OpenConfigDirectory,
@@ -579,12 +620,37 @@ fn install_tray(_: &mut App) {}
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::tray_menu;
+    use super::{TrayAudio, tray_menu};
     use tray_icon::menu::MenuItemKind;
 
     #[test]
+    fn tray_global_mute_reflects_shared_state_and_availability() {
+        for (muted, enabled) in [(false, true), (true, true), (true, false)] {
+            let menu = tray_menu(&[], &[], TrayAudio { muted, enabled }).unwrap();
+            let items = menu.items();
+            let item = items
+                .iter()
+                .find(|item| item.id().0 == "global-mute")
+                .unwrap();
+            let MenuItemKind::Check(item) = item else {
+                panic!("Global mute must expose its checked state");
+            };
+            assert_eq!(item.is_checked(), muted);
+            assert_eq!(item.is_enabled(), enabled);
+            assert_eq!(
+                item.text(),
+                if muted {
+                    crate::tr!("media.global_muted_label_on")
+                } else {
+                    crate::tr!("media.global_muted_label_off")
+                }
+            );
+        }
+    }
+
+    #[test]
     fn tray_commands_follow_the_requested_order_without_app_status() {
-        let menu = tray_menu(&[], &[]).unwrap();
+        let menu = tray_menu(&[], &[], TrayAudio::default()).unwrap();
         let items = menu.items();
         let order: Vec<_> = items
             .iter()
@@ -605,6 +671,7 @@ mod tests {
                 "open-config-directory",
                 "separator",
                 "switch-theme",
+                "global-mute",
                 "import-theme",
                 "open-theme-gallery",
                 "separator",

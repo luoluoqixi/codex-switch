@@ -157,7 +157,7 @@ pub(super) fn build_video(
             "image": transparent_art()?,
             "appearance": "auto", "wallpaperFraming": framing.json(),
             "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
-                "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
+                "muted": effects.global_muted || effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
                 "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
         }),
         super::Effects {
@@ -258,6 +258,9 @@ pub(super) fn build_source(
     theme["userTransparency"] = json!(effects.transparency);
     if !theme["media"].is_object() {
         theme["media"] = json!({});
+    }
+    if effects.global_muted {
+        theme["media"]["muted"] = json!(true);
     }
     theme["media"]["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
     let css_path = theme_dir.join("theme.css");

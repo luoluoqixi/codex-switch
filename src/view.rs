@@ -156,6 +156,7 @@ enum Operation {
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
     ThemeEffects(u8, u8, bool),
+    GlobalMuted(bool),
     VideoMuted(bool),
     VideoVolume(u8),
     VideoSpeed(u8),
@@ -447,6 +448,7 @@ impl Switcher {
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
+                | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
                 | Operation::VideoSpeed(_)
@@ -461,6 +463,14 @@ impl Switcher {
         }
         self.app_revision += 1;
         self.is_error = false;
+        let mute_update = match &operation {
+            Operation::GlobalMuted(muted) => Some((Some(*muted), None)),
+            Operation::VideoMuted(muted) => Some((
+                (self.themes.video_muted && !muted).then_some(false),
+                Some(*muted),
+            )),
+            _ => None,
+        };
         let close_auxiliary = matches!(operation, Operation::Create(_));
         self.message = match &operation {
             Operation::Refresh => crate::tr!("view.loading_configuration").into(),
@@ -494,7 +504,7 @@ impl Switcher {
             }
             Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
-            Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
+            Operation::GlobalMuted(_) | Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
                 crate::tr!("media.video_sound_saving").into()
             }
             Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
@@ -528,6 +538,7 @@ impl Switcher {
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
+                | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
                 | Operation::VideoSpeed(_)
@@ -709,6 +720,14 @@ impl Switcher {
                         message,
                         ..Default::default()
                     }),
+                Operation::GlobalMuted(muted) => {
+                    theme_service
+                        .set_global_muted(muted)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
                 Operation::VideoMuted(muted) => {
                     theme_service.set_video_muted(muted).map(|message| Outcome {
                         message,
@@ -768,6 +787,14 @@ impl Switcher {
                 this.video_apply = None;
                 let cancelled = result.as_ref().is_err_and(|error| error.is::<crate::themes::VideoApplyCancelled>());
                 let success = result.is_ok();
+                if success && let Some((global_muted, video_muted)) = mute_update {
+                    if let Some(muted) = global_muted {
+                        this.themes.global_muted = muted;
+                    }
+                    if let Some(muted) = video_muted {
+                        this.themes.video_muted = muted;
+                    }
+                }
                 let webview2 = result.as_ref().is_err_and(|error| error.is::<crate::themes::WebView2Initialization>());
                 if image_framing_saved && let Some((path, framing)) = applied_image {
                     this.remember_image_framing(path, framing);

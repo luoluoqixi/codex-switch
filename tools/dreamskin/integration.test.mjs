@@ -9,7 +9,7 @@ export async function runIntegrationTests(assetRoot) {
   const rust = await fs.readFile(new URL('../../src/themes/payload.rs', import.meta.url), 'utf8');
   const cleanup = rust.match(/const CLEANUP: &str = r#"(.*?)"#;/s)?.[1];
   assert.ok(cleanup, 'Exercise the actual Rust cleanup script');
-  const videoApplyTemplate = rust.match(/script = format!\(r#"(\(\{script\}\)\.then\(async result => .*?)"#\);/s)?.[1];
+  const videoApplyTemplate = rust.match(/script = format!\(\s*r#"(\(\{script\}\)\.then\(async result => .*?)"#\s*\);/s)?.[1];
   assert.ok(videoApplyTemplate, "Exercise the actual Rust local-video completion wrapper");
   const videoApply = payload => videoApplyTemplate.replaceAll("{{", "{").replaceAll("}}", "}")
     .replace("{playback_error}", JSON.stringify("Audible playback failed"))
@@ -18,7 +18,7 @@ export async function runIntegrationTests(assetRoot) {
   const cancellationSource = await fs.readFile(new URL('../../src/themes/video_apply.rs', import.meta.url), 'utf8');
   const cancellation = Object.fromEntries([...cancellationSource.matchAll(/const (BEGIN|CANCEL): &str = r#"(.*?)"#;/gs)]
     .map(([, name, source]) => [name, source]));
-  const preflightBody = rust.split('format!(r#"const operation = ')[1]?.split('"#,')[0];
+  const preflightBody = rust.match(/format!\(\s*r#"const operation = (.*?)"#,?/s)?.[1];
   const preflightTemplate = preflightBody && 'const operation = ' + preflightBody;
   assert.ok(preflightTemplate, 'Exercise the actual cancellable video preflight');
   const preflight = preflightTemplate.replaceAll('{{', '{').replaceAll('}}', '}')

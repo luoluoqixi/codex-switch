@@ -976,6 +976,270 @@ fn video_wallpaper_restores_effects_and_switches_cleanly_with_images_and_themes(
 }
 
 #[test]
+fn global_mute_is_independent_persistent_and_cleared_only_by_explicit_unmute() {
+    use crate::media_library::Framing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    effects_themes(&root);
+    let state = temp.path().join("state.json");
+    let movie = temp.path().join("movie.mp4");
+    fs::write(&movie, b"fixture").unwrap();
+    let movie = fs::canonicalize(movie).unwrap();
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    assert!(!Effects::default().global_muted);
+    assert!(!ThemeSnapshot::default().global_muted);
+    for invalid in [Value::Null, json!("true"), json!(1)] {
+        assert!(!Effects::from_saved(&json!({"effects": {"globalMuted": invalid}})).global_muted);
+    }
+    service.set_video_muted(false).unwrap();
+    service.set_video_volume(35).unwrap();
+    service.set_global_muted(true).unwrap();
+    assert!(
+        scripts.lock().unwrap().is_empty(),
+        "No active wallpaper: only persist"
+    );
+    service
+        .apply_video(movie.clone(), Framing::default())
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#)
+    );
+    let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
+    assert!(snapshot.global_muted);
+    assert!(
+        !snapshot.video_muted,
+        "Global mute preserves the wallpaper preference"
+    );
+    assert_eq!(snapshot.video_volume, 35);
+    service.set_video_volume(60).unwrap();
+    service.set_video_speed(15).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#)
+    );
+    service.shutdown().unwrap();
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    assert!(
+        service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .global_muted
+    );
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#)
+    );
+    service.set_video_muted(false).unwrap();
+    assert!(
+        service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .global_muted,
+        "An unchanged preference must not unmute globally"
+    );
+    service.set_global_muted(false).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
+    service.set_video_muted(true).unwrap();
+    service.set_global_muted(true).unwrap();
+    service.set_global_muted(false).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#),
+        "Turning off global mute keeps wallpaper mute"
+    );
+    service.set_global_muted(true).unwrap();
+    service.set_video_muted(false).unwrap();
+    let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
+    assert!(!snapshot.global_muted && !snapshot.video_muted);
+    assert_eq!(snapshot.video_volume, 60);
+    assert_eq!(snapshot.video_speed_tenths, 15);
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    assert_eq!(saved["effects"]["globalMuted"], false);
+    assert_eq!(saved["effects"]["videoMuted"], false);
+}
+
+#[test]
+fn global_mute_covers_theme_media_and_survives_wallpaper_switches() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let dir = Path::new(&themes[0].id);
+    let mut theme = payload::read_theme(dir).unwrap();
+    theme["media"] = json!({"type": "video", "muted": false});
+    fs::write(dir.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let (scripts, _) = fake_worker(&service);
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    service.set_global_muted(true).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#)
+    );
+    service
+        .select(root.to_str().unwrap(), Some(themes[1].id.clone()))
+        .unwrap();
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":true"#)
+    );
+    service.set_global_muted(false).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
+    assert_eq!(
+        payload::read_theme(dir).unwrap(),
+        theme,
+        "Never overwrite author preferences"
+    );
+}
+
+#[test]
+fn failed_global_mute_and_automatic_unmute_restore_both_preferences() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    effects_themes(&root);
+    let state = temp.path().join("state.json");
+    let movie = temp.path().join("movie.mp4");
+    fs::write(&movie, b"fixture").unwrap();
+    let service = ThemeService::new(state.clone());
+    let (_, reject) = fake_worker(&service);
+    service.apply_video(movie, Default::default()).unwrap();
+    let before = fs::read(&state).unwrap();
+    *reject.lock().unwrap() = true;
+    assert!(service.set_global_muted(true).is_err());
+    assert_eq!(fs::read(&state).unwrap(), before);
+    assert!(
+        !service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .global_muted
+    );
+    *reject.lock().unwrap() = false;
+    service.set_global_muted(true).unwrap();
+    let before = fs::read(&state).unwrap();
+    *reject.lock().unwrap() = true;
+    assert!(service.set_video_muted(false).is_err());
+    assert_eq!(fs::read(&state).unwrap(), before);
+    let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
+    assert!(snapshot.global_muted && snapshot.video_muted);
+}
+
+#[cfg(windows)]
+#[test]
+fn global_mute_controls_web_and_scene_audio_across_switches_and_restore() {
+    use crate::media_library::LiveWallpaperKind;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    fs::create_dir(&root).unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    let last_audio = || -> Value {
+        let scripts = scripts.lock().unwrap();
+        let header = scripts.last().unwrap().lines().next().unwrap();
+        serde_json::from_str(header.strip_prefix(web_wallpaper::SCRIPT_PREFIX).unwrap()).unwrap()
+    };
+    service.set_video_muted(false).unwrap();
+    service.set_video_volume(34).unwrap();
+    service.set_global_muted(true).unwrap();
+    for (kind, name, file) in [
+        (LiveWallpaperKind::Web, "web", "index.html"),
+        (LiveWallpaperKind::Scene, "scene", "scene.json"),
+    ] {
+        let project = temp.path().join(name);
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("project.json"),
+            json!({"type": name, "file": file}).to_string(),
+        )
+        .unwrap();
+        fs::write(project.join(file), "{}").unwrap();
+        fs::write(project.join("scene.pkg"), "fixture").unwrap();
+        service
+            .apply_live_wallpaper(project, kind, Default::default())
+            .unwrap();
+        assert_eq!(last_audio()["muted"], true);
+        assert_eq!(last_audio()["volume"], 34);
+        service.set_global_muted(false).unwrap();
+        assert_eq!(last_audio()["muted"], false);
+        service.set_video_muted(true).unwrap();
+        service.set_global_muted(true).unwrap();
+        service.set_video_muted(false).unwrap();
+        assert_eq!(last_audio()["muted"], false);
+        assert!(
+            !service
+                .snapshot(root.to_str().unwrap())
+                .unwrap()
+                .global_muted
+        );
+        service.set_global_muted(true).unwrap();
+    }
+    service.shutdown().unwrap();
+    let service = ThemeService::new(state);
+    let (scripts, _) = fake_worker(&service);
+    let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
+    assert!(snapshot.global_muted && !snapshot.video_muted);
+    let scripts = scripts.lock().unwrap();
+    let header = scripts.last().unwrap().lines().next().unwrap();
+    let audio: Value =
+        serde_json::from_str(header.strip_prefix(web_wallpaper::SCRIPT_PREFIX).unwrap()).unwrap();
+    assert_eq!(audio["muted"], true);
+    assert_eq!(audio["volume"], 34);
+}
+
+#[test]
 fn video_sound_is_opt_in_shared_between_libraries_and_persistent() {
     use crate::media_library::Framing;
     let temp = tempfile::tempdir().unwrap();

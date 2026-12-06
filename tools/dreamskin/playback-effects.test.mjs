@@ -60,8 +60,8 @@ export async function runPlaybackEffectsTests(assetRoot) {
     return JSON.parse(match[1]);
   };
   const outer = literal(/let mut script = format!\(\s*("(?:[^"\\]|\\.)*"),/s);
-  const config = literal(/let config = format!\(("(?:[^"\\]|\\.)*")\);/s);
-  const imagePreflight = literal(/format!\(("const picture = (?:[^"\\]|\\.)*"),/s);
+  const config = literal(/let config = format!\(\s*("(?:[^"\\]|\\.)*")\s*\);/s);
+  const imagePreflight = literal(/format!\(\s*("const picture = (?:[^"\\]|\\.)*"),/s);
   for (const afterDecode of [true, false]) {
     const f = makeFixture();
     f.context.Image = class { async decode() {} };

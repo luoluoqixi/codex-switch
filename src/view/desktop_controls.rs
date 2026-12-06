@@ -241,9 +241,21 @@ impl Switcher {
                 };
                 let owner = owner.read(cx);
                 let settings_disabled = owner.busy || !owner.loaded || owner.prompt_open;
+                let mute_disabled = !owner.can_toggle_global_mute();
+                let global_muted = owner.themes.global_muted;
+                let mute = view.clone();
                 let settings = view.clone();
                 let about = view.clone();
                 menu.item(
+                    PopupMenuItem::new(crate::themes::global_mute_label(global_muted))
+                        .checked(global_muted)
+                        .disabled(mute_disabled)
+                        .on_click(move |_, _, cx| {
+                            let _ = mute.update(cx, |this, cx| this.toggle_global_mute(cx));
+                        }),
+                )
+                .separator()
+                .item(
                     PopupMenuItem::new(crate::tr!("shell.settings"))
                         .disabled(settings_disabled)
                         .on_click(move |_, _, cx| {

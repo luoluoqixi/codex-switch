@@ -7,6 +7,16 @@ impl Switcher {
         &self.themes
     }
 
+    pub(crate) fn can_toggle_global_mute(&self) -> bool {
+        self.loaded && !self.operation_pending()
+    }
+
+    pub(crate) fn toggle_global_mute(&mut self, cx: &mut Context<Self>) {
+        if self.can_toggle_global_mute() {
+            self.run_with_origin(Operation::GlobalMuted(!self.themes.global_muted), None, cx);
+        }
+    }
+
     pub(crate) fn select_theme_from_tray(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.loaded && !self.operation_pending() {
             self.run_with_origin(Operation::SelectTheme(id), None, cx);
@@ -359,6 +369,19 @@ mod tests {
                     })
                     .unwrap();
                     owner.update(cx, |this, cx| {
+                        if let Ok(mode) = std::env::var("CODEX_SWITCH_PREVIEW_AUDIO") {
+                            // Layout-only fixture: no renderer, media playback, or real settings.
+                            this.main_panel = MainPanel::Themes;
+                            this.themes.video_muted = false;
+                            this.themes.video_volume = 100;
+                            this.theme_ui.synced = true;
+                            this.theme_ui.media.mode = if mode == "web" {
+                                this.themes.selected = Some("wallpaper-engine-live-web:C:\\preview".into());
+                                crate::media_library::MediaMode::WallpaperEngine
+                            } else {
+                                crate::media_library::MediaMode::Videos
+                            };
+                        }
                         if let Ok(directory) = std::env::var("CODEX_SWITCH_PREVIEW_THEMES_DIR") {
                             this.main_panel = MainPanel::Themes;
                             this.snapshot.settings.theme_directory = directory;
