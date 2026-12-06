@@ -1,12 +1,14 @@
 //! Application lifetime is independent of the main window. Native tray/menu
 //! callbacks only enqueue commands; GPUI handles them on its foreground thread.
 use crate::{
+    media_library::{MediaMode, MediaSnapshot},
     store::{StartupPage, Store},
     view::Switcher,
     window_state::MainWindowState,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
+use std::path::PathBuf;
 
 struct AppShell {
     owner: Entity<Switcher>,
@@ -20,6 +22,8 @@ struct AppShell {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_themes: Vec<TrayTheme>,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
+    tray_media: [Vec<TrayTheme>; 3],
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_audio: TrayAudio,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     _tray_observer: Option<Subscription>,
@@ -32,10 +36,9 @@ enum Command {
     RestartChatGpt,
     CloseChatGpt,
     OpenConfigDirectory,
-    ImportTheme,
-    OpenThemeGallery,
     SwitchProfile(String),
     SwitchTheme(Option<String>),
+    SwitchMedia(MediaMode, PathBuf),
     ToggleGlobalMute,
     Quit,
 }
@@ -82,6 +85,8 @@ pub(crate) fn start(
         tray_profiles: Vec::new(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_themes: Vec::new(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        tray_media: Default::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_audio: TrayAudio::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -245,12 +250,11 @@ fn dispatch(command: Command, cx: &mut App) {
     }
     if matches!(
         command,
-        Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery
+        Command::CloseChatGpt | Command::OpenConfigDirectory
     ) {
         owner.update(cx, |owner, cx| match command {
             Command::CloseChatGpt => owner.close_chatgpt_from_tray(cx),
             Command::OpenConfigDirectory => owner.open_config_directory(cx),
-            Command::OpenThemeGallery => owner.open_theme_gallery(cx),
             _ => unreachable!(),
         });
         return;
@@ -261,6 +265,12 @@ fn dispatch(command: Command, cx: &mut App) {
     }
     if let Command::SwitchTheme(id) = command {
         owner.update(cx, |owner, cx| owner.select_theme_from_tray(id, cx));
+        return;
+    }
+    if let Command::SwitchMedia(mode, path) = command {
+        owner.update(cx, |owner, cx| {
+            owner.switch_media_from_tray(mode, &path, cx)
+        });
         return;
     }
     if matches!(command, Command::RestartChatGpt | Command::SwitchProfile(_)) {
@@ -294,14 +304,14 @@ fn dispatch(command: Command, cx: &mut App) {
         owner.update(cx, |owner, cx| match command {
             Command::Show => {}
             Command::Settings => owner.show_settings(cx),
-            Command::ImportTheme => owner.import_theme(window, cx),
             Command::RestartChatGpt
             | Command::SwitchProfile(_)
             | Command::SwitchTheme(_)
+            | Command::SwitchMedia(..)
             | Command::ToggleGlobalMute => {
                 unreachable!()
             }
-            Command::CloseChatGpt | Command::OpenConfigDirectory | Command::OpenThemeGallery => {
+            Command::CloseChatGpt | Command::OpenConfigDirectory => {
                 unreachable!()
             }
             Command::Quit => owner.request_exit(window, cx),
@@ -345,6 +355,109 @@ fn tray_themes(cx: &App) -> Vec<TrayTheme> {
         }
     }));
     themes
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const TRAY_MEDIA_MODES: [MediaMode; 3] = [
+    MediaMode::Images,
+    MediaMode::Videos,
+    MediaMode::WallpaperEngine,
+];
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn media_menu_prefix(mode: MediaMode) -> &'static str {
+    match mode {
+        MediaMode::Images => "switch-image:",
+        MediaMode::Videos => "switch-video:",
+        MediaMode::WallpaperEngine => "switch-wallpaper-engine:",
+        MediaMode::Themes => unreachable!(),
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn media_command(id: &str) -> Option<Command> {
+    TRAY_MEDIA_MODES.into_iter().find_map(|mode| {
+        id.strip_prefix(media_menu_prefix(mode))
+            .filter(|path| !path.is_empty())
+            .map(|path| Command::SwitchMedia(mode, PathBuf::from(path)))
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn media_choices(
+    snapshot: &MediaSnapshot,
+    active: &crate::themes::ThemeSnapshot,
+    enabled: bool,
+    message: Option<&str>,
+) -> [Vec<TrayTheme>; 3] {
+    TRAY_MEDIA_MODES.map(|mode| {
+        let mut choices: Vec<_> = snapshot
+            .entries(mode)
+            .iter()
+            .map(|entry| {
+                let current = MediaMode::from_selection(active.selected.as_deref()) == mode
+                    && active.media_path() == Some(entry.path.as_path());
+                TrayTheme {
+                    id: Some(entry.id()),
+                    name: entry.name.clone(),
+                    current,
+                    enabled: enabled && !current && entry.can_apply(mode),
+                }
+            })
+            .collect();
+        if choices.is_empty() {
+            choices.push(TrayTheme {
+                id: None,
+                name: message.unwrap_or(crate::tr!("media.empty")).into(),
+                current: false,
+                enabled: false,
+            });
+        }
+        choices
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn tray_media(cx: &App) -> [Vec<TrayTheme>; 3] {
+    let owner = cx.global::<AppShell>().owner.read(cx);
+    media_choices(
+        owner.media_snapshot(),
+        owner.theme_snapshot(),
+        owner.can_switch_media(),
+        owner.media_library_message(),
+    )
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn media_menu(mode: MediaMode, choices: &[TrayTheme]) -> anyhow::Result<tray_icon::menu::Submenu> {
+    use tray_icon::menu::{CheckMenuItem, MenuItem, Submenu};
+    let prefix = media_menu_prefix(mode);
+    let label = match mode {
+        MediaMode::Images => crate::tr!("shell.switch_image"),
+        MediaMode::Videos => crate::tr!("shell.switch_video"),
+        MediaMode::WallpaperEngine => crate::tr!("shell.switch_wallpaper_engine"),
+        MediaMode::Themes => unreachable!(),
+    };
+    let menu = Submenu::with_id(prefix.trim_end_matches(':'), label, true);
+    for choice in choices {
+        let Some(path) = &choice.id else {
+            menu.append(&MenuItem::new(&choice.name, false, None))?;
+            continue;
+        };
+        let name = if cfg!(target_os = "windows") {
+            choice.name.replace('&', "&&")
+        } else {
+            choice.name.clone()
+        };
+        menu.append(&CheckMenuItem::with_id(
+            format!("{prefix}{path}"),
+            name,
+            choice.enabled,
+            choice.current,
+            None,
+        ))?;
+    }
+    Ok(menu)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -398,6 +511,7 @@ fn tray_audio(cx: &App) -> TrayAudio {
 fn tray_menu(
     profiles: &[TrayProfile],
     themes: &[TrayTheme],
+    media: &[Vec<TrayTheme>; 3],
     audio: TrayAudio,
 ) -> anyhow::Result<tray_icon::menu::Menu> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -447,6 +561,9 @@ fn tray_menu(
         theme_menu.append(&PredefinedMenuItem::separator())?;
         theme_menu.append(&MenuItem::new(crate::tr!("shell.no_themes"), false, None))?;
     }
+    let images = media_menu(MediaMode::Images, &media[0])?;
+    let videos = media_menu(MediaMode::Videos, &media[1])?;
+    let wallpapers = media_menu(MediaMode::WallpaperEngine, &media[2])?;
     menu.append_items(&[
         &show,
         &PredefinedMenuItem::separator(),
@@ -473,18 +590,14 @@ fn tray_menu(
         ),
         &PredefinedMenuItem::separator(),
         &theme_menu,
+        &images,
+        &videos,
+        &wallpapers,
         &CheckMenuItem::with_id(
             "global-mute",
             crate::themes::global_mute_label(audio.muted),
             audio.enabled,
             audio.muted,
-            None,
-        ),
-        &MenuItem::with_id("import-theme", crate::tr!("shell.import_theme"), true, None),
-        &MenuItem::with_id(
-            "open-theme-gallery",
-            crate::tr!("shell.open_theme_gallery"),
-            true,
             None,
         ),
         &PredefinedMenuItem::separator(),
@@ -499,17 +612,23 @@ fn tray_menu(
 fn refresh_tray_menu(cx: &mut App) {
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
+    let media = tray_media(cx);
     let audio = tray_audio(cx);
     let shell = cx.global_mut::<AppShell>();
-    if shell.tray_profiles == profiles && shell.tray_themes == themes && shell.tray_audio == audio {
+    if shell.tray_profiles == profiles
+        && shell.tray_themes == themes
+        && shell.tray_media == media
+        && shell.tray_audio == audio
+    {
         return;
     }
     if let Some(tray) = &shell.tray {
-        match tray_menu(&profiles, &themes, audio) {
+        match tray_menu(&profiles, &themes, &media, audio) {
             Ok(menu) => {
                 tray.set_menu(Some(Box::new(menu)));
                 shell.tray_profiles = profiles;
                 shell.tray_themes = themes;
+                shell.tray_media = media;
                 shell.tray_audio = audio;
             }
             Err(error) => eprintln!(
@@ -527,9 +646,10 @@ fn install_tray(cx: &mut App) {
     };
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
+    let media = tray_media(cx);
     let audio = tray_audio(cx);
     let build = || -> anyhow::Result<_> {
-        let menu = tray_menu(&profiles, &themes, audio)?;
+        let menu = tray_menu(&profiles, &themes, &media, audio)?;
         let image = image::load_from_memory(include_bytes!("../assets/icon.png"))?
             .resize(32, 32, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
@@ -548,6 +668,7 @@ fn install_tray(cx: &mut App) {
             cx.global_mut::<AppShell>().tray = Some(tray);
             cx.global_mut::<AppShell>().tray_profiles = profiles;
             cx.global_mut::<AppShell>().tray_themes = themes;
+            cx.global_mut::<AppShell>().tray_media = media;
             cx.global_mut::<AppShell>().tray_audio = audio;
             let owner = cx.global::<AppShell>().owner.clone();
             let observer = cx.observe(&owner, |_, cx| refresh_tray_menu(cx));
@@ -575,8 +696,6 @@ fn install_tray(cx: &mut App) {
                     "restart-chatgpt" => Command::RestartChatGpt,
                     "close-chatgpt" => Command::CloseChatGpt,
                     "open-config-directory" => Command::OpenConfigDirectory,
-                    "import-theme" => Command::ImportTheme,
-                    "open-theme-gallery" => Command::OpenThemeGallery,
                     "quit" => Command::Quit,
                     "theme-off" => Command::SwitchTheme(None),
                     id if id.starts_with(SWITCH_THEME_PREFIX) => {
@@ -585,7 +704,10 @@ fn install_tray(cx: &mut App) {
                     id if id.starts_with(SWITCH_PROFILE_PREFIX) => {
                         Command::SwitchProfile(id[SWITCH_PROFILE_PREFIX.len()..].to_owned())
                     }
-                    _ => return,
+                    id => match media_command(id) {
+                        Some(command) => command,
+                        None => return,
+                    },
                 };
                 let _ = sender.try_send(command);
             }));
@@ -620,13 +742,22 @@ fn install_tray(_: &mut App) {}
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::{TrayAudio, tray_menu};
+    use super::{
+        Command, TRAY_MEDIA_MODES, TrayAudio, media_choices, media_command, media_menu_prefix,
+        tray_menu,
+    };
+    use crate::{
+        media_library::{MediaEntry, MediaMode, MediaSnapshot},
+        themes::ThemeSnapshot,
+    };
+    use std::path::PathBuf;
     use tray_icon::menu::MenuItemKind;
 
     #[test]
     fn tray_global_mute_reflects_shared_state_and_availability() {
         for (muted, enabled) in [(false, true), (true, true), (true, false)] {
-            let menu = tray_menu(&[], &[], TrayAudio { muted, enabled }).unwrap();
+            let menu =
+                tray_menu(&[], &[], &Default::default(), TrayAudio { muted, enabled }).unwrap();
             let items = menu.items();
             let item = items
                 .iter()
@@ -650,7 +781,7 @@ mod tests {
 
     #[test]
     fn tray_commands_follow_the_requested_order_without_app_status() {
-        let menu = tray_menu(&[], &[], TrayAudio::default()).unwrap();
+        let menu = tray_menu(&[], &[], &Default::default(), TrayAudio::default()).unwrap();
         let items = menu.items();
         let order: Vec<_> = items
             .iter()
@@ -671,9 +802,10 @@ mod tests {
                 "open-config-directory",
                 "separator",
                 "switch-theme",
+                "switch-image",
+                "switch-video",
+                "switch-wallpaper-engine",
                 "global-mute",
-                "import-theme",
-                "open-theme-gallery",
                 "separator",
                 "settings",
                 "separator",
@@ -691,5 +823,108 @@ mod tests {
             close.is_enabled(),
             "process detection belongs to the click handler"
         );
+    }
+
+    fn entry(path: &str, kind: &str) -> MediaEntry {
+        MediaEntry {
+            path: PathBuf::from(path),
+            name: "壁纸 & sample".into(),
+            kind: kind.into(),
+            preview: None,
+            dimensions: None,
+            bytes: None,
+            modified: 0,
+            created: 0,
+        }
+    }
+
+    #[test]
+    fn tray_media_submenus_preserve_paths_checked_state_and_command_kind() {
+        let mut snapshot = MediaSnapshot::default();
+        snapshot.images = vec![entry(r"E:\图片\a & b.png", "image")];
+        snapshot.videos = vec![entry(r"E:\视频\clip.mp4", "video")];
+        snapshot.wallpapers = vec![entry(r"E:\SteamLibrary\431960\123", "video")];
+        for active_mode in TRAY_MEDIA_MODES {
+            let active_path = snapshot.entries(active_mode)[0].path.clone();
+            let selected = match active_mode {
+                MediaMode::Images => format!("image:{}", active_path.display()),
+                MediaMode::Videos => format!("video:{}", active_path.display()),
+                MediaMode::WallpaperEngine => format!("wallpaper-engine:{}", active_path.display()),
+                _ => unreachable!(),
+            };
+            let active = ThemeSnapshot {
+                selected: Some(selected),
+                image: (active_mode == MediaMode::Images).then_some(active_path.clone()),
+                video: (active_mode != MediaMode::Images).then_some(active_path),
+                ..Default::default()
+            };
+            let choices = media_choices(&snapshot, &active, true, None);
+            let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            for mode in TRAY_MEDIA_MODES {
+                let prefix = media_menu_prefix(mode);
+                let items = menu.items();
+                let submenu = items
+                    .iter()
+                    .find(|item| item.id().0 == prefix.trim_end_matches(':'))
+                    .unwrap();
+                let MenuItemKind::Submenu(submenu) = submenu else {
+                    panic!("Expected a library submenu");
+                };
+                let entries = submenu.items();
+                assert_eq!(entries.len(), 1);
+                let MenuItemKind::Check(item) = &entries[0] else {
+                    panic!("Expected checked wallpaper item");
+                };
+                assert_eq!(item.is_checked(), mode == active_mode);
+                assert_eq!(item.is_enabled(), mode != active_mode);
+                assert_eq!(item.text(), "壁纸 && sample");
+                let Command::SwitchMedia(command_mode, path) =
+                    media_command(item.id().0.as_str()).unwrap()
+                else {
+                    panic!("Expected a media switch command");
+                };
+                assert_eq!(command_mode, mode);
+                assert_eq!(path, snapshot.entries(mode)[0].path);
+            }
+        }
+        assert!(media_command("switch-video:").is_none());
+        assert!(media_command("import-theme").is_none());
+    }
+
+    #[test]
+    fn tray_media_choices_handle_loading_empty_busy_and_unsupported_wallpapers() {
+        let active = ThemeSnapshot::default();
+        for message in [
+            None,
+            Some(crate::tr!("media.loading")),
+            Some("Cannot read library"),
+        ] {
+            let choices = media_choices(&MediaSnapshot::default(), &active, false, message);
+            let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            for mode in TRAY_MEDIA_MODES {
+                let items = menu.items();
+                let submenu = items
+                    .iter()
+                    .find(|item| item.id().0 == media_menu_prefix(mode).trim_end_matches(':'))
+                    .unwrap();
+                let MenuItemKind::Submenu(submenu) = submenu else {
+                    panic!("Expected a library submenu");
+                };
+                let entries = submenu.items();
+                let MenuItemKind::MenuItem(item) = &entries[0] else {
+                    panic!("Expected an unavailable message");
+                };
+                assert!(!item.is_enabled());
+                assert_eq!(item.text(), message.unwrap_or(crate::tr!("media.empty")));
+            }
+        }
+        let mut snapshot = MediaSnapshot::default();
+        snapshot.images = vec![entry("a.png", "image")];
+        snapshot.wallpapers = vec![entry("unsupported", "application")];
+        let choices = media_choices(&snapshot, &active, true, None);
+        assert!(choices[0][0].enabled);
+        assert!(!choices[2][0].enabled);
+        let choices = media_choices(&snapshot, &active, false, None);
+        assert!(!choices[0][0].enabled);
     }
 }

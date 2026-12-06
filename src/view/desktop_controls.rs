@@ -247,15 +247,6 @@ impl Switcher {
                 let settings = view.clone();
                 let about = view.clone();
                 menu.item(
-                    PopupMenuItem::new(crate::themes::global_mute_label(global_muted))
-                        .checked(global_muted)
-                        .disabled(mute_disabled)
-                        .on_click(move |_, _, cx| {
-                            let _ = mute.update(cx, |this, cx| this.toggle_global_mute(cx));
-                        }),
-                )
-                .separator()
-                .item(
                     PopupMenuItem::new(crate::tr!("shell.settings"))
                         .disabled(settings_disabled)
                         .on_click(move |_, _, cx| {
@@ -264,6 +255,15 @@ impl Switcher {
                                     this.show_auxiliary_window(WindowKind::Settings, None, cx);
                                 }
                             });
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(crate::themes::global_mute_label(global_muted))
+                        .checked(global_muted)
+                        .disabled(mute_disabled)
+                        .on_click(move |_, _, cx| {
+                            let _ = mute.update(cx, |this, cx| this.toggle_global_mute(cx));
                         }),
                 )
                 .separator()

@@ -151,6 +151,54 @@ impl MediaPanel {
 }
 
 impl Switcher {
+    pub(crate) fn media_snapshot(&self) -> &MediaSnapshot {
+        &self.theme_ui.media.snapshot
+    }
+
+    pub(crate) fn can_switch_media(&self) -> bool {
+        self.loaded
+            && !self.operation_pending()
+            && self.theme_ui.media.loaded
+            && !self.theme_ui.media.busy
+    }
+
+    pub(crate) fn media_library_message(&self) -> Option<&str> {
+        let media = &self.theme_ui.media;
+        if media.busy {
+            Some(crate::tr!("media.loading"))
+        } else if !media.error.is_empty() {
+            Some(&media.error)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn switch_media_from_tray(
+        &mut self,
+        mode: MediaMode,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_switch_media() {
+            return;
+        }
+        let Some(entry) = self
+            .media_snapshot()
+            .entries(mode)
+            .iter()
+            .find(|entry| entry.path == path)
+        else {
+            return;
+        };
+        if !entry.can_apply(mode) {
+            return;
+        }
+        match media_operation(entry, mode, self.media_snapshot()) {
+            Ok(operation) => self.run_with_origin(operation, None, cx),
+            Err(error) => self.report_shell_error(format!("{error:#}"), cx),
+        }
+    }
+
     pub(super) fn clear_workshop_preview_hover(&mut self) {
         self.theme_ui.media.hovered_workshop_preview = None;
     }
@@ -332,9 +380,7 @@ impl Switcher {
         if !self.loaded {
             return;
         }
-        if media.mode == MediaMode::Themes {
-            return;
-        }
+        // All three libraries also feed the tray, even before their tab is opened.
         if media.busy {
             media.refresh_again = true;
             return;
@@ -601,30 +647,10 @@ impl Switcher {
                 }
                 return;
             }
-            if let Some(kind) = entry.live_kind(mode) {
-                let framing = self.theme_ui.media.snapshot.framing(&entry.path);
-                self.run(
-                    Operation::ApplyLiveWallpaper(entry.path.clone(), framing, kind),
-                    window,
-                    cx,
-                );
-                return;
+            match media_operation(entry, mode, &self.theme_ui.media.snapshot) {
+                Ok(operation) => self.run(operation, window, cx),
+                Err(error) => self.report_shell_error(format!("{error:#}"), cx),
             }
-            let path = match entry.playback_path(mode) {
-                Ok(path) => path,
-                Err(error) => {
-                    self.report_shell_error(format!("{error:#}"), cx);
-                    return;
-                }
-            };
-            let framing = self.theme_ui.media.snapshot.framing(&path);
-            let operation = if mode != MediaMode::Images {
-                let project = (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone());
-                Operation::ApplyVideo(path, framing, project)
-            } else {
-                Operation::ApplyImage(path, framing)
-            };
-            self.run(operation, window, cx);
         }
     }
 
@@ -1328,6 +1354,7 @@ impl Switcher {
                                     .items_center()
                                     .ml_auto()
                                     .flex_shrink_0()
+                                    .min_h(rems(1.5)) // Match the horizontal slider track.
                                     .gap_2()
                                     .children(
                                         (!self.themes.video_muted)
@@ -1393,6 +1420,29 @@ fn media_subtitle(entry: &MediaEntry) -> String {
     )
 }
 
+fn media_operation(
+    entry: &MediaEntry,
+    mode: MediaMode,
+    snapshot: &MediaSnapshot,
+) -> anyhow::Result<Operation> {
+    anyhow::ensure!(entry.can_apply(mode), "This wallpaper cannot be applied");
+    if let Some(kind) = entry.live_kind(mode) {
+        return Ok(Operation::ApplyLiveWallpaper(
+            entry.path.clone(),
+            snapshot.framing(&entry.path),
+            kind,
+        ));
+    }
+    let path = entry.playback_path(mode)?;
+    let framing = snapshot.framing(&path);
+    Ok(if mode == MediaMode::Images {
+        Operation::ApplyImage(path, framing)
+    } else {
+        let project = (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone());
+        Operation::ApplyVideo(path, framing, project)
+    })
+}
+
 fn render_media_subtitle(entry: &MediaEntry, _: &App) -> impl IntoElement {
     div()
         .flex()
@@ -1433,8 +1483,111 @@ fn video_details(entry: &MediaEntry) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::display_path;
-    use std::path::Path;
+    use super::{display_path, media_operation};
+    use crate::media_library::{Framing, MediaEntry, MediaMode, MediaSnapshot};
+    use crate::view::Operation;
+    use std::path::{Path, PathBuf};
+
+    fn entry(path: PathBuf, kind: &str) -> MediaEntry {
+        MediaEntry {
+            path,
+            name: "fixture".into(),
+            kind: kind.into(),
+            preview: None,
+            dimensions: None,
+            bytes: None,
+            modified: 0,
+            created: 0,
+        }
+    }
+
+    #[test]
+    fn media_switches_reuse_saved_framing_and_resolve_workshop_video() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("clip.mp4");
+        std::fs::write(&path, b"fixture").unwrap();
+        let path = std::fs::canonicalize(path).unwrap();
+        let framing = Framing {
+            zoom: 1.5,
+            x: 0.3,
+            ..Default::default()
+        };
+        let mut snapshot = MediaSnapshot::default();
+        snapshot.remember_framing(&path, framing);
+        let media = entry(path.clone(), "video");
+        let Operation::ApplyVideo(video, actual, project) =
+            media_operation(&media, MediaMode::Videos, &snapshot).unwrap()
+        else {
+            panic!("Expected local video");
+        };
+        assert_eq!(video, path);
+        assert_eq!(actual, framing);
+        assert!(project.is_none());
+        let picture = temp.path().join("picture.png");
+        snapshot.remember_framing(&picture, framing);
+        let Operation::ApplyImage(image, actual) = media_operation(
+            &entry(picture.clone(), "image"),
+            MediaMode::Images,
+            &snapshot,
+        )
+        .unwrap() else {
+            panic!("Expected image");
+        };
+        assert_eq!(image, picture);
+        assert_eq!(actual, framing);
+        std::fs::write(
+            temp.path().join("project.json"),
+            r#"{"type":"video","file":"clip.mp4"}"#,
+        )
+        .unwrap();
+        let workshop = entry(temp.path().to_owned(), "video");
+        let Operation::ApplyVideo(video, actual, project) =
+            media_operation(&workshop, MediaMode::WallpaperEngine, &snapshot).unwrap()
+        else {
+            panic!("Expected workshop video");
+        };
+        assert_eq!(video, path);
+        assert_eq!(actual, framing);
+        assert_eq!(project.as_deref(), Some(temp.path()));
+        std::fs::remove_file(&path).unwrap();
+        assert!(media_operation(&workshop, MediaMode::WallpaperEngine, &snapshot).is_err());
+        assert!(
+            media_operation(
+                &entry(temp.path().to_owned(), "application"),
+                MediaMode::WallpaperEngine,
+                &snapshot
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn media_switches_keep_web_and_scene_kinds_and_project_framing() {
+        use crate::media_library::LiveWallpaperKind;
+        let mut snapshot = MediaSnapshot::default();
+        let project = std::path::absolute("fixture-project").unwrap();
+        let framing = Framing {
+            flip_horizontal: true,
+            zoom: 1.4,
+            ..Default::default()
+        };
+        snapshot.remember_framing(&project, framing);
+        for (name, expected) in [
+            ("web", LiveWallpaperKind::Web),
+            ("scene", LiveWallpaperKind::Scene),
+        ] {
+            let media = entry(project.clone(), name);
+            let Operation::ApplyLiveWallpaper(path, actual, kind) =
+                media_operation(&media, MediaMode::WallpaperEngine, &snapshot).unwrap()
+            else {
+                panic!("Expected a live wallpaper");
+            };
+            assert_eq!(path, project);
+            assert_eq!(actual, framing);
+            assert_eq!(kind, expected);
+        }
+    }
 
     #[test]
     fn tooltip_paths_hide_windows_verbatim_prefix_without_changing_unc() {
