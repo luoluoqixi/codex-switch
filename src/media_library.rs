@@ -319,7 +319,9 @@ impl MediaLibrary {
         );
         ensure!(!paths.is_empty(), crate::tr!("media.select_first"));
         let raw = self.read()?;
-        let mut roots = vec![default_directory(mode, configured)?];
+        let primary = default_directory(mode, configured)?;
+        let legacy = crate::themes::compatibility_roots(resource_folder(mode), &primary);
+        let mut roots = vec![primary];
         roots.extend(
             raw[mode.key()]
                 .as_array()
@@ -342,6 +344,10 @@ impl MediaLibrary {
                 crate::tr!("media.delete_invalid"; path = path.display())
             );
             let path = fs::canonicalize(path)?;
+            ensure!(
+                !crate::themes::in_compatibility_root(&path, &legacy),
+                crate::tr!("theme_editor.read_only_library")
+            );
             ensure!(
                 roots.iter().any(|root| path.starts_with(root))
                     && if mode == MediaMode::Images {
@@ -424,22 +430,30 @@ impl MediaLibrary {
             snapshot
                 .default_sources
                 .insert(mode.key().into(), vec![default.clone()]);
-            let mut roots = vec![default];
-            roots.extend_from_slice(snapshot.sources(mode));
+            let mut roots = vec![(default.clone(), configured.trim().is_empty())];
+            roots.extend(
+                snapshot
+                    .sources(mode)
+                    .iter()
+                    .cloned()
+                    .map(|root| (root, false)),
+            );
+            roots.extend(
+                crate::themes::compatibility_roots(resource_folder(mode), &default)
+                    .into_iter()
+                    .map(|root| (root, true)),
+            );
             let mut entries = Vec::new();
             let mut seen = BTreeSet::new();
             let mut file_sources = Vec::new();
-            for root in roots {
+            for (root, optional) in roots {
                 // Use the same canonical paths as the entries when filtering by source.
                 let resolved = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
                 if file_sources.contains(&resolved) {
                     continue;
                 }
                 file_sources.push(resolved.clone());
-                if !root.exists()
-                    && configured.trim().is_empty()
-                    && root == default_directory(mode, "")?
-                {
+                if optional && !root.exists() {
                     continue;
                 }
                 if let Err(error) = scan_files(&resolved, mode, &mut seen, &mut entries) {
@@ -493,19 +507,15 @@ impl MediaLibrary {
 }
 
 pub(crate) fn default_directory(mode: MediaMode, configured: &str) -> Result<PathBuf> {
-    let configured = configured.trim().trim_matches('"');
-    if !configured.is_empty() {
-        return Ok(std::path::absolute(configured)?);
+    crate::themes::resource_directory(resource_folder(mode), configured)
+}
+
+fn resource_folder(mode: MediaMode) -> &'static str {
+    if mode == MediaMode::Videos {
+        "ThemeVideos"
+    } else {
+        "ThemeImages"
     }
-    Ok(
-        crate::themes::default_theme_directory(&std::env::current_exe()?)?.with_file_name(
-            if mode == MediaMode::Videos {
-                "ThemeVideos"
-            } else {
-                "ThemeImages"
-            },
-        ),
-    )
 }
 
 fn path_key(path: &Path) -> String {

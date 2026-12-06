@@ -22,6 +22,16 @@ impl ImageWallpaper {
     }
 }
 impl Library {
+    pub(super) fn build_package(&self, id: &str, effects: Effects) -> Result<String> {
+        if let Some(document) = &self.unsaved_theme
+            && document.id == id
+        {
+            document.build(effects)
+        } else {
+            payload::build_with_effects(Path::new(id), effects)
+        }
+    }
+
     pub(super) fn build_active(&self, id: &str, effects: Effects) -> Result<String> {
         if let Some(image) = &self.image {
             payload::build_image(&image.path, image.framing, effects)
@@ -30,7 +40,7 @@ impl Library {
         } else if let Some((kind, project)) = live_wallpaper_selection(id) {
             web_wallpaper::build(Path::new(project), kind, self.web_framing, effects)
         } else {
-            payload::build_with_effects(Path::new(id), effects)
+            self.build_package(id, effects)
         }
     }
 }

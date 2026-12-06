@@ -205,7 +205,7 @@ export async function runIntegrationTests(assetRoot) {
   }
   // Sound is opt-in, persists through maintenance, and reports rejected play
   // promises to the Rust apply wrapper instead of silently claiming success.
-  for (const playError of [null, "Autoplay denied"]) {
+  for (const playError of [null, "Decoder failed"]) {
     const f = makeFixture({ playError });
     const evaluate = script => vm.runInNewContext(script, f.context);
     const theme = { ui: "wallpaper-only", media: {
@@ -245,6 +245,36 @@ export async function runIntegrationTests(assetRoot) {
       evaluate(cleanup);
     }
     assert.equal(f.window.__CODEX_SWITCH_VIDEO_TRANSFER__, undefined);
+  }
+  {
+    let activated = false;
+    const f = makeFixture({ playError: video => !video.muted && !activated
+      ? Object.assign(new Error('User activation required'), { name: 'NotAllowedError' }) : null });
+    const evaluate = source => vm.runInNewContext(source, f.context);
+    const theme = { id: 'fixture', ui: 'wallpaper-only', media: { type: 'video', localFile: true,
+      fileUrl: 'blob:cold-start', localFileIdentity: 'cold-start', muted: false, volume: 0.6 } };
+    f.window.__CODEX_SWITCH_VIDEO_TRANSFER__ = { url: 'blob:cold-start' };
+    assert.equal((await evaluate(videoApply(f.payloadFor(theme, css)))).installed, true);
+    const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+    const video = f.videoElements[0];
+    assert.equal(state.config.muted, false, 'Autoplay fallback preserves the preference');
+    assert.equal(video.paused, false);
+    assert.equal(video.muted, true);
+    video.readyState = 2;
+    video.currentTime = 12;
+    state.updateLocalVideo({ ...theme, media: { ...theme.media, volume: 0.4 } }, 'updated');
+    assert.equal(video.muted, true, 'Other controls leave the fallback in place');
+    assert.equal(video.volume, 0.4);
+    f.listeners.get('window:click')({ isTrusted: false });
+    assert.equal(video.muted, true);
+    activated = true;
+    f.listeners.get('window:keydown')({ isTrusted: true });
+    assert.equal(await state.playbackReady, true);
+    assert.equal(video.muted, false);
+    assert.equal(video.currentTime, 12, 'Restoring audio keeps playback position');
+    assert.equal(f.videoElements.length, 1);
+    assert.equal(f.listeners.has('window:click'), false);
+    evaluate(cleanup);
   }
   // Locally staged files play in a loop, retain a Blob for inexpensive framing
   // changes, and release the decoder and Blob when switching away or Off.

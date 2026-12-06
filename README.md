@@ -60,7 +60,9 @@
 
 ### 来源管理
 
-图片和视频默认读取 `ThemeImages`、`ThemeVideos`。可在设置中更改默认路径，也可在各库“来源管理…”中更改默认来源，以及添加、移除、更改或打开额外目录。默认来源不可移除。目录递归扫描，重叠来源中的文件只显示一次。
+主题、图片和视频默认读取 `~/.codex-switch/` 下的 `Themes`、`ThemeImages` 和 `ThemeVideos`。可在设置中查看、打开或更改默认路径，也可在图片库和视频库的“来源管理…”中添加、移除、更改或打开额外目录。默认来源不可移除。目录递归扫描，重叠来源中的文件只显示一次。
+
+程序旁的同名目录及旧版 macOS 资源目录仍会作为只读来源扫描，无需搬动已有文件。正在使用的主题如果无法写入改动，可以临时应用，切换主题或退出后失效。
 
 Wallpaper Engine 会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目。也可指定默认 Steam 库／`431960` 目录，或添加额外来源。
 
@@ -104,8 +106,7 @@ Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运�
 | --- | --- |
 | 当前 Codex 配置 | `~/.codex/config.toml`、`~/.codex/auth.json` |
 | 配置备份、设置与状态 | 配置目录下的 `backups/`；包含 `settings.json`、`theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json` |
-| Windows 默认资源库 | 程序旁的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
-| macOS .app 默认资源库 | `~/Library/Application Support/Codex Switch/` 下的同名目录 |
+| 默认资源库 | `~/.codex-switch/` 下的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
 | Windows 缩略图缓存 | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
 | macOS 缩略图缓存 | `~/Library/Caches/codex-switch/thumbnails/` |
 
@@ -118,6 +119,7 @@ Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运�
 本地视频默认通过 `DirectFile` 从原文件播放：Codex 根据本地文件生成 Blob URL，再使用 HTML video 循环播放。无需等完整文件传输，Codex Switch 也不设文件大小门槛。调整同一个未变化的视频时可复用现有来源。
 
 - 推荐 H.264 MP4 或 VP9 WebM；其他编码能否播放取决于 Codex。
+- 如果 Codex 启动时阻止有声自动播放，视频会先静音播放。点击 Codex 窗口或在窗口内按键后，会尝试按保存的音量恢复声音，保留播放进度。Web 和 Scene 的音频由后台 WebView2 输出。
 - 开发者可将 `VIDEO_PLAYBACK` 切回 `ChunkedCdp`。旧方式以 1 MiB 分块经 CDP 发送，传完才播放；仅此方式会在切换到超过 512 MiB 的视频时请求确认，仍可继续应用。
 - 应用期间可点击“取消应用”，中断传输或播放等待并恢复原主题选择；原视频和调整记录保留。
 - 传输层不写完整视频临时副本，也不把原视频放入缩略图缓存。Chromium 自行管理 Blob 存储，不能保证始终只在内存中。

@@ -304,7 +304,8 @@ export function makeFixture({
       },
       pause() { node.paused = true; },
       play() {
-        if (playError) return Promise.reject(new Error(playError));
+        const failure = typeof playError === "function" ? playError(node) : playError;
+        if (failure) return Promise.reject(typeof failure === "string" ? new Error(failure) : failure);
         node.paused = false;
         return Promise.resolve();
       },

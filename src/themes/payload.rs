@@ -180,9 +180,28 @@ pub(super) fn transparent_art() -> Result<String> {
 
 pub(super) fn build_source(
     theme_dir: &Path,
+    theme: Value,
+    effects: super::Effects,
+    image_bytes: Option<&[u8]>,
+) -> Result<String> {
+    build_payload(theme_dir, theme, effects, image_bytes, None)
+}
+
+pub(super) fn build_edited(
+    theme_dir: &Path,
+    theme: Value,
+    effects: super::Effects,
+    css: &str,
+) -> Result<String> {
+    build_payload(theme_dir, theme, effects, None, Some(css))
+}
+
+fn build_payload(
+    theme_dir: &Path,
     mut theme: Value,
     effects: super::Effects,
     image_bytes: Option<&[u8]>,
+    edited_css: Option<&str>,
 ) -> Result<String> {
     if !theme.is_object() {
         bail!(
@@ -265,7 +284,7 @@ pub(super) fn build_source(
     theme["media"]["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
     let css_path = theme_dir.join("theme.css");
     let css = match if full_ui {
-        fs::read_to_string(&css_path)
+        edited_css.map_or_else(|| fs::read_to_string(&css_path), |css| Ok(css.to_owned()))
     } else {
         Ok(String::new())
     } {

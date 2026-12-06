@@ -965,6 +965,60 @@
   };
 
   let confirmAudioPlayback = false;
+  let waitingForAudioGesture = false;
+  let playbackInFlight = null;
+
+  const clearAudioGesture = () => {
+    waitingForAudioGesture = false;
+    for (const type of ["click", "keydown"]) window.removeEventListener?.(type, resumeAudio, true);
+  };
+
+  const setVideoMute = (media, muted) => {
+    if (media.defaultMuted !== muted) media.defaultMuted = muted;
+    if (media.muted !== muted) media.muted = muted;
+  };
+
+  const resumeAudio = (event) => {
+    const media = document.getElementById(MEDIA_ID);
+    if (!event.isTrusted || !waitingForAudioGesture || videoConfig.muted || !media ||
+        document.hidden || videoConfig.wallpaperReveal <= 0) return;
+    clearAudioGesture();
+    setVideoMute(media, false);
+    startPlayback(media);
+  };
+
+  const startPlayback = (media) => {
+    const state = window[STATE_KEY];
+    const isCurrent = () => state?.installToken === installToken &&
+      window[STATE_KEY] === state && document.getElementById(MEDIA_ID) === media;
+    const playback = (async () => {
+      try {
+        try {
+          await media.play();
+        } catch (error) {
+          if (error?.name !== "NotAllowedError" || !rawMedia.localFile || media.muted || !isCurrent()) throw error;
+          // A newly opened Codex window can reject audible autoplay. Start the
+          // same player muted and retry in a real interaction with that window.
+          if (!videoConfig.muted) {
+            waitingForAudioGesture = true;
+            for (const type of ["click", "keydown"]) window.addEventListener?.(type, resumeAudio, true);
+          }
+          setVideoMute(media, true);
+          await media.play();
+        }
+        if (isCurrent()) state.playbackError = null;
+        return true;
+      } catch (error) {
+        if (isCurrent()) state.playbackError = String(error?.message || error);
+        return false;
+      }
+    })();
+    playbackInFlight = { media, playback };
+    if (isCurrent()) state.playbackReady = playback;
+    void playback.then(() => {
+      if (playbackInFlight?.playback === playback) playbackInFlight = null;
+    });
+  };
   const videoPlayback = () => {
     const media = document.getElementById(MEDIA_ID);
     const state = window[STATE_KEY];
@@ -992,11 +1046,13 @@
     if (!canUpdateLocalVideo(next)) return false;
     THEME.wallpaperFraming = next.wallpaperFraming;
     THEME.userTransparency = next.userTransparency;
+    const wasMuted = videoConfig.muted;
     videoConfig.muted = next.media.muted !== false;
+    if (videoConfig.muted) clearAudioGesture();
     videoConfig.volume = numberIn(next.media.volume, 0, 1, 1);
     videoConfig.playbackRate = localPlaybackRate(next.media.playbackRate);
     videoConfig.wallpaperReveal = numberIn(next.media.opacity, 0, 1, 1);
-    confirmAudioPlayback = !videoConfig.muted;
+    confirmAudioPlayback = wasMuted && !videoConfig.muted;
     const state = window[STATE_KEY];
     state.revision = revision;
     Object.assign(state.config, {
@@ -1004,8 +1060,10 @@
       playbackRate: videoConfig.playbackRate,
       wallpaperReveal: videoConfig.wallpaperReveal,
     });
-    state.playbackReady = null;
-    state.playbackError = null;
+    if (confirmAudioPlayback) {
+      state.playbackReady = null;
+      state.playbackError = null;
+    }
     ensure({ root: true });
     return true;
   };
@@ -1178,13 +1236,12 @@
       media.controls = false;
       media.disablePictureInPicture = true;
       media.loop = true;
-      media.muted = videoConfig.muted;
+      media.muted = videoConfig.muted || waitingForAudioGesture;
       media.playsInline = true;
       media.preload = "auto";
       document.body.appendChild(media);
     }
-    if (media.defaultMuted !== videoConfig.muted) media.defaultMuted = videoConfig.muted;
-    if (media.muted !== videoConfig.muted) media.muted = videoConfig.muted;
+    setVideoMute(media, videoConfig.muted || waitingForAudioGesture);
     if (media.volume !== videoConfig.volume) media.volume = videoConfig.volume;
     const shouldLoop = !videoConfig.streamUrl;
     if (media.loop !== shouldLoop) media.loop = shouldLoop;
@@ -1201,22 +1258,11 @@
       streamReviveRequested = false;
     }
     if (!mediaUrl || document.hidden || videoConfig.wallpaperReveal <= 0) {
+      playbackInFlight = null;
       if (!media.paused) media.pause?.();
-    } else if (media.paused || confirmAudioPlayback) {
+    } else if (confirmAudioPlayback || (media.paused && playbackInFlight?.media !== media)) {
       confirmAudioPlayback = false;
-      let attempt;
-      try { attempt = media.play?.(); } catch (error) { attempt = Promise.reject(error); }
-      const playback = Promise.resolve(attempt).then(() => {
-        const state = window[STATE_KEY];
-        if (state?.installToken === installToken) state.playbackError = null;
-        return true;
-      }, (error) => {
-        const state = window[STATE_KEY];
-        if (state?.installToken === installToken) state.playbackError = String(error?.message || error);
-        return false;
-      });
-      const state = window[STATE_KEY];
-      if (state?.installToken === installToken) state.playbackReady = playback;
+      startPlayback(media);
     }
     return media;
   };
@@ -1871,6 +1917,7 @@
   const cleanup = () => {
     const state = window[STATE_KEY];
     if (state?.installToken !== installToken) return false;
+    clearAudioGesture();
     window[DISABLED_KEY] = true;
     const root = document.documentElement;
     for (const name of ROOT_ATTRS) root?.removeAttribute(name);

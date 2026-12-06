@@ -9,6 +9,17 @@ pub(crate) struct ThemeDocument {
     pub css: Option<String>,
 }
 
+impl ThemeDocument {
+    pub(super) fn build(&self, effects: Effects) -> Result<String> {
+        payload::build_edited(
+            Path::new(&self.id),
+            serde_json::from_str(self.json.trim_start_matches('\u{feff}'))?,
+            effects,
+            self.css.as_deref().unwrap_or_default(),
+        )
+    }
+}
+
 fn managed_theme(root: &Path, id: &str) -> Result<PathBuf> {
     let root = fs::canonicalize(root)?;
     let path = fs::canonicalize(id)?;
@@ -74,7 +85,14 @@ impl ThemeService {
     }
 
     pub(crate) fn theme_path(&self, directory: &str, id: &str) -> Result<PathBuf> {
-        managed_theme(&self.directory(directory)?, id)
+        let root = self.directory(directory)?;
+        let path = fs::canonicalize(id)?;
+        for legacy in compatibility_roots("Themes", &root) {
+            if in_compatibility_root(&path, std::slice::from_ref(&legacy)) {
+                return managed_theme(&legacy, id);
+            }
+        }
+        managed_theme(&root, id)
     }
 
     pub(crate) fn read_document(&self, directory: &str, id: &str) -> Result<ThemeDocument> {
@@ -99,7 +117,7 @@ impl ThemeService {
         original: &ThemeDocument,
         json: &str,
         css: &str,
-    ) -> Result<(ThemeDocument, String)> {
+    ) -> Result<(Option<ThemeDocument>, String)> {
         let mut library = self
             .inner
             .lock()
@@ -123,6 +141,11 @@ impl ThemeService {
         let image = payload::image_reference(&raw)
             .context(crate::tr!("theme_editor.image_required"))?
             .to_owned();
+        let temporary = ThemeDocument {
+            id: original.id.clone(),
+            json: serde_json::to_string_pretty(&raw)?,
+            css: Some(css.to_owned()),
+        };
         let mut changes = Vec::new();
         if !image.starts_with("data:image/") {
             let source = path.join(image.replace('\\', "/"));
@@ -173,19 +196,50 @@ impl ThemeService {
         if document.css.is_some() {
             changes.push((path.join("theme.css"), css.as_bytes().to_vec()));
         }
-        crate::store::replace_all(changes, |_| Ok(()))?;
+        let root = self.directory(directory)?;
+        let read_only = in_compatibility_root(&path, &compatibility_roots("Themes", &root));
+        let write = if read_only {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                crate::tr!("theme_editor.read_only_library"),
+            )
+            .into())
+        } else {
+            crate::store::replace_all(changes, |_| Ok(()))
+        };
+        if let Err(error) = write {
+            let permission_denied = error.chain().any(|cause| {
+                cause.downcast_ref::<io::Error>().is_some_and(|error| {
+                    matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                    )
+                })
+            });
+            if permission_denied && library.selected.as_deref() == Some(original.id.as_str()) {
+                let script = temporary.build(library.effects)?;
+                let status = library.activate(original.id.clone(), script)?;
+                library.unsaved_theme = Some(temporary);
+                return Ok((
+                    None,
+                    crate::tr!("theme_editor.temporary_apply"; status = status.message()),
+                ));
+            }
+            return Err(error);
+        }
         // A renderer failure must not imply that the successfully saved files were lost.
         if library.selected.as_deref() == Some(original.id.as_str()) {
+            library.unsaved_theme = None;
             let result = payload::build_with_effects(&path, library.effects)
                 .and_then(|script| library.activate(original.id.clone(), script));
             if let Err(error) = result {
                 let message =
                     crate::tr!("theme_editor.saved_apply_failed"; error = format!("{error:#}"));
                 library.report(message.clone());
-                return Ok((document, message));
+                return Ok((Some(document), message));
             }
         }
-        Ok((document, crate::tr!("theme_editor.saved").into()))
+        Ok((Some(document), crate::tr!("theme_editor.saved").into()))
     }
 
     pub(crate) fn delete_themes(&self, directory: &str, ids: &[String]) -> Result<String> {
@@ -195,10 +249,16 @@ impl ThemeService {
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
         let root = fs::canonicalize(self.directory(directory)?)?;
+        let legacy = compatibility_roots("Themes", &root);
         let mut paths = Vec::new();
         for id in ids {
             let path = managed_theme(&root, id)?;
             ensure!(path != root, crate::tr!("theme_editor.cannot_delete_root"));
+            ensure!(
+                !legacy.iter().any(|legacy| fs::canonicalize(legacy)
+                    .is_ok_and(|legacy| path.starts_with(&legacy) || legacy.starts_with(&path))),
+                crate::tr!("theme_editor.read_only_library")
+            );
             if !paths.contains(&path) {
                 paths.push(path);
             }

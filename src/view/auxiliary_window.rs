@@ -366,7 +366,13 @@ impl AuxiliaryWindow {
                 },
             )),
             WindowContent::Settings(form) => {
-                for input in [&form.version_limit, &form.app_path, &form.theme_directory] {
+                for input in [
+                    &form.version_limit,
+                    &form.app_path,
+                    &form.theme_directory,
+                    &form.image_directory,
+                    &form.video_directory,
+                ] {
                     subscriptions.push(cx.subscribe_in(
                         input,
                         window,

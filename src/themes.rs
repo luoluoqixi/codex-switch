@@ -314,6 +314,7 @@ struct Library {
     state_path: PathBuf,
     restored: bool,
     selected: Option<String>,
+    unsaved_theme: Option<editor::ThemeDocument>,
     image: Option<image_wallpaper::ImageWallpaper>,
     video: Option<video_wallpaper::VideoWallpaper>,
     effects: Effects,
@@ -391,6 +392,7 @@ impl ThemeService {
                 web_framing: Default::default(),
                 restored: false,
                 selected: None,
+                unsaved_theme: None,
                 image: None,
                 video: None,
                 effects: Effects::default(),
@@ -407,7 +409,7 @@ impl ThemeService {
 
     pub(crate) fn snapshot(&self, directory: &str) -> Result<ThemeSnapshot> {
         let root = self.directory(directory)?;
-        let scan_result = scan(&root);
+        let scan_result = scan_library(&root);
         let mut library = self
             .inner
             .lock()
@@ -485,7 +487,7 @@ impl ThemeService {
     pub(crate) fn select(&self, directory: &str, id: Option<String>) -> Result<String> {
         if let Some(id) = &id {
             ensure!(
-                scan(&self.directory(directory)?)?
+                scan_library(&self.directory(directory)?)?
                     .iter()
                     .any(|entry| &entry.id == id),
                 crate::tr!("themes.the_theme_directory_no_longer_exists_refresh_and_try")
@@ -503,7 +505,7 @@ impl ThemeService {
             library.restored = true;
         }
         if let Some(id) = id {
-            let script = payload::build_with_effects(Path::new(&id), library.effects)?;
+            let script = library.build_package(&id, library.effects)?;
             let previous_id = library.selected.clone();
             let previous = library.image.take();
             let previous_video = library.video.take();
@@ -776,6 +778,7 @@ impl Library {
     fn disable(&mut self) -> Result<()> {
         // Even when renderer cleanup reports an error, no worker may survive Off.
         self.selected = None;
+        self.unsaved_theme = None;
         self.image = None;
         self.video = None;
         let result = self.worker.take().map(Worker::stop).transpose();
@@ -831,7 +834,11 @@ impl Library {
                 }
             }
         }
-        self.worker.as_ref().unwrap().update(script, control)
+        let result = self.worker.as_ref().unwrap().update(script, control);
+        if result.is_ok() && self.selected != previous {
+            self.unsaved_theme = None;
+        }
+        result
     }
 }
 
@@ -994,35 +1001,69 @@ fn run_worker(
     result
 }
 
-fn theme_directory(configured: &str) -> Result<PathBuf> {
+pub(crate) fn theme_directory(configured: &str) -> Result<PathBuf> {
+    resource_directory("Themes", configured)
+}
+
+pub(crate) fn resource_directory(folder: &str, configured: &str) -> Result<PathBuf> {
     let configured = configured.trim().trim_matches('"');
     if configured.is_empty() {
-        default_theme_directory(&std::env::current_exe()?)
+        Ok(std::env::home_dir()
+            .context(crate::tr!(
+                "single_instance.could_not_find_your_home_directory"
+            ))?
+            .join(".codex-switch")
+            .join(folder))
     } else {
         Ok(std::path::absolute(configured)?)
     }
 }
 
-pub(crate) fn default_theme_directory(executable: &Path) -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    if executable
-        .parent()
-        .is_some_and(|p| p.ends_with("Contents/MacOS"))
-        && executable
-            .ancestors()
-            .nth(3)
-            .is_some_and(|p| p.extension().is_some_and(|ext| ext == "app"))
+pub(crate) fn compatibility_roots(folder: &str, primary: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(parent) = executable.parent()
     {
-        // Keep imported themes outside the signed application bundle.
-        let home = std::env::var_os("HOME").context(crate::tr!(
-            "single_instance.could_not_find_your_home_directory"
-        ))?;
-        return Ok(PathBuf::from(home).join("Library/Application Support/Codex Switch/Themes"));
+        roots.push(parent.join(folder));
     }
-    Ok(executable
-        .parent()
-        .context(crate::tr!("themes.could_not_locate_the_program_directory"))?
-        .join("Themes"))
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::home_dir() {
+        roots.push(
+            home.join("Library/Application Support/Codex Switch")
+                .join(folder),
+        );
+    }
+    let canonical_primary = fs::canonicalize(primary).ok();
+    roots.retain(|root| {
+        root.is_dir()
+            && fs::canonicalize(root).is_ok_and(|path| Some(&path) != canonical_primary.as_ref())
+    });
+    roots
+}
+
+pub(crate) fn in_compatibility_root(path: &Path, roots: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|root| fs::canonicalize(root).is_ok_and(|root| path.starts_with(root)))
+}
+
+fn scan_library(root: &Path) -> Result<Vec<ThemeEntry>> {
+    let mut themes = scan(root)?;
+    let mut seen: HashSet<_> = themes
+        .iter()
+        .filter_map(|theme| fs::canonicalize(&theme.id).ok())
+        .collect();
+    for legacy in compatibility_roots("Themes", root) {
+        // Unreadable optional sources must not prevent loading the primary library.
+        if let Ok(entries) = scan(&legacy) {
+            themes.extend(
+                entries.into_iter().filter(|entry| {
+                    fs::canonicalize(&entry.id).is_ok_and(|path| seen.insert(path))
+                }),
+            );
+        }
+    }
+    Ok(themes)
 }
 
 fn browser_directory(state_path: &Path) -> PathBuf {

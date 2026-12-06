@@ -436,29 +436,17 @@ fn off_is_persisted_without_starting_a_worker() {
 }
 
 #[test]
-fn default_directory_is_relative_to_executable_instead_of_working_directory() {
+fn resource_libraries_default_to_the_home_directory() {
+    let home = std::env::home_dir().unwrap().join(".codex-switch");
+    use crate::media_library::{MediaMode, default_directory};
+    assert_eq!(theme_directory("  ").unwrap(), home.join("Themes"));
     assert_eq!(
-        theme_directory("").unwrap(),
-        std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("Themes")
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn bundled_application_keeps_imported_themes_outside_the_signed_bundle() {
-    let executable = Path::new("/Applications/Codex Switch.app/Contents/MacOS/codex-switch");
-    assert_eq!(
-        default_theme_directory(executable).unwrap(),
-        PathBuf::from(std::env::var_os("HOME").unwrap())
-            .join("Library/Application Support/Codex Switch/Themes")
+        default_directory(MediaMode::Images, "").unwrap(),
+        home.join("ThemeImages")
     );
     assert_eq!(
-        default_theme_directory(Path::new("/tmp/Contents/MacOS/codex-switch")).unwrap(),
-        Path::new("/tmp/Contents/MacOS/Themes")
+        default_directory(MediaMode::Videos, "").unwrap(),
+        home.join("ThemeVideos")
     );
 }
 
@@ -1757,6 +1745,7 @@ fn editor_continuous_saves_refresh_the_baseline_and_keep_external_conflict_check
     let (first, _) = service
         .save_document(directory, &original, &raw.to_string(), "")
         .unwrap();
+    let first = first.unwrap();
     let path = Path::new(&first.id);
     assert_eq!(
         first.json,
@@ -1770,6 +1759,7 @@ fn editor_continuous_saves_refresh_the_baseline_and_keep_external_conflict_check
     let (second, _) = service
         .save_document(directory, &first, &raw.to_string(), "body {}")
         .unwrap();
+    let second = second.unwrap();
     assert_eq!(
         second.json,
         fs::read_to_string(path.join("theme.json")).unwrap()
@@ -1914,6 +1904,69 @@ fn editing_an_inactive_theme_only_saves_its_files() {
     assert_eq!(
         serde_json::from_str::<Value>(&saved.json).unwrap()["focusX"],
         0.25
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn read_only_theme_edits_apply_to_the_active_theme_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let directory = root.to_str().unwrap();
+    let (scripts, _) = fake_worker(&service);
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
+    let original = service.read_document(directory, &themes[0].id).unwrap();
+    let path = Path::new(&original.id).join("theme.json");
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    let mut draft: Value = serde_json::from_str(&original.json).unwrap();
+    draft["name"] = json!("Temporary visible edit");
+    let result = service.save_document(
+        directory,
+        &original,
+        &draft.to_string(),
+        ".temporary-test { color: red; }",
+    );
+    fs::set_permissions(&path, permissions).unwrap();
+    let (persisted, _) = result.unwrap();
+    assert!(persisted.is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), original.json);
+    assert!(!Path::new(&original.id).join("theme.css").exists());
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("Temporary visible edit")
+    );
+
+    service.set_effects(35, 90, true).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(".temporary-test")
+    );
+    service
+        .select(directory, Some(themes[1].id.clone()))
+        .unwrap();
+    service.select(directory, Some(original.id)).unwrap();
+    assert!(
+        !scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("Temporary visible edit")
     );
 }
 

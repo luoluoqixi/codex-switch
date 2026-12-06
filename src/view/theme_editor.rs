@@ -400,7 +400,9 @@ impl ThemeEditor {
                             Ok((document, message)) => {
                                 // Only replace the backing form JSON, never an active
                                 // code editor's buffer or newer user edits.
-                                if this.tab == 0 {
+                                if this.tab == 0
+                                    && let Some(document) = &document
+                                {
                                     this.json.update(cx, |state, cx| {
                                         state.set_value(document.json.clone(), window, cx)
                                     });
@@ -416,7 +418,9 @@ impl ThemeEditor {
                                         }
                                     }
                                 }
-                                this.original = document;
+                                if let Some(document) = document {
+                                    this.original = document;
+                                }
                                 this.autosave.mark_saved(revision);
                                 this.message = message.clone();
                                 this.owner.update(cx, |owner, cx| {

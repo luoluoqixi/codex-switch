@@ -56,8 +56,8 @@ pub(super) struct SettingsForm {
     video_progress_interval: Entity<InputState>,
     pub(super) app_path: Entity<InputState>,
     pub(super) theme_directory: Entity<InputState>,
-    image_directory: Entity<InputState>,
-    video_directory: Entity<InputState>,
+    pub(super) image_directory: Entity<InputState>,
+    pub(super) video_directory: Entity<InputState>,
     wallpaper_directory: Entity<InputState>,
     wallpaper_preview_hover_only: bool,
     launch_at_login: bool,
@@ -753,6 +753,7 @@ impl AuxiliaryWindow {
     }
 
     fn render_media_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
+        use crate::media_library::MediaMode;
         div().flex().flex_col().gap_2()
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.video_progress_interval")))
@@ -760,28 +761,44 @@ impl AuxiliaryWindow {
                         .aria_label(crate::tr!("settings_window.video_progress_interval")).disabled(busy)))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.video_progress_interval_help")))
-                .child(div().text_sm().child(crate::tr!("settings_window.theme_directory_optional")))
-                .child(div().flex().items_center().gap_2()
-                    .child(Input::new(&form.theme_directory).id("theme-directory").flex_1().min_w_0()
-                        .aria_label(crate::tr!("settings_window.theme_directory_leave_blank_to_use_the_themes_folder")).disabled(busy))
-                    .child(Button::new("choose-theme-directory").outline().icon(IconName::FolderOpen)
-                        .label(crate::tr!("settings_window.choose")).disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.choose_settings_path(true, window, cx)))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("settings_window.leave_blank_to_use_the_themes_directory_beside_the")))
                 .children([
-                    (crate::media_library::MediaMode::Images, &form.image_directory, "image-directory", "choose-image-directory", crate::tr!("media.image_directory"), crate::tr!("media.image_directory_help")),
-                    (crate::media_library::MediaMode::Videos, &form.video_directory, "video-directory", "choose-video-directory", crate::tr!("media.video_directory"), crate::tr!("media.video_directory_help")),
-                    (crate::media_library::MediaMode::WallpaperEngine, &form.wallpaper_directory, "wallpaper-directory", "choose-wallpaper-directory", crate::tr!("media.wallpaper_directory"), crate::tr!("media.wallpaper_directory_help")),
-                ].map(|(mode, input, id, choose_id, label, help)| {
+                    (MediaMode::Themes, &form.theme_directory, "theme-directory", crate::tr!("settings_window.theme_directory_optional")),
+                    (MediaMode::Images, &form.image_directory, "image-directory", crate::tr!("media.image_directory")),
+                    (MediaMode::Videos, &form.video_directory, "video-directory", crate::tr!("media.video_directory")),
+                    (MediaMode::WallpaperEngine, &form.wallpaper_directory, "wallpaper-directory", crate::tr!("media.wallpaper_directory")),
+                ].map(|(mode, input, id, label)| {
+                    let value = input.read(cx).value().to_string();
+                    let uses_default = value.trim().trim_matches('"').is_empty();
+                    let help = if mode == MediaMode::WallpaperEngine {
+                        Some(crate::tr!("media.wallpaper_directory_help").into())
+                    } else if uses_default {
+                        settings_library_directory(mode, "").ok().map(|path| {
+                            crate::tr!("settings_window.default_library_path"; path = path.display())
+                        })
+                    } else {
+                        None
+                    };
                     div().flex().flex_col().gap_2()
                         .child(div().text_sm().child(label))
                         .child(div().flex().items_center().gap_2()
                             .child(Input::new(input).id(id).flex_1().min_w_0().aria_label(label).disabled(busy))
-                            .child(Button::new(choose_id).outline()
+                            .child(Button::new(format!("choose-{id}")).outline()
                                 .icon(IconName::FolderOpen).label(crate::tr!("settings_window.choose")).disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| this.choose_media_directory(mode, window, cx)))))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(help))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if mode == MediaMode::Themes {
+                                        this.choose_settings_path(true, window, cx);
+                                    } else {
+                                        this.choose_media_directory(mode, window, cx);
+                                    }
+                                })))
+                            .children((mode != MediaMode::WallpaperEngine).then(|| {
+                                Button::new(format!("open-{id}")).outline()
+                                    .label(crate::tr!("settings_window.open_library_path"))
+                                    .disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_library_directory(mode, &value, cx);
+                                    }))
+                            })))
+                        .children(help.map(|help| div().text_xs().text_color(cx.theme().muted_foreground).child(help)))
                 }))
                 .child(Checkbox::new("wallpaper-preview-hover-only")
                     .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
@@ -794,6 +811,39 @@ impl AuxiliaryWindow {
                         this.error.clear();
                         cx.notify();
                     })))
+    }
+
+    fn open_library_directory(
+        &mut self,
+        mode: crate::media_library::MediaMode,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = settings_library_directory(mode, value);
+        let uses_default = value.trim().trim_matches('"').is_empty();
+        let job = cx.background_spawn(async move {
+            let path = directory?;
+            if uses_default {
+                std::fs::create_dir_all(&path)?;
+            }
+            anyhow::ensure!(
+                path.is_dir(),
+                crate::tr!("media.source_unavailable"; path = path.display())
+            );
+            Ok(path)
+        });
+        self.error.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| match job.await {
+            Ok(path) => cx.update(|cx| cx.open_with_system(&path)),
+            Err(error) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = format!("{error:#}");
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn render_cache_settings(
@@ -844,6 +894,17 @@ impl AuxiliaryWindow {
             }
         })
         .detach();
+    }
+}
+
+fn settings_library_directory(
+    mode: crate::media_library::MediaMode,
+    value: &str,
+) -> anyhow::Result<PathBuf> {
+    if mode == crate::media_library::MediaMode::Themes {
+        crate::themes::theme_directory(value)
+    } else {
+        crate::media_library::default_directory(mode, value)
     }
 }
 
