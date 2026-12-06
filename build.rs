@@ -15,6 +15,8 @@ fn main() {
         for framework in ["AppKit", "CoreGraphics", "WebKit", "UniformTypeIdentifiers"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
+        // The Objective-C @available checks need Clang's Darwin builtins at link time.
+        println!("cargo:rustc-link-arg=-fapple-link-rtlib");
         cc::Build::new()
             .file(source)
             .flag("-fobjc-arc")

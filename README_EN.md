@@ -136,7 +136,7 @@ The default `DirectFile` mode lets Codex create a Blob URL from the original fil
 
 ## Development and packaging
 
-The project uses Rust. Current macOS dependency configuration requires nightly; the commands below use nightly throughout. Windows requires an MSVC build environment.
+The project uses Rust. The commands below use nightly, as does the release workflow. Windows requires an MSVC build environment, and macOS requires the Xcode Command Line Tools.
 
 ```sh
 cargo +nightly run

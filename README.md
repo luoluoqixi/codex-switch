@@ -136,7 +136,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 ## 开发与构建
 
-本项目使用 Rust；macOS 当前的依赖配置需要 nightly，以下命令统一使用 nightly。Windows 需具备 MSVC 编译环境。
+本项目使用 Rust。以下命令与发布工作流一样使用 nightly。Windows 需要 MSVC 编译环境，macOS 需要 Xcode 命令行工具。
 
 ```sh
 cargo +nightly run
