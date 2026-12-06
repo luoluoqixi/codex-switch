@@ -696,6 +696,7 @@
   "media.apply_video": "Apply video",
   "media.applying_video": "Applying video wallpaper…",
   "media.applying_web": "Starting Web wallpaper…",
+  "media.applying_scene": "Starting scene wallpaper…",
   "media.cancel_apply": "Cancel apply",
   "media.video_cancelling": "Cancelling video apply and restoring the previous wallpaper…",
   "media.video_cancelled": "Video apply cancelled",

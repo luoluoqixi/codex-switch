@@ -38,7 +38,7 @@ The theme page contains four libraries:
 | Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
 | Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects; video is supported, web is experimental on Windows, scene can be browsed | Browse, apply supported wallpapers, adjust video framing, open folder; no deletion or multi-select |
+| Wallpaper Engine | Existing Steam Workshop projects; video is supported, web and scene are experimental on Windows | Browse, apply supported wallpapers, adjust framing, open folder; no deletion or multi-select |
 
 ### Browse, sort, and delete
 
@@ -55,7 +55,7 @@ Images and Videos default to `ThemeImages` and `ThemeVideos`. Change their defau
 
 Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources.
 
-On Windows, choose Wallpaper Engine → Web, select a project, and click Apply wallpaper. The system WebView2 Runtime loads the project's local HTML in the background and sends up to 30 JPEG frames per second to a canvas in Codex, without opening another desktop window or changing Codex's CSP. The wallpaper receives mouse hover and clicks within Codex, while Codex continues to handle those clicks. Web wallpapers share mute and volume preferences with the video library. Adjust framing saves fit, zoom, position, and horizontal flip per project folder. Remote resources are not supported. Applying web wallpapers on macOS and scene wallpapers on any platform is not supported yet.
+On Windows, select a project from the Web or Scene filter in Wallpaper Engine and click Apply wallpaper. The system WebView2 Runtime runs the bundled WebWallGL player in the background. Web wallpapers load inside a sandboxed iframe; Scene wallpapers load directly from a local .pkg file. Both send up to 30 JPEG frames per second to Codex without opening a visible window or changing its CSP. The wallpaper receives mouse hover and clicks while Codex handles those clicks as usual. A Web wallpaper can retain its hover state when the pointer leaves the entire wallpaper area. Framing is saved per project, and mute and volume are shared with the video library. The experimental player excludes remote resources, shared Wallpaper Engine assets, and SceneScript; some projects may render incompletely. Web and Scene playback are not yet available on macOS.
 
 ### Effects and framing
 

@@ -1889,6 +1889,7 @@ fn retired_web_wallpaper_selection_is_cleared_without_losing_effects() {
 #[cfg(windows)]
 #[test]
 fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
+    use crate::media_library::LiveWallpaperKind;
     let temp = tempfile::tempdir().unwrap();
     let themes = temp.path().join("Themes");
     let project = temp.path().join("Workshop");
@@ -1909,7 +1910,9 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
         zoom: 1.5,
         ..Default::default()
     };
-    service.apply_web(project.clone(), framing).unwrap();
+    service
+        .apply_live_wallpaper(project.clone(), LiveWallpaperKind::Web, framing)
+        .unwrap();
     service.set_video_volume(34).unwrap();
     service.set_video_muted(false).unwrap();
     assert!(
@@ -1939,7 +1942,7 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     *reject.lock().unwrap() = true;
     assert!(
         service
-            .apply_web(project.clone(), Default::default())
+            .apply_live_wallpaper(project.clone(), LiveWallpaperKind::Web, Default::default())
             .is_err()
     );
     assert_eq!(
@@ -1964,6 +1967,63 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
             .unwrap()
             .web_active()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn scene_wallpaper_restores_its_project_and_survives_a_failed_web_switch() {
+    use crate::media_library::{Framing, LiveWallpaperKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state.json");
+    let themes = temp.path().join("Themes");
+    let scene = temp.path().join("Scene");
+    let web = temp.path().join("Web");
+    for folder in [&themes, &scene, &web] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(
+        scene.join("project.json"),
+        r#"{"type":"scene","file":"scene.json"}"#,
+    )
+    .unwrap();
+    fs::write(scene.join("scene.pkg"), b"test package").unwrap();
+    fs::write(
+        web.join("project.json"),
+        r#"{"type":"web","file":"index.html"}"#,
+    )
+    .unwrap();
+    fs::write(web.join("index.html"), "<!doctype html>").unwrap();
+    let scene = fs::canonicalize(scene).unwrap();
+
+    let service = ThemeService::new(state.clone());
+    let (_, reject) = fake_worker(&service);
+    let framing = Framing {
+        zoom: 1.5,
+        ..Default::default()
+    };
+    service
+        .apply_live_wallpaper(scene.clone(), LiveWallpaperKind::Scene, framing)
+        .unwrap();
+    *reject.lock().unwrap() = true;
+    assert!(
+        service
+            .apply_live_wallpaper(web, LiveWallpaperKind::Web, Framing::default())
+            .is_err()
+    );
+    drop(service);
+
+    let service = ThemeService::new(state);
+    let (scripts, _) = fake_worker(&service);
+    let snapshot = service.snapshot(themes.to_str().unwrap()).unwrap();
+    assert_eq!(snapshot.media_path(), Some(scene.as_path()));
+    assert!(snapshot.web_active());
+    assert_eq!(service.inner.lock().unwrap().web_framing, framing);
+    let scripts = scripts.lock().unwrap();
+    let header = scripts.last().unwrap().lines().next().unwrap();
+    let metadata: Value =
+        serde_json::from_str(header.strip_prefix(web_wallpaper::SCRIPT_PREFIX).unwrap()).unwrap();
+    assert_eq!(metadata["scene"], true);
 }
 
 #[test]

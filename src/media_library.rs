@@ -40,7 +40,7 @@ impl MediaMode {
             Some(id) if id.starts_with("video:") => Self::Videos,
             Some(id)
                 if id.starts_with("wallpaper-engine:")
-                    || id.starts_with(crate::themes::WEB_SELECTION_PREFIX)
+                    || crate::themes::live_wallpaper_selection(id).is_some()
                     || id.starts_with("wallpaper:") =>
             {
                 Self::WallpaperEngine
@@ -113,6 +113,13 @@ pub(crate) struct MediaEntry {
     pub modified: u128,
     pub created: u128,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveWallpaperKind {
+    Web,
+    Scene,
+}
+
 impl MediaEntry {
     pub(crate) fn id(&self) -> String {
         self.path.to_string_lossy().into_owned()
@@ -120,20 +127,27 @@ impl MediaEntry {
     pub(crate) fn can_apply(&self, mode: MediaMode) -> bool {
         self.can_adjust(mode)
     }
-    pub(crate) fn is_web(&self, mode: MediaMode) -> bool {
-        cfg!(windows) && mode == MediaMode::WallpaperEngine && self.kind == "web"
+    pub(crate) fn live_kind(&self, mode: MediaMode) -> Option<LiveWallpaperKind> {
+        if !cfg!(windows) || mode != MediaMode::WallpaperEngine {
+            return None;
+        }
+        match self.kind.as_str() {
+            "web" => Some(LiveWallpaperKind::Web),
+            "scene" => Some(LiveWallpaperKind::Scene),
+            _ => None,
+        }
     }
     pub(crate) fn can_adjust(&self, mode: MediaMode) -> bool {
         matches!(mode, MediaMode::Images | MediaMode::Videos)
             || (mode == MediaMode::WallpaperEngine && self.kind == "video")
-            || self.is_web(mode)
+            || self.live_kind(mode).is_some()
     }
     pub(crate) fn playback_path(&self, mode: MediaMode) -> Result<PathBuf> {
         ensure!(
             self.can_adjust(mode),
             "This wallpaper has no adjustable image or video file"
         );
-        if self.is_web(mode) {
+        if self.live_kind(mode).is_some() {
             Ok(self.path.clone())
         } else if mode == MediaMode::WallpaperEngine {
             wallpaper_video(&self.path)
@@ -824,7 +838,27 @@ pub(crate) fn wallpaper_web(project: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn wallpaper_entry(project: &Path, kind: &str) -> Result<PathBuf> {
+#[cfg(windows)]
+pub(crate) fn wallpaper_scene(project: &Path) -> Result<PathBuf> {
+    let raw = wallpaper_manifest(project, "scene")?;
+    let file = raw["file"].as_str().unwrap_or("scene.pkg");
+    let path = if Path::new(file)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pkg"))
+    {
+        safe_child(project, file)?
+    } else {
+        // Workshop manifests often keep the original unpacked scene.json entry.
+        safe_child(project, "scene.pkg").context("Scene wallpaper does not contain a scene.pkg")?
+    };
+    ensure!(
+        path.is_file(),
+        "Wallpaper Engine Scene package is not a file"
+    );
+    Ok(path)
+}
+
+fn wallpaper_manifest(project: &Path, kind: &str) -> Result<Value> {
     let bytes = read_bounded(&project.join("project.json"), 1024 * 1024)?;
     let raw: Value =
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
@@ -834,7 +868,12 @@ fn wallpaper_entry(project: &Path, kind: &str) -> Result<PathBuf> {
             .is_some_and(|value| value.eq_ignore_ascii_case(kind)),
         "Wallpaper Engine project is not of type {kind}"
     );
-    let path = safe_child(project, raw["file"].as_str().unwrap_or_default())?;
+    Ok(raw)
+}
+
+fn wallpaper_entry(project: &Path, kind: &str) -> Result<PathBuf> {
+    let manifest = wallpaper_manifest(project, kind)?;
+    let path = safe_child(project, manifest["file"].as_str().unwrap_or_default())?;
     ensure!(path.is_file(), "Wallpaper Engine entry is not a file");
     Ok(path)
 }

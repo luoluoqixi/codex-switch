@@ -14,6 +14,7 @@ mod update_controls;
 mod video_playback;
 
 use crate::desktop::{self, AppAction, AppStatus, DesktopApp};
+use crate::media_library::LiveWallpaperKind;
 use crate::store::{Profile, Settings, Snapshot, StartupPage as MainPanel, Store};
 use crate::themes::{ThemeService, ThemeSnapshot};
 use auxiliary_window::WindowKind;
@@ -160,7 +161,7 @@ enum Operation {
     VideoSpeed(u8),
     ApplyImage(PathBuf, crate::media_library::Framing),
     ApplyVideo(PathBuf, crate::media_library::Framing, Option<PathBuf>),
-    ApplyWeb(PathBuf, crate::media_library::Framing),
+    ApplyLiveWallpaper(PathBuf, crate::media_library::Framing, LiveWallpaperKind),
     SaveFraming(PathBuf, crate::media_library::Framing),
     DeleteMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     OpenThemes,
@@ -429,7 +430,7 @@ impl Switcher {
                 | Operation::DeleteMedia(_, _)
                 | Operation::ApplyImage(_, _)
                 | Operation::ApplyVideo(_, _, _)
-                | Operation::ApplyWeb(..)
+                | Operation::ApplyLiveWallpaper(..)
         ) {
             self.take_pending_theme_effects(cx)
         } else {
@@ -443,7 +444,7 @@ impl Switcher {
                 | Operation::SelectTheme(_)
                 | Operation::ApplyImage(_, _)
                 | Operation::ApplyVideo(_, _, _)
-                | Operation::ApplyWeb(..)
+                | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
@@ -485,7 +486,12 @@ impl Switcher {
             Operation::SelectTheme(_) => crate::tr!("view.switching_theme").into(),
             Operation::ApplyImage(_, _) => crate::tr!("media.applying_image").into(),
             Operation::ApplyVideo(_, _, _) => crate::tr!("media.applying_video").into(),
-            Operation::ApplyWeb(..) => crate::tr!("media.applying_web").into(),
+            Operation::ApplyLiveWallpaper(_, _, LiveWallpaperKind::Web) => {
+                crate::tr!("media.applying_web").into()
+            }
+            Operation::ApplyLiveWallpaper(_, _, LiveWallpaperKind::Scene) => {
+                crate::tr!("media.applying_scene").into()
+            }
             Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
             Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
@@ -509,7 +515,7 @@ impl Switcher {
         let applied_image = match &operation {
             Operation::ApplyImage(path, framing)
             | Operation::ApplyVideo(path, framing, _)
-            | Operation::ApplyWeb(path, framing)
+            | Operation::ApplyLiveWallpaper(path, framing, _)
             | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
             _ => None,
         };
@@ -519,7 +525,7 @@ impl Switcher {
             Operation::SelectTheme(_)
                 | Operation::ApplyImage(_, _)
                 | Operation::ApplyVideo(_, _, _)
-                | Operation::ApplyWeb(..)
+                | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::VideoMuted(_)
@@ -677,18 +683,20 @@ impl Switcher {
                         ..Default::default()
                     })
                 }
-                Operation::ApplyWeb(project, framing) => crate::media_library::MediaLibrary::new(
-                    store.root().join("backups/media-library.json"),
-                )
-                .save_framing(&project, framing)
-                .and_then(|_| {
-                    image_framing_saved = true;
-                    theme_service.apply_web(project, framing)
-                })
-                .map(|message| Outcome {
-                    message,
-                    ..Default::default()
-                }),
+                Operation::ApplyLiveWallpaper(project, framing, kind) => {
+                    crate::media_library::MediaLibrary::new(
+                        store.root().join("backups/media-library.json"),
+                    )
+                    .save_framing(&project, framing)
+                    .and_then(|_| {
+                        image_framing_saved = true;
+                        theme_service.apply_live_wallpaper(project, kind, framing)
+                    })
+                    .map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
                 Operation::ImportThemes(paths) => theme_service
                     .import_files(&theme_directory, &paths)
                     .map(|message| Outcome {

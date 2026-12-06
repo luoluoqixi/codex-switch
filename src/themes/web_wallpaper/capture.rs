@@ -1,3 +1,4 @@
+use crate::media_library::LiveWallpaperKind;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +24,7 @@ use windows::{
 };
 
 mod interaction;
+mod webwallgl;
 pub(in crate::themes) use interaction::Audio;
 use interaction::{AudioOutput, Pointer};
 
@@ -34,8 +36,28 @@ const MAX_FRAME: usize = 2 * 1024 * 1024;
 
 type Latest = Arc<Mutex<Option<(u64, Arc<str>)>>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::themes) enum Renderer {
+    #[allow(dead_code)] // Available as a manual fallback.
+    DirectWeb,
+    WebWallGl(LiveWallpaperKind),
+}
+
+// Select DirectWeb here to restore the previous Web-only backend.
+const WEB_RENDERER: Renderer = Renderer::WebWallGl(LiveWallpaperKind::Web);
+
+impl Renderer {
+    pub fn for_kind(kind: LiveWallpaperKind) -> Self {
+        match kind {
+            LiveWallpaperKind::Web => WEB_RENDERER,
+            LiveWallpaperKind::Scene => Self::WebWallGl(kind),
+        }
+    }
+}
+
 pub(in crate::themes) struct Capture {
     pub project: PathBuf,
+    pub renderer: Renderer,
     latest: Latest,
     stop: Arc<AtomicBool>,
     audio: Arc<Mutex<Audio>>,
@@ -44,8 +66,12 @@ pub(in crate::themes) struct Capture {
 }
 
 impl Capture {
-    pub fn start(project: PathBuf, prefs: Audio) -> Result<Self> {
-        let entry = crate::media_library::wallpaper_web(&project)?;
+    pub fn start(project: PathBuf, renderer: Renderer, prefs: Audio) -> Result<Self> {
+        let kind = match renderer {
+            Renderer::DirectWeb => LiveWallpaperKind::Web,
+            Renderer::WebWallGl(kind) => kind,
+        };
+        let entry = kind.entry(&project)?;
         let latest = Latest::default();
         let stop = Arc::new(AtomicBool::new(false));
         let audio = Arc::new(Mutex::new(prefs));
@@ -57,7 +83,14 @@ impl Capture {
             thread::Builder::new()
                 .name("web-wallpaper".into())
                 .spawn(move || {
-                    let outcome = run(&project, &entry, &latest, &stop, &ready, &audio, &input);
+                    let outcome = run(
+                        (&project, &entry, renderer),
+                        &latest,
+                        &stop,
+                        &ready,
+                        &audio,
+                        &input,
+                    );
                     if let Err(error) = &outcome {
                         let _ = ready.try_send(Err(format!("{error:#}")));
                     }
@@ -66,6 +99,7 @@ impl Capture {
         };
         let capture = Self {
             project,
+            renderer,
             latest,
             stop,
             audio,
@@ -73,7 +107,7 @@ impl Capture {
             thread: Some(thread),
         };
         match result
-            .recv_timeout(Duration::from_secs(18))
+            .recv_timeout(Duration::from_secs(42))
             .context("WebView2 did not produce a wallpaper frame")?
         {
             Ok(()) => Ok(capture),
@@ -154,8 +188,7 @@ fn wait<T>(rx: mpsc::Receiver<T>, stop: &AtomicBool) -> Result<T> {
 }
 
 fn run(
-    project: &Path,
-    entry: &Path,
+    (project, entry, renderer): (&Path, &Path, Renderer),
     latest: &Latest,
     stop: &AtomicBool,
     ready: &mpsc::SyncSender<std::result::Result<(), String>>,
@@ -278,20 +311,20 @@ fn run(
             &mut failure_token,
         )?;
     }
-    configure(&env, &core, project)?;
+    let player = match renderer {
+        Renderer::DirectWeb => None,
+        Renderer::WebWallGl(kind) => Some(webwallgl::Player::stage(
+            kind,
+            entry.strip_prefix(project)?,
+        )?),
+    };
+    configure(&env, &core, project, player.as_ref())?;
     let mut audio_output = AudioOutput::new(&env, &core)?;
     let mut pointer = Pointer::default();
-    let relative = entry.strip_prefix(project)?;
-    let mut url = reqwest::Url::parse("https://wallpaper.test/")?;
-    {
-        let mut parts = url
-            .path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("Invalid wallpaper origin"))?;
-        parts.pop_if_empty();
-        for component in relative {
-            parts.push(component.to_str().context("Invalid wallpaper file name")?);
-        }
-    }
+    let url = match &player {
+        Some(player) => player.url.clone(),
+        None => project_url(entry.strip_prefix(project)?)?,
+    };
     let (tx, rx) = mpsc::channel();
     let mut navigation_token = 0;
     unsafe {
@@ -311,6 +344,9 @@ fn run(
     ensure!(wait(rx, stop)?, "Web wallpaper navigation failed");
     unsafe {
         core.remove_NavigationCompleted(navigation_token)?;
+    }
+    if player.is_some() {
+        webwallgl::wait_for_player(&core, stop)?;
     }
 
     let (tx, rx) = mpsc::channel();
@@ -393,23 +429,64 @@ fn run(
 }
 
 fn allowed_url(uri: &str) -> bool {
+    allowed_host(uri, HOST)
+}
+
+fn allowed_host(uri: &str, host: &str) -> bool {
     reqwest::Url::parse(uri).is_ok_and(|url| {
         url.scheme() == "https"
-            && url.host_str() == Some(HOST)
+            && url.host_str() == Some(host)
             && url.port().is_none()
             && url.username().is_empty()
             && url.password().is_none()
     })
 }
 
-fn configure(env: &ICoreWebView2Environment, core: &ICoreWebView2, project: &Path) -> Result<()> {
-    let mut token = 0;
-    let folder = project.to_str().context("Invalid wallpaper folder name")?;
+fn project_url(relative: &Path) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse("https://wallpaper.test/")?;
+    {
+        let mut parts = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Invalid wallpaper origin"))?;
+        parts.pop_if_empty();
+        for component in relative {
+            parts.push(component.to_str().context("Invalid wallpaper file name")?);
+        }
+    }
+    Ok(url)
+}
+
+fn map_folder(
+    core: &ICoreWebView2,
+    host: &str,
+    folder: &Path,
+    access: COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND,
+) -> Result<()> {
+    let folder = folder.to_str().context("Invalid wallpaper folder name")?;
     let folder = if let Some(path) = folder.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{path}")
     } else {
         folder.strip_prefix(r"\\?\").unwrap_or(folder).to_owned()
     };
+    unsafe {
+        core.cast::<ICoreWebView2_3>()?
+            .SetVirtualHostNameToFolderMapping(
+                &HSTRING::from(host),
+                &HSTRING::from(folder),
+                access,
+            )?;
+    }
+    Ok(())
+}
+
+fn configure(
+    env: &ICoreWebView2Environment,
+    core: &ICoreWebView2,
+    project: &Path,
+    player: Option<&webwallgl::Player>,
+) -> Result<()> {
+    let mut token = 0;
+    let has_player = player.is_some();
     unsafe {
         let settings = core.Settings()?;
         settings.SetAreHostObjectsAllowed(false)?;
@@ -419,23 +496,33 @@ fn configure(env: &ICoreWebView2Environment, core: &ICoreWebView2, project: &Pat
         settings.SetAreDefaultContextMenusEnabled(false)?;
         core.cast::<ICoreWebView2_8>()?.SetIsMuted(true)?;
         core.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
-                    args.SetCancel(!allowed_url(&take_pwstr(uri)))?;
+                    let uri = take_pwstr(uri);
+                    let allowed = if has_player {
+                        allowed_host(&uri, webwallgl::HOST)
+                    } else {
+                        allowed_url(&uri)
+                    };
+                    args.SetCancel(!allowed)?;
                 }
                 Ok(())
             })),
             &mut token,
         )?;
         core.add_FrameNavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(|_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
                     let uri = take_pwstr(uri);
-                    args.SetCancel(uri != "about:blank" && !allowed_url(&uri))?;
+                    args.SetCancel(
+                        uri != "about:blank"
+                            && !allowed_url(&uri)
+                            && !(has_player && webwallgl::is_player_blob(&uri)),
+                    )?;
                 }
                 Ok(())
             })),
@@ -479,12 +566,24 @@ fn configure(env: &ICoreWebView2Environment, core: &ICoreWebView2, project: &Pat
                 })),
                 &mut token,
             )?;
-        core.cast::<ICoreWebView2_3>()?
-            .SetVirtualHostNameToFolderMapping(
-                &HSTRING::from(HOST),
-                &HSTRING::from(folder),
+        if let Some(player) = player {
+            map_folder(
+                core,
+                webwallgl::HOST,
+                player.directory.path(),
                 COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY,
             )?;
+        }
+        map_folder(
+            core,
+            HOST,
+            project,
+            if has_player {
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW
+            } else {
+                COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY
+            },
+        )?;
         core.cast::<ICoreWebView2_22>()?
             .AddWebResourceRequestedFilterWithRequestSourceKinds(
                 w!("*"),
@@ -499,6 +598,9 @@ fn configure(env: &ICoreWebView2Environment, core: &ICoreWebView2, project: &Pat
                     args.Request()?.Uri(&mut uri)?;
                     let uri = take_pwstr(uri);
                     if !allowed_url(&uri)
+                        && !(has_player
+                            && (allowed_host(&uri, webwallgl::HOST)
+                                || webwallgl::is_player_blob(&uri)))
                         && !uri.starts_with("data:")
                         && !uri.starts_with("blob:https://wallpaper.test/")
                     {
@@ -524,6 +626,39 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "Set CODEX_SWITCH_SCENE_TEST_PROJECT to a downloaded Workshop scene directory"]
+    fn headless_scene_renders_a_workshop_package() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let project = std::env::var_os("CODEX_SWITCH_SCENE_TEST_PROJECT")
+            .expect("A Workshop scene project directory is required");
+        let mut capture = Capture::start(
+            std::fs::canonicalize(project).unwrap(),
+            Renderer::for_kind(LiveWallpaperKind::Scene),
+            Audio::default(),
+        )
+        .unwrap();
+        let cutoff = Instant::now() + Duration::from_secs(4);
+        loop {
+            let (_, jpeg) = capture.latest().unwrap().unwrap();
+            let image = image::load_from_memory(&STANDARD.decode(jpeg.as_bytes()).unwrap())
+                .unwrap()
+                .to_rgb8();
+            if image
+                .pixels()
+                .step_by(103)
+                .any(|pixel| pixel.0.iter().any(|channel| *channel > 32))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < cutoff,
+                "Scene did not produce a visible frame"
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    #[test]
     #[ignore = "Requires the WebView2 runtime and an interactive Windows session"]
     fn headless_wallpaper_receives_hover_click_and_leave() {
         let fixture = tempfile::tempdir().unwrap();
@@ -537,13 +672,16 @@ mod tests {
           #tile { width: 640px; height: 360px; background: #f00; }
           #tile:hover { background: #0f0; }
           #tile.clicked:hover { background: #00f; }
-          </style><div id="tile" onclick="if(event.isTrusted) this.classList.add('clicked')"></div>"#).unwrap();
+          @keyframes paint { from { transform: translateX(0); } to { transform: translateX(20px); } }
+          i { display: block; width: 12px; height: 12px; background: white; animation: paint 1s infinite; }
+          </style><div id="tile" onclick="if(event.isTrusted) this.classList.add('clicked')"></div><i></i>"#).unwrap();
         let mut capture = Capture::start(
             std::fs::canonicalize(fixture.path()).unwrap(),
+            Renderer::for_kind(LiveWallpaperKind::Web),
             Audio::default(),
         )
         .unwrap();
-        let await_color = |capture: &mut Capture, channel: usize| {
+        let await_color = |capture: &mut Capture, channel: usize, stage: &str| {
             use base64::{Engine, engine::general_purpose::STANDARD};
             let cutoff = Instant::now() + Duration::from_secs(4);
             loop {
@@ -562,26 +700,42 @@ mod tests {
                 }
                 assert!(
                     Instant::now() < cutoff,
-                    "Expected color channel {channel}, got {color:?}"
+                    "{stage}: expected color channel {channel}, got {color:?}"
                 );
                 thread::sleep(Duration::from_millis(30));
             }
         };
-        await_color(&mut capture, 0);
+        await_color(&mut capture, 0, "initial");
         capture.input(json!([{"type":"move","x":0.25,"y":0.25}]));
-        await_color(&mut capture, 1);
+        await_color(&mut capture, 1, "hover");
         capture.input(json!([
             {"type":"down","x":0.25,"y":0.25,"button":0,"clicks":1},
             {"type":"up","x":0.25,"y":0.25,"button":0,"clicks":1}
         ]));
-        await_color(&mut capture, 2);
+        await_color(&mut capture, 2, "click");
+        capture.input(json!([{"type":"move","x":0.9,"y":0.9}]));
+        await_color(&mut capture, 0, "move within iframe");
+        capture.input(json!([{"type":"move","x":0.25,"y":0.25}]));
+        await_color(&mut capture, 2, "hover again");
         capture.input(json!([{"type":"reset"}]));
-        await_color(&mut capture, 0);
+        await_color(&mut capture, 0, "leave iframe");
     }
 
     #[test]
     #[ignore = "Requires the WebView2 runtime and an interactive Windows session"]
     fn headless_capture_delivers_changing_frames() {
+        assert_headless_capture_delivers_changing_frames(Renderer::for_kind(
+            LiveWallpaperKind::Web,
+        ));
+    }
+
+    #[test]
+    #[ignore = "Requires the WebView2 runtime and an interactive Windows session"]
+    fn headless_legacy_web_capture_delivers_changing_frames() {
+        assert_headless_capture_delivers_changing_frames(Renderer::DirectWeb);
+    }
+
+    fn assert_headless_capture_delivers_changing_frames(renderer: Renderer) {
         let fixture = tempfile::tempdir().unwrap();
         let project = if let Some(project) = std::env::var_os("CODEX_SWITCH_WEB_TEST_PROJECT") {
             PathBuf::from(project)
@@ -601,8 +755,12 @@ mod tests {
                 document.querySelector('i').style.cssText='display:block;background:#246;width:100px;height:100px';"#).unwrap();
             fixture.path().to_owned()
         };
-        let mut capture =
-            Capture::start(std::fs::canonicalize(project).unwrap(), Audio::default()).unwrap();
+        let mut capture = Capture::start(
+            std::fs::canonicalize(project).unwrap(),
+            renderer,
+            Audio::default(),
+        )
+        .unwrap();
         let first = capture.latest().unwrap().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut newest = first.clone();

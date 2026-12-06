@@ -236,8 +236,8 @@ fn wallpaper_video_resolves_only_the_declared_local_video() {
         kind: "scene".into(),
         ..entry
     };
-    assert!(!scene.can_apply(MediaMode::WallpaperEngine));
-    assert!(scene.playback_path(MediaMode::WallpaperEngine).is_err());
+    assert_eq!(scene.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
+    assert!(wallpaper_video(&scene.path).is_err());
 }
 
 #[test]
@@ -344,7 +344,12 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         scene.preview.as_ref().unwrap().path(),
         scene.path.join("preview.gif")
     );
-    assert!(!scene.can_apply(MediaMode::WallpaperEngine));
+    assert_eq!(scene.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
+    #[cfg(windows)]
+    assert_eq!(
+        wallpaper_scene(&scene.path).unwrap(),
+        scene.path.join("scene.pkg")
+    );
     let web = projects
         .iter()
         .find(|project| project.kind == "web")

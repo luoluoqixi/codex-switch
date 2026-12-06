@@ -12,12 +12,12 @@ mod video_apply;
 mod video_transfer;
 mod video_wallpaper;
 mod web_wallpaper;
-pub(crate) const WEB_SELECTION_PREFIX: &str = "wallpaper-engine-live-web:";
 pub(crate) use editor::ThemeDocument;
 pub(crate) use playback::{VideoPlayback, VideoSeek};
 pub(crate) use preview::ThemePreview;
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
+pub(crate) use web_wallpaper::live_wallpaper_selection;
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
 
@@ -202,7 +202,7 @@ impl ThemeSnapshot {
     pub(crate) fn media_path(&self) -> Option<&Path> {
         if let Some(project) = self.selected.as_deref().and_then(|id| {
             id.strip_prefix("wallpaper-engine:")
-                .or_else(|| id.strip_prefix(WEB_SELECTION_PREFIX))
+                .or_else(|| live_wallpaper_selection(id).map(|(_, path)| path))
         }) {
             Some(Path::new(project))
         } else {

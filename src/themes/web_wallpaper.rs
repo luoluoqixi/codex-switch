@@ -1,4 +1,31 @@
 use super::*;
+use crate::media_library::LiveWallpaperKind;
+
+fn selection_prefix(kind: LiveWallpaperKind) -> &'static str {
+    match kind {
+        LiveWallpaperKind::Web => "wallpaper-engine-live-web:",
+        LiveWallpaperKind::Scene => "wallpaper-engine-live-scene:",
+    }
+}
+
+pub(crate) fn live_wallpaper_selection(id: &str) -> Option<(LiveWallpaperKind, &str)> {
+    [LiveWallpaperKind::Web, LiveWallpaperKind::Scene]
+        .into_iter()
+        .find_map(|kind| {
+            id.strip_prefix(selection_prefix(kind))
+                .map(|path| (kind, path))
+        })
+}
+
+impl LiveWallpaperKind {
+    #[cfg(windows)]
+    fn entry(self, project: &Path) -> Result<PathBuf> {
+        match self {
+            Self::Web => crate::media_library::wallpaper_web(project),
+            Self::Scene => crate::media_library::wallpaper_scene(project),
+        }
+    }
+}
 
 #[cfg(windows)]
 pub(super) const SCRIPT_PREFIX: &str = "// codex-switch-web-wallpaper:";
@@ -17,20 +44,19 @@ pub(super) fn is_payload(script: &str) -> bool {
 
 pub(super) fn is_selection(id: &str) -> bool {
     cfg!(windows)
-        && id
-            .strip_prefix(WEB_SELECTION_PREFIX)
-            .is_some_and(|p| Path::new(p).is_absolute())
+        && live_wallpaper_selection(id).is_some_and(|(_, path)| Path::new(path).is_absolute())
 }
 
 pub(super) fn build(
     project: &Path,
+    kind: LiveWallpaperKind,
     framing: crate::media_library::Framing,
     effects: Effects,
 ) -> Result<String> {
     #[cfg(windows)]
     {
-        crate::media_library::wallpaper_web(project)?;
-        let id = format!("{WEB_SELECTION_PREFIX}{}", project.display());
+        kind.entry(project)?;
+        let id = format!("{}{}", selection_prefix(kind), project.display());
         let script = payload::build_source(
             project,
             json!({
@@ -46,40 +72,42 @@ pub(super) fn build(
         )?;
         Ok(format!(
             "{SCRIPT_PREFIX}{}\n{script}",
-            json!({"project": project, "muted": effects.video_muted, "volume": effects.video_volume})
+            json!({"project": project, "scene": kind == LiveWallpaperKind::Scene,
+                "muted": effects.video_muted, "volume": effects.video_volume})
         ))
     }
     #[cfg(not(windows))]
     {
-        let _ = (project, framing, effects);
-        anyhow::bail!("Web wallpapers are only available on Windows")
+        let _ = (project, kind, framing, effects);
+        anyhow::bail!("Web and Scene wallpapers are only available on Windows")
     }
 }
 
 impl ThemeService {
-    pub(crate) fn apply_web(
+    pub(crate) fn apply_live_wallpaper(
         &self,
         project: PathBuf,
+        kind: LiveWallpaperKind,
         framing: crate::media_library::Framing,
     ) -> Result<String> {
         let project = fs::canonicalize(project)?;
         let mut library = self
             .inner
             .lock()
-            .map_err(|_| anyhow::anyhow!("Could not update Web wallpaper state"))?;
+            .map_err(|_| anyhow::anyhow!("Could not update live wallpaper state"))?;
         if !library.restored {
             let saved = library.load_saved()?;
             library.selected = saved["selected"].as_str().map(str::to_owned);
             library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
             library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         }
-        let script = build(&project, framing, library.effects)?;
+        let script = build(&project, kind, framing, library.effects)?;
         let previous_framing = std::mem::replace(&mut library.web_framing, framing);
         let previous_id = library.selected.clone();
         let previous_image = library.image.take();
         let previous_video = library.video.take();
         match library.activate(
-            format!("{WEB_SELECTION_PREFIX}{}", project.display()),
+            format!("{}{}", selection_prefix(kind), project.display()),
             script,
         ) {
             Ok(status) => {
@@ -101,4 +129,4 @@ impl ThemeService {
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
-pub(super) use capture::{Audio, Capture};
+pub(super) use capture::{Audio, Capture, Renderer};

@@ -38,7 +38,7 @@
 | 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
 | 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
 | 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
-| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；支持 video，Windows 可试用 web，scene 仅可浏览 | 浏览、应用受支持的壁纸、调整视频画面、打开目录；不提供删除或多选 |
+| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；支持 video，Windows 可试用 web 和 scene | 浏览、应用受支持的壁纸、调整画面、打开目录；不提供删除或多选 |
 
 ### 浏览、排序与删除
 
@@ -55,7 +55,7 @@
 
 Wallpaper Engine 会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目。也可指定默认 Steam 库／`431960` 目录，或添加额外来源。
 
-Windows 上可在「Wallpaper Engine → Web」选中项目后点击「应用壁纸」。此功能需要系统 WebView2 Runtime：它在后台加载项目的本地 HTML，最多以每秒 30 张 JPEG 帧更新 Codex 中的画布，不额外显示桌面窗口，也不修改 Codex 的 CSP。Web 壁纸接收 Codex 窗口内的鼠标悬停和点击，Codex 自身也会照常处理点击。静音和音量与视频库共用；「调整画面」按项目目录保存，支持填满窗口、完整显示、缩放、位置和左右翻转。远程资源不受支持；macOS 暂不支持应用 Web 壁纸，Scene 暂不支持应用。
+Windows 上可在「Wallpaper Engine」的 Web 或 Scene 筛选中选择项目并点击「应用壁纸」。系统 WebView2 在后台运行随程序提供的 WebWallGL：Web 壁纸加载到沙箱 iframe，Scene 直接读取本地 .pkg 文件。两种壁纸最多以每秒 30 张 JPEG 帧更新 Codex 的画布，不额外显示窗口，也不修改 Codex 的 CSP。鼠标悬停和点击会转发给壁纸，Codex 自身也会照常处理点击；鼠标离开整个壁纸区域时，Web 壁纸的悬停状态可能暂时保留。「调整画面」按项目目录保存；静音和音量与视频库共用。试用阶段不加载远程资源或 Wallpaper Engine 共用素材，也不执行 SceneScript，因此有些项目的效果可能不完整。macOS 暂不支持应用 Web 或 Scene 壁纸。
 
 ### 背景效果与画面调整
 

@@ -546,18 +546,29 @@ impl Runtime {
                     muted: header["muted"].as_bool().unwrap_or(true),
                     volume: header["volume"].as_u64().unwrap_or(100).min(100) as u8,
                 };
-                Ok((project, audio))
+                let kind = if header["scene"].as_bool() == Some(true) {
+                    crate::media_library::LiveWallpaperKind::Scene
+                } else {
+                    crate::media_library::LiveWallpaperKind::Web
+                };
+                Ok((
+                    project,
+                    super::web_wallpaper::Renderer::for_kind(kind),
+                    audio,
+                ))
             })
             .transpose()?;
         #[cfg(windows)]
         let next_capture = web
             .as_ref()
-            .filter(|(path, _)| {
+            .filter(|(path, renderer, _)| {
                 self.web_capture
                     .as_ref()
-                    .is_none_or(|active| active.project != *path)
+                    .is_none_or(|active| active.project != *path || active.renderer != *renderer)
             })
-            .map(|(path, _)| super::web_wallpaper::Capture::start(path.clone(), Default::default()))
+            .map(|(path, renderer, _)| {
+                super::web_wallpaper::Capture::start(path.clone(), *renderer, Default::default())
+            })
             .transpose()?;
         self.effects_patch = None;
         self.revision += 1;
@@ -578,7 +589,7 @@ impl Runtime {
         };
         #[cfg(windows)]
         if result.is_ok() {
-            if let Some((_, audio)) = web {
+            if let Some((_, _, audio)) = web {
                 if next_capture.is_some() {
                     self.web_capture = next_capture;
                 }

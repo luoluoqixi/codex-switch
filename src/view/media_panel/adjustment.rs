@@ -1,5 +1,5 @@
 use super::*;
-use crate::media_library::Framing;
+use crate::media_library::{Framing, LiveWallpaperKind};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -22,7 +22,7 @@ struct ImageAdjustment {
 enum AdjustmentSource {
     Image,
     Video(Option<PathBuf>),
-    Web,
+    Live(LiveWallpaperKind),
 }
 
 fn is_active(
@@ -66,8 +66,8 @@ impl Switcher {
                 return;
             }
         };
-        let source = if entry.is_web(mode) {
-            AdjustmentSource::Web
+        let source = if let Some(kind) = entry.live_kind(mode) {
+            AdjustmentSource::Live(kind)
         } else if mode != MediaMode::Images {
             AdjustmentSource::Video(
                 (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone()),
@@ -221,7 +221,7 @@ impl ImageAdjustment {
     fn active(&self, owner: &Switcher) -> bool {
         let snapshot = &owner.themes;
         match &self.source {
-            AdjustmentSource::Web => {
+            AdjustmentSource::Live(_) => {
                 snapshot.web_active() && snapshot.media_path() == Some(&self.path)
             }
             AdjustmentSource::Image => is_active(snapshot, &self.path, false, None),
@@ -259,7 +259,7 @@ impl ImageAdjustment {
                 AdjustmentSource::Video(project) => {
                     Operation::ApplyVideo(path, framing, project.clone())
                 }
-                AdjustmentSource::Web => Operation::ApplyWeb(path, framing),
+                AdjustmentSource::Live(kind) => Operation::ApplyLiveWallpaper(path, framing, *kind),
             }
         };
         self.owner.update(cx, |owner, cx| {

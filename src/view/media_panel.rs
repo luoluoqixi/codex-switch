@@ -601,9 +601,13 @@ impl Switcher {
                 }
                 return;
             }
-            if entry.is_web(mode) {
+            if let Some(kind) = entry.live_kind(mode) {
                 let framing = self.theme_ui.media.snapshot.framing(&entry.path);
-                self.run(Operation::ApplyWeb(entry.path.clone(), framing), window, cx);
+                self.run(
+                    Operation::ApplyLiveWallpaper(entry.path.clone(), framing, kind),
+                    window,
+                    cx,
+                );
                 return;
             }
             let path = match entry.playback_path(mode) {
@@ -695,7 +699,7 @@ impl Switcher {
             && self.themes.media_path() == Some(path.as_path());
         let can_apply = entry.can_apply(mode);
         let can_adjust = entry.can_adjust(mode);
-        let is_web = entry.is_web(mode);
+        let is_live = entry.live_kind(mode).is_some();
         let multi_select = self.theme_ui.media.multi_select
             && matches!(mode, MediaMode::Images | MediaMode::Videos);
         let selected = if multi_select {
@@ -838,7 +842,7 @@ impl Switcher {
                     let apply_owner = owner.clone();
                     let apply_path = context_path.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(if !can_adjust || is_web {
+                        PopupMenuItem::new(if !can_adjust || is_live {
                             crate::tr!("media.apply_wallpaper")
                         } else if mode != MediaMode::Images {
                             crate::tr!("media.apply_video")
@@ -1007,9 +1011,11 @@ impl Switcher {
         let entity = cx.entity();
         let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
         let can_adjust = media.selected().is_some_and(|entry| entry.can_adjust(mode));
-        let selected_web = media.selected().is_some_and(|entry| entry.is_web(mode));
+        let selected_live = media
+            .selected()
+            .is_some_and(|entry| entry.live_kind(mode).is_some());
         let web_controls = mode == MediaMode::WallpaperEngine
-            && (self.themes.web_active() || (self.themes.video.is_none() && selected_web));
+            && (self.themes.web_active() || (self.themes.video.is_none() && selected_live));
         let video_controls = mode == MediaMode::Videos
             || (mode == MediaMode::WallpaperEngine
                 && !self.themes.web_active()
@@ -1240,7 +1246,7 @@ impl Switcher {
                                             .label(if mode == MediaMode::Images {
                                                 crate::tr!("media.apply_image")
                                             } else if mode == MediaMode::Videos
-                                                || (can_adjust && !selected_web)
+                                                || (can_adjust && !selected_live)
                                             {
                                                 crate::tr!("media.apply_video")
                                             } else {
