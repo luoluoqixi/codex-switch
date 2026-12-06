@@ -768,6 +768,10 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
         for item in items.flatten() {
             let path = item.path();
             let id = item.file_name().to_string_lossy().into_owned();
+            // Wallpaper Machine's bundled demo is not a supported workshop wallpaper.
+            if id == "starter-aurora" && root.ends_with("WallpaperMachine/Library") {
+                continue;
+            }
             let result = (|| -> Result<Option<MediaEntry>> {
                 let meta = fs::symlink_metadata(&path)?;
                 if !meta.is_dir() || is_link(&meta) {

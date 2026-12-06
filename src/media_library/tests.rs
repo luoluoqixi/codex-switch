@@ -538,11 +538,12 @@ fn configured_workshop_default_replaces_discovery_and_is_exposed_for_management(
 }
 
 #[test]
-fn wallpaper_machine_library_discovers_all_types_and_named_projects() {
+fn wallpaper_machine_library_discovers_all_types_and_skips_bundled_example() {
     let temp = tempfile::tempdir().unwrap();
     let root = wallpaper_machine_library(temp.path());
     for (id, kind, declared, actual) in [
         ("starter-aurora", "video", "Aurora.mp4", "Aurora.mp4"),
+        ("3314492008", "video", "video.mp4", "video.mp4"),
         ("3326873240", "scene", "scene.json", "scene.pkg"),
         ("web-wallpaper", "web", "index.html", "index.html"),
     ] {
@@ -573,6 +574,12 @@ fn wallpaper_machine_library_discovers_all_types_and_named_projects() {
     assert!(snapshot.warnings(MediaMode::WallpaperEngine).is_empty());
     // A configured library and an additional source may refer to the same root.
     assert_eq!(snapshot.wallpapers.len(), 3);
+    assert!(
+        snapshot
+            .wallpapers
+            .iter()
+            .all(|entry| { entry.path.file_name().unwrap() != "starter-aurora" })
+    );
     for kind in ["video", "web", "scene"] {
         let entry = snapshot
             .wallpapers
@@ -585,10 +592,10 @@ fn wallpaper_machine_library_discovers_all_types_and_named_projects() {
             kind == "video" || cfg!(windows)
         );
         if kind == "video" {
-            assert_eq!(entry.name, "starter-aurora");
+            assert_eq!(entry.name, "3314492008");
             assert_eq!(
                 entry.playback_path(MediaMode::WallpaperEngine).unwrap(),
-                fs::canonicalize(root.join("starter-aurora/Aurora.mp4")).unwrap()
+                fs::canonicalize(root.join("3314492008/video.mp4")).unwrap()
             );
         }
     }
@@ -655,7 +662,7 @@ fn installed_wallpaper_machine_library_smoke_test() {
         println!("Wallpaper Machine {kind}: {count}");
         assert!(count > 0, "Missing {kind} projects");
     }
-    assert!(projects.iter().any(|entry| {
+    assert!(!projects.iter().any(|entry| {
         entry
             .path
             .file_name()
