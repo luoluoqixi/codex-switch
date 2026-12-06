@@ -249,6 +249,7 @@
   };
   const localPlaybackRate = (value) => numberIn(value, 0.1, 3, 1);
   const videoConfig = {
+    backgroundPlayback: THEME.backgroundPlayback !== false,
     mediaType: rawMedia.type === "video" ? "video" : "image",
     transport: rawMedia.transport === "poster" ? "poster" : "video",
     posterTime: numberIn(rawMedia.posterTime, 0, 7200, 2),
@@ -964,6 +965,10 @@
     return true;
   };
 
+  let userPaused = false;
+  const playbackBlocked = () => userPaused ||
+    (!videoConfig.backgroundPlayback && document.hidden) || videoConfig.wallpaperReveal <= 0;
+
   let confirmAudioPlayback = false;
   let waitingForAudioGesture = false;
   let playbackInFlight = null;
@@ -981,13 +986,14 @@
   const resumeAudio = (event) => {
     const media = document.getElementById(MEDIA_ID);
     if (!event.isTrusted || !waitingForAudioGesture || videoConfig.muted || !media ||
-        document.hidden || videoConfig.wallpaperReveal <= 0) return;
+        playbackBlocked()) return;
     clearAudioGesture();
     setVideoMute(media, false);
     startPlayback(media);
   };
 
   const startPlayback = (media) => {
+    if (playbackBlocked()) return;
     const state = window[STATE_KEY];
     const isCurrent = () => state?.installToken === installToken &&
       window[STATE_KEY] === state && document.getElementById(MEDIA_ID) === media;
@@ -1006,7 +1012,10 @@
           setVideoMute(media, true);
           await media.play();
         }
-        if (isCurrent()) state.playbackError = null;
+        if (isCurrent()) {
+          if (playbackBlocked()) media.pause();
+          state.playbackError = null;
+        }
         return true;
       } catch (error) {
         if (isCurrent()) state.playbackError = String(error?.message || error);
@@ -1042,8 +1051,29 @@
     } catch { return false; }
   };
 
+  const wallpaperPlayback = () => {
+    const state = window[STATE_KEY];
+    if (window[DISABLED_KEY] || state?.installToken !== installToken) return null;
+    const video = videoPlayback();
+    if (!video && !webFrames) return null;
+    return { position: video?.position ?? 0, duration: video?.duration ?? 0,
+      seekable: Boolean(video), paused: userPaused, suspended: playbackBlocked(),
+      revision: state.revision, identity: video?.identity ?? THEME.id };
+  };
+  const setPlaybackPaused = (control) => {
+    const current = wallpaperPlayback();
+    if (!current || control?.revision !== current.revision || control.identity !== current.identity ||
+        typeof control.paused !== "boolean") return false;
+    userPaused = control.paused;
+    if (userPaused && webFrames) leaveWebWallpaper();
+    syncMediaElement();
+    syncStreamState();
+    return true;
+  };
+
   const updateLocalVideo = (next, revision) => {
     if (!canUpdateLocalVideo(next)) return false;
+    videoConfig.backgroundPlayback = next.backgroundPlayback !== false;
     THEME.wallpaperFraming = next.wallpaperFraming;
     THEME.userTransparency = next.userTransparency;
     const wasMuted = videoConfig.muted;
@@ -1058,7 +1088,7 @@
     Object.assign(state.config, {
       muted: videoConfig.muted, volume: videoConfig.volume,
       playbackRate: videoConfig.playbackRate,
-      wallpaperReveal: videoConfig.wallpaperReveal,
+      wallpaperReveal: videoConfig.wallpaperReveal, backgroundPlayback: videoConfig.backgroundPlayback,
     });
     if (confirmAudioPlayback) {
       state.playbackReady = null;
@@ -1202,7 +1232,7 @@
     // window instead of being torn down mid-load. Blob-file wallpapers recover
     // by rebuilding the element; scene streams must be restarted as a whole
     // pipeline, which syncStreamState performs on the revive request.
-    const shouldPlay = Boolean(mediaUrl) && !document.hidden && videoConfig.wallpaperReveal > 0;
+    const shouldPlay = Boolean(mediaUrl) && !playbackBlocked();
     let rebuildMedia = false;
     if (media && shouldPlay) {
       const progressAt = Number(media.currentTime);
@@ -1257,7 +1287,7 @@
       mediaWatch.time = null;
       streamReviveRequested = false;
     }
-    if (!mediaUrl || document.hidden || videoConfig.wallpaperReveal <= 0) {
+    if (!mediaUrl || playbackBlocked()) {
       playbackInFlight = null;
       if (!media.paused) media.pause?.();
     } else if (confirmAudioPlayback || (media.paused && playbackInFlight?.media !== media)) {
@@ -1573,7 +1603,7 @@
 
   const syncStreamState = () => {
     if (!videoConfig.streamUrl) return false;
-    if (document.hidden || videoConfig.wallpaperReveal <= 0) return stopStream();
+    if (playbackBlocked()) return stopStream();
     if (streamController?.stats?.appendFailed) streamMode = "direct";
     const alive = streamMode === "direct"
       ? directStreamAlive(streamController)
@@ -2043,13 +2073,15 @@
   const exchangeWebWallpaper = (jpeg) => {
     if (!webFrames) return null;
     const accepted = jpeg !== null && drawWebWallpaper(jpeg);
-    return { accepted, input: webInput.splice(0) };
+    return { accepted, input: webInput.splice(0), paused: playbackBlocked() };
   };
 
   const updateWebFraming = (next, revision) => {
     const state = window[STATE_KEY];
     if (!webFrames || window[DISABLED_KEY] || state?.installToken !== installToken ||
         next?.id !== THEME.id || next.ui !== UI_MODE || next.media?.type !== "web-frames") return false;
+    state.config.backgroundPlayback = next.backgroundPlayback !== false;
+    videoConfig.backgroundPlayback = next.backgroundPlayback !== false;
     THEME.wallpaperFraming = next.wallpaperFraming;
     state.revision = revision;
     applyRootState(document.documentElement);
@@ -2057,7 +2089,7 @@
   };
 
   const drawWebWallpaper = (jpeg) => {
-    if (!webFrames || webDecoding || document.hidden || videoConfig.wallpaperReveal <= 0 ||
+    if (!webFrames || webDecoding || document.hidden || playbackBlocked() ||
         typeof jpeg !== "string" || jpeg.length > 2 * 1024 * 1024) return false;
     const canvas = syncMediaElement();
     if (!canvas) return false;
@@ -2186,6 +2218,8 @@
     exchangeWebWallpaper,
     updateWebFraming,
     videoPlayback,
+    wallpaperPlayback,
+    setPlaybackPaused,
     seekVideo,
     stopStream,
     detectShellAppearance,

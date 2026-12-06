@@ -60,6 +60,7 @@ pub(in crate::themes) struct Capture {
     pub renderer: Renderer,
     latest: Latest,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     audio: Arc<Mutex<Audio>>,
     input: Arc<Mutex<Vec<Value>>>,
     thread: Option<JoinHandle<Result<()>>>,
@@ -75,11 +76,13 @@ impl Capture {
         let latest = Latest::default();
         let stop = Arc::new(AtomicBool::new(false));
         let audio = Arc::new(Mutex::new(prefs));
+        let paused = Arc::new(AtomicBool::new(false));
         let input = Arc::new(Mutex::new(Vec::new()));
         let (ready, result) = mpsc::sync_channel(1);
         let thread = {
             let (project, latest, stop) = (project.clone(), latest.clone(), stop.clone());
             let (audio, input) = (audio.clone(), input.clone());
+            let paused = paused.clone();
             thread::Builder::new()
                 .name("web-wallpaper".into())
                 .spawn(move || {
@@ -91,6 +94,7 @@ impl Capture {
                         &mut ready,
                         &audio,
                         &input,
+                        &paused,
                     );
                     if let Some(ready) = ready {
                         let _ = ready.try_send(outcome);
@@ -105,6 +109,7 @@ impl Capture {
             renderer,
             latest,
             stop,
+            paused,
             audio,
             input,
             thread: Some(thread),
@@ -116,6 +121,10 @@ impl Capture {
             Ok(()) => Ok(capture),
             Err(error) => Err(error),
         }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
     }
 
     pub fn set_audio(&self, audio: Audio) {
@@ -190,6 +199,56 @@ fn wait<T>(rx: mpsc::Receiver<T>, stop: &AtomicBool) -> Result<T> {
     }
 }
 
+fn set_suspended(
+    core: &ICoreWebView2,
+    controller: &ICoreWebView2Controller,
+    paused: bool,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let lifecycle = core.cast::<ICoreWebView2_3>()?;
+    if !paused {
+        unsafe {
+            lifecycle.Resume()?;
+            controller.SetIsVisible(true)?;
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let script = if paused {
+        "globalThis.wallpaperPlayer?.pause();"
+    } else {
+        "globalThis.wallpaperPlayer?.resume();"
+    };
+    unsafe {
+        core.ExecuteScript(
+            &HSTRING::from(script),
+            &ExecuteScriptCompletedHandler::create(Box::new(move |status, _| {
+                let _ = tx.send(status);
+                Ok(())
+            })),
+        )?;
+    }
+    wait(rx, stop)??;
+    if paused {
+        let (tx, rx) = mpsc::channel();
+        unsafe {
+            controller.SetIsVisible(false)?;
+            lifecycle.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(
+                move |status, success| {
+                    let _ = tx.send((status, success));
+                    Ok(())
+                },
+            )))?;
+        }
+        let (status, success) = wait(rx, stop)?;
+        status?;
+        ensure!(
+            success.as_bool(),
+            "WebView2 could not suspend wallpaper playback"
+        );
+    }
+    Ok(())
+}
+
 fn run(
     (project, entry, renderer): (&Path, &Path, Renderer),
     latest: &Latest,
@@ -197,6 +256,7 @@ fn run(
     ready: &mut Option<mpsc::SyncSender<Result<()>>>,
     audio: &Mutex<Audio>,
     input: &Mutex<Vec<Value>>,
+    paused: &AtomicBool,
 ) -> Result<()> {
     struct Apartment;
     impl Drop for Apartment {
@@ -407,6 +467,7 @@ fn run(
             &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| { let _ = tx.send(status); Ok(()) })))?;
     }
     wait(rx, stop)??;
+    let mut suspended = false;
     let mut announced = false;
     let started = Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -415,11 +476,19 @@ fn run(
             .lock()
             .map(|mut input| std::mem::take(&mut *input))
             .unwrap_or_default();
-        for event in events {
-            pointer.dispatch(&core, &event)?;
-        }
-        if let Ok(value) = audio.lock().map(|value| *value) {
+        let should_pause = paused.load(Ordering::Relaxed);
+        if let Ok(mut value) = audio.lock().map(|value| *value) {
+            value.muted |= should_pause;
             audio_output.update(value)?;
+        }
+        if suspended != should_pause {
+            set_suspended(&core, &controller.inner, should_pause, stop)?;
+            suspended = should_pause;
+        }
+        if !suspended {
+            for event in events {
+                pointer.dispatch(&core, &event)?;
+            }
         }
         ensure!(
             !failed.get(),

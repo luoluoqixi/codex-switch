@@ -1,4 +1,8 @@
 {
+  "media.pause_playback": "暂停播放",
+  "media.resume_playback": "继续播放",
+  "settings_window.pause_wallpaper_in_background": "后台暂停播放",
+  "settings_window.pause_wallpaper_in_background_help": "Codex 窗口隐藏或切换到其他桌面时，暂停 video、scene 和 web 壁纸，返回后自动继续，以节省性能。默认关闭，允许后台继续播放声音。",
   "update.settings_heading": "更新",
   "update.auto_check_updates": "自动检查更新",
   "update.auto_check_help": "每次启动程序时仅检查一次。",
@@ -742,7 +746,7 @@
   "media.video_speed_range": "播放倍速须在 0.1× 到 3.0× 之间。",
   "media.video_speed_saving": "正在调整播放倍速…",
   "media.video_speed_saved": "播放倍速已设为 {value}×。",
-  "media.video_control_failed": "无法控制当前视频播放进度",
+  "media.video_control_failed": "无法控制当前壁纸播放",
   "media.video_volume": "音量：{value}%",
   "media.video_volume_range": "视频音量，0 到 100",
   "media.video_sound_saving": "正在保存视频声音设置…",

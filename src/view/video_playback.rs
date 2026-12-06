@@ -1,11 +1,11 @@
 use super::*;
 use crate::media_library::MediaMode;
-use crate::themes::{VIDEO_SPEED_TENTHS, VideoPlayback, VideoSeek};
+use crate::themes::{PlaybackControl, VIDEO_SPEED_TENTHS, WallpaperPlayback};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 
 pub(super) struct PlaybackControls {
     slider: Entity<SliderState>,
-    current: Option<VideoPlayback>,
+    current: Option<WallpaperPlayback>,
     path: Option<PathBuf>,
     adjusting: bool,
     seeking: bool,
@@ -101,7 +101,17 @@ impl Switcher {
         {
             return None;
         }
-        self.themes.video.clone()
+        self.active_playback_path()
+    }
+
+    fn active_playback_path(&self) -> Option<PathBuf> {
+        self.themes.video.clone().or_else(|| {
+            self.themes
+                .selected
+                .as_deref()
+                .and_then(crate::themes::live_wallpaper_selection)
+                .map(|(_, project)| PathBuf::from(project))
+        })
     }
 
     pub(super) fn start_video_playback_monitor(&mut self, cx: &mut Context<Self>) {
@@ -128,7 +138,9 @@ impl Switcher {
                     Some((
                         path,
                         epoch,
-                        cx.background_spawn(async move { service.video_playback(&target, None) }),
+                        cx.background_spawn(
+                            async move { service.wallpaper_playback(&target, None) },
+                        ),
                     ))
                 });
                 let (path, epoch, job) = match job {
@@ -139,7 +151,7 @@ impl Switcher {
                 let playback = job.await.ok().flatten();
                 if this
                     .update(cx, |this, cx| {
-                        this.accept_video_playback(path, epoch, playback, cx)
+                        this.accept_wallpaper_playback(path, epoch, playback, cx)
                     })
                     .is_err()
                 {
@@ -149,11 +161,11 @@ impl Switcher {
         }));
     }
 
-    fn accept_video_playback(
+    fn accept_wallpaper_playback(
         &mut self,
         path: PathBuf,
         epoch: u64,
-        playback: Option<VideoPlayback>,
+        playback: Option<WallpaperPlayback>,
         cx: &mut Context<Self>,
     ) {
         if self.playback_target().as_ref() != Some(&path) || epoch != self.theme_ui.playback.epoch {
@@ -165,9 +177,13 @@ impl Switcher {
         }
         controls.path = Some(path.clone());
         controls.current = playback;
-        let value = controls.current.as_ref().map_or(0., |current| {
-            (current.position / current.duration * 100.).clamp(0., 100.) as f32
-        });
+        let value = controls
+            .current
+            .as_ref()
+            .filter(|current| current.seekable)
+            .map_or(0., |current| {
+                (current.position / current.duration * 100.).clamp(0., 100.) as f32
+            });
         let owner = cx.entity().downgrade();
         cx.defer(move |cx| {
             let Some(window) = crate::shell::main_window_handle(cx) else {
@@ -203,16 +219,43 @@ impl Switcher {
         let Some(playback) = controls.current.clone() else {
             return;
         };
+        if !playback.seekable {
+            return;
+        }
         let position =
             f64::from(controls.slider.read(cx).value().start()) / 100. * playback.duration;
+        self.control_playback(path, PlaybackControl::Seek { playback, position }, cx);
+    }
+
+    fn toggle_wallpaper_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.playback_target() else {
+            return;
+        };
+        let controls = &self.theme_ui.playback;
+        if controls.seeking || controls.path.as_ref() != Some(&path) {
+            return;
+        }
+        let Some(playback) = controls.current.clone() else {
+            return;
+        };
+        let paused = !playback.paused;
+        self.control_playback(path, PlaybackControl::Pause { playback, paused }, cx);
+    }
+
+    fn control_playback(
+        &mut self,
+        path: PathBuf,
+        control: PlaybackControl,
+        cx: &mut Context<Self>,
+    ) {
+        let controls = &mut self.theme_ui.playback;
         controls.epoch = controls.epoch.wrapping_add(1);
         let epoch = controls.epoch;
         controls.seeking = true;
         let service = self.theme_service.clone();
         let target = path.clone();
-        let job = cx.background_spawn(async move {
-            service.video_playback(&target, Some(VideoSeek { playback, position }))
-        });
+        let job =
+            cx.background_spawn(async move { service.wallpaper_playback(&target, Some(control)) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -221,7 +264,7 @@ impl Switcher {
                 }
                 this.theme_ui.playback.seeking = false;
                 match result {
-                    Ok(playback) => this.accept_video_playback(path, epoch, playback, cx),
+                    Ok(playback) => this.accept_wallpaper_playback(path, epoch, playback, cx),
                     Err(error) => {
                         this.message = format!("{error:#}");
                         this.is_error = true;
@@ -336,12 +379,42 @@ impl Switcher {
             )
     }
 
+    pub(super) fn render_playback_toggle(
+        &self,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let controls = &self.theme_ui.playback;
+        let current = controls
+            .current
+            .as_ref()
+            .filter(|_| controls.path == self.active_playback_path());
+        let paused = current.is_some_and(|current| current.paused);
+        let label = if paused {
+            crate::tr!("media.resume_playback")
+        } else {
+            crate::tr!("media.pause_playback")
+        };
+        Button::new("toggle-wallpaper-playback")
+            .ghost()
+            .small()
+            .icon(if paused {
+                IconName::Play
+            } else {
+                IconName::Pause
+            })
+            .tooltip(label)
+            .accessibility_label(label)
+            .disabled(disabled || controls.seeking || controls.adjusting || current.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_wallpaper_playback(cx)))
+    }
+
     pub(super) fn render_video_progress(&self, disabled: bool, cx: &App) -> impl IntoElement {
         let controls = &self.theme_ui.playback;
         let current = controls
             .current
             .as_ref()
-            .filter(|_| controls.path == self.themes.video);
+            .filter(|current| controls.path == self.themes.video && current.seekable);
         let time = current.map_or_else(
             || "--:-- / --:--".to_owned(),
             |current| {

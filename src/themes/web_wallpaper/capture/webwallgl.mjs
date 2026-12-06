@@ -36,6 +36,7 @@
     media: null,
     volume: 1,
   });
+  globalThis.wallpaperPlayer = player;
   addEventListener('pagehide', () => player.destroy(), { once: true });
   globalThis.wallpaperStartResult = { ready: true };
 })().catch(error => {

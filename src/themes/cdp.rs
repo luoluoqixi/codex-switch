@@ -486,11 +486,11 @@ pub(super) struct Runtime {
     web_capture: Option<super::web_wallpaper::Capture>,
 }
 impl Runtime {
-    pub(super) fn video_playback(
+    pub(super) fn wallpaper_playback(
         &mut self,
         theme: &str,
-        seek: Option<&super::VideoSeek>,
-    ) -> Result<Option<super::VideoPlayback>> {
+        seek: Option<&super::PlaybackControl>,
+    ) -> Result<Option<super::WallpaperPlayback>> {
         let expression = super::playback::expression(theme, seek)?;
         let mut playback = None;
         for session in self
@@ -500,7 +500,7 @@ impl Runtime {
         {
             match session.evaluate_with_timeout(&expression, Duration::from_millis(750)) {
                 Ok(value) => {
-                    if let Some(current) = super::VideoPlayback::from_value(value) {
+                    if let Some(current) = super::WallpaperPlayback::from_value(value) {
                         playback = Some(current);
                     }
                 }
@@ -638,6 +638,7 @@ impl Runtime {
                 return Ok(());
             };
             let mut data = None;
+            let mut all_paused = true;
             for session in self
                 .sessions
                 .values_mut()
@@ -657,6 +658,9 @@ impl Runtime {
                 );
                 match session.evaluate_with_timeout(&expression, Duration::from_millis(300)) {
                     Ok(mut value) => {
+                        if value["paused"] == false {
+                            all_paused = false;
+                        }
                         if value["accepted"] == true {
                             session.web_frame = version;
                         }
@@ -670,6 +674,7 @@ impl Runtime {
                     }
                 }
             }
+            capture.set_paused(all_paused);
         }
         Ok(())
     }

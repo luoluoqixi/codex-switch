@@ -1500,6 +1500,7 @@ impl Switcher {
                             .flex_wrap()
                             .min_w_0()
                             .gap_2()
+                            .child(self.render_playback_toggle(disabled, cx))
                             .children(
                                 video_controls.then(|| self.render_video_progress(disabled, cx)),
                             )

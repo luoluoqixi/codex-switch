@@ -31,7 +31,11 @@ impl Switcher {
         let directory = self.snapshot.settings.theme_directory.clone();
         let revision = self.app_revision;
         let service = self.theme_service.clone();
-        let job = cx.background_spawn(async move { service.snapshot(&directory) });
+        let background_playback = self.snapshot.settings.background_playback;
+        let job = cx.background_spawn(async move {
+            service.set_background_playback(background_playback)?;
+            service.snapshot(&directory)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {

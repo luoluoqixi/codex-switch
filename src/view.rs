@@ -528,6 +528,7 @@ impl Switcher {
         let theme_directory = self.snapshot.settings.theme_directory.clone();
         let image_directory = self.snapshot.settings.theme_image_directory.clone();
         let video_directory = self.snapshot.settings.theme_video_directory.clone();
+        let previous_background_playback = self.snapshot.settings.background_playback;
         let applied_image = match &operation {
             Operation::ApplyImage(path, framing)
             | Operation::ApplyVideo(path, framing, _)
@@ -592,12 +593,19 @@ impl Switcher {
                         ..Default::default()
                     })
                 }
-                Operation::Settings(settings) => {
-                    store.save_settings(&settings).map(|message| Outcome {
-                        message,
-                        ..Default::default()
-                    })
-                }
+                Operation::Settings(settings) => theme_service
+                    .set_background_playback(settings.background_playback)
+                    .and_then(|()| match store.save_settings(&settings) {
+                        Ok(message) => Ok(Outcome {
+                            message,
+                            ..Default::default()
+                        }),
+                        Err(error) => {
+                            let _ =
+                                theme_service.set_background_playback(previous_background_playback);
+                            Err(error)
+                        }
+                    }),
                 Operation::SwitchVersion(name, id) => {
                     store.switch_version(&name, &id).map(|message| Outcome {
                         message,

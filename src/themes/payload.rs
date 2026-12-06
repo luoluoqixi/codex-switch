@@ -312,7 +312,7 @@ fn build_payload(
         ""
     };
     let config = format!(
-        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
+        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.backgroundPlayback = /*codex-switch-background-playback*/true; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
     );
     let effect_defaults = json!({
         "generation": generation, "userTransparency": effects.transparency,

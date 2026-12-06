@@ -345,6 +345,10 @@ export function makeFixture({
     return node;
   };
   const document = {
+    addEventListener(type, callback) { listeners.set("document:" + type, callback); },
+    removeEventListener(type, callback) {
+      if (listeners.get("document:" + type) === callback) listeners.delete("document:" + type);
+    },
     documentElement: root,
     head: root,
     body,

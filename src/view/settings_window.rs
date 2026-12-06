@@ -68,6 +68,7 @@ pub(super) struct SettingsForm {
     wallpaper_directory: Entity<InputState>,
     wallpaper_app_path: Entity<InputState>,
     wallpaper_preview_hover_only: bool,
+    background_playback: bool,
     launch_at_login: bool,
     launch_hidden_to_tray: bool,
     exit_on_close: bool,
@@ -89,6 +90,7 @@ impl SettingsForm {
     ) -> Self {
         Self {
             tab: SettingsTab::General,
+            background_playback: settings.background_playback,
             launch_at_login: settings.launch_at_login,
             launch_hidden_to_tray: settings.launch_hidden_to_tray,
             exit_on_close: settings.exit_on_close,
@@ -277,6 +279,7 @@ impl AuxiliaryWindow {
                     appearance: form.appearance,
                     animation_effects: form.animation_effects,
                     video_progress_interval,
+                    background_playback: form.background_playback,
                     startup_page: form.startup_page,
                     max_versions,
                     theme_image_directory: form
@@ -688,7 +691,7 @@ impl AuxiliaryWindow {
                     .label(crate::tr!("settings_window.launch_codex_switch_at_login"))
                     .checked(form.launch_at_login)
                     .disabled(busy)
-                    .on_click(cx.listener(|this, checked, _, cx| {
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content {
                             form.launch_at_login = *checked;
                         }
@@ -701,7 +704,7 @@ impl AuxiliaryWindow {
                     .label(crate::tr!("settings_window.launch_hidden_to_tray"))
                     .checked(form.launch_hidden_to_tray)
                     .disabled(busy || !cfg!(any(target_os = "windows", target_os = "macos")))
-                    .on_click(cx.listener(|this, checked, _, cx| {
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content {
                             form.launch_hidden_to_tray = *checked;
                         }
@@ -716,7 +719,7 @@ impl AuxiliaryWindow {
                     ))
                     .checked(form.exit_on_close)
                     .disabled(busy)
-                    .on_click(cx.listener(|this, checked, _, cx| {
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content {
                             form.exit_on_close = *checked;
                         }
@@ -776,6 +779,17 @@ impl AuxiliaryWindow {
     fn render_media_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
         use crate::media_library::MediaMode;
         div().flex().flex_col().gap_2()
+                .child(Switch::new("pause-wallpaper-in-background")
+                    .label(crate::tr!("settings_window.pause_wallpaper_in_background"))
+                    .checked(!form.background_playback).disabled(busy)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.background_playback = !*checked;
+                            cx.notify();
+                        }
+                    })))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.pause_wallpaper_in_background_help")))
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.video_progress_interval")))
                     .child(Input::new(&form.video_progress_interval).id("video-progress-interval").w_24()

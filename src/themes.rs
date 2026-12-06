@@ -13,7 +13,7 @@ mod video_transfer;
 mod video_wallpaper;
 mod web_wallpaper;
 pub(crate) use editor::ThemeDocument;
-pub(crate) use playback::{VideoPlayback, VideoSeek};
+pub(crate) use playback::{PlaybackControl, WallpaperPlayback};
 pub(crate) use preview::ThemePreview;
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
@@ -318,6 +318,7 @@ struct Library {
     image: Option<image_wallpaper::ImageWallpaper>,
     video: Option<video_wallpaper::VideoWallpaper>,
     effects: Effects,
+    background_playback: bool,
     worker: Option<Worker>,
     errors: Arc<Mutex<Option<String>>>,
     status: Arc<Mutex<ThemeStatus>>,
@@ -331,8 +332,8 @@ enum WorkerCommand {
     Effects(Effects, mpsc::Sender<Result<Option<ThemeStatus>>>),
     Playback(
         String,
-        Option<VideoSeek>,
-        mpsc::Sender<Result<Option<VideoPlayback>>>,
+        Option<PlaybackControl>,
+        mpsc::Sender<Result<Option<WallpaperPlayback>>>,
     ),
     Stop,
     Detach,
@@ -396,6 +397,7 @@ impl ThemeService {
                 image: None,
                 video: None,
                 effects: Effects::default(),
+                background_playback: true,
                 worker: None,
                 errors: Arc::new(Mutex::new(None)),
                 status: Arc::new(Mutex::new(ThemeStatus::Off)),
@@ -808,6 +810,14 @@ impl Library {
         if let Some(control) = &control {
             control.check()?;
         }
+        let script = script.replace(
+            "/*codex-switch-background-playback*/true",
+            if self.background_playback {
+                "/*codex-switch-background-playback*/true"
+            } else {
+                "/*codex-switch-background-playback*/false"
+            },
+        );
         let previous = self.selected.clone();
         // Persist first so a disk failure cannot leave an unrecorded new theme.
         self.selected = Some(id);
@@ -883,7 +893,7 @@ fn run_worker(
                 (Some(reply), previous, control)
             }
             Ok(WorkerCommand::Playback(theme, seek, reply)) => {
-                let _ = reply.send(connection.video_playback(&theme, seek.as_ref()));
+                let _ = reply.send(connection.wallpaper_playback(&theme, seek.as_ref()));
                 // Frequent telemetry must not starve the normal recovery scan.
                 if std::time::Instant::now() < next_refresh {
                     continue;

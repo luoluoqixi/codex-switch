@@ -94,7 +94,7 @@ export async function runPlaybackEffectsTests(assetRoot) {
     const current = evaluate(playback());
     assert.equal(current.position, 6);
     assert.equal(current.duration, 30);
-    const seek = position => ({ ...current, position });
+    const seek = position => ({ revision: current.revision, identity: current.identity, position });
     const loads = media.loadCount;
     assert.equal(evaluate(playback('fixture', seek(12.5))).position, 12.5);
     assert.equal(evaluate(playback('fixture', seek(-2))).position, 0);
@@ -118,6 +118,77 @@ export async function runPlaybackEffectsTests(assetRoot) {
     media.error = null;
     state.cleanup();
     assert.equal(evaluate(playback()), null);
+  }
+  for (const backgroundPlayback of [true, false]) {
+    const f = makeFixture();
+    const evaluate = source => vm.runInNewContext(source, f.context);
+    const theme = { ui: 'wallpaper-only', backgroundPlayback, media: {
+      type: 'video', localFile: true, localFileIdentity: 'video-one', fileUrl: 'blob:one', muted: false,
+    } };
+    evaluate(f.payloadFor(theme, css));
+    const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+    const media = f.videoElements[0];
+    media.readyState = 2;
+    media.currentTime = 7;
+    await state.playbackReady;
+    const loads = media.loadCount;
+    f.document.hidden = true;
+    f.listeners.get('document:visibilitychange')();
+    state.ensure({ root: true });
+    assert.equal(media.paused, !backgroundPlayback, 'Background audio/video follows the saved policy');
+    f.document.hidden = false;
+    f.listeners.get('document:visibilitychange')();
+    state.ensure({ root: true });
+    await state.playbackReady;
+    assert.equal(media.paused, false, 'Returning from the background resumes automatic pauses');
+    const control = paused => {
+      const current = evaluate(playback());
+      return { identity: current.identity, revision: current.revision, paused };
+    };
+    assert.equal(evaluate(playback('fixture', control(true))).paused, true);
+    assert.equal(media.paused, true);
+    f.document.hidden = true;
+    f.listeners.get('document:visibilitychange')();
+    state.ensure({ root: true });
+    f.document.hidden = false;
+    f.listeners.get('document:visibilitychange')();
+    state.ensure({ root: true });
+    for (const timer of f.intervals.values()) timer.callback();
+    assert.equal(media.paused, true, 'Visibility and recovery timers never override a manual pause');
+    assert.equal(media.currentTime, 7, 'Pausing retains the current frame');
+    assert.equal(evaluate(playback('fixture', { ...control(false), identity: 'stale-file' })), null);
+    assert.equal(media.paused, true, 'Stale commands cannot resume a replacement player');
+    assert.equal(evaluate(playback('fixture', control(false))).paused, false);
+    await state.playbackReady;
+    assert.equal(media.paused, false);
+    evaluate(f.payloadFor({ ...theme, backgroundPlayback: !backgroundPlayback }, css));
+    assert.equal(f.window.__CODEX_DREAM_SKIN_STATE__, state, 'Policy updates preserve the player');
+    f.document.hidden = true;
+    f.listeners.get('document:visibilitychange')();
+    state.ensure({ root: true });
+    assert.equal(media.paused, backgroundPlayback, 'Policy changes take effect without restarting video');
+    assert.equal(media.loadCount, loads);
+    assert.equal(media.currentTime, 7);
+  }
+  for (const kind of ['scene', 'web']) {
+    const f = makeFixture();
+    const evaluate = source => vm.runInNewContext(source, f.context);
+    evaluate(f.payloadFor({ id: kind, media: { type: 'web-frames' } }, css));
+    const state = f.window.__CODEX_DREAM_SKIN_STATE__;
+    const current = evaluate(playback(kind));
+    assert.equal(current.seekable, false, 'Live wallpapers do not invent a fixed duration');
+    assert.equal(current.paused, false);
+    assert.equal(evaluate(playback(kind, { ...current, paused: true })).paused, true);
+    assert.equal(state.exchangeWebWallpaper(null).paused, true, 'Pause reaches the native capture renderer');
+    state.ensure({ root: true });
+    assert.equal(state.exchangeWebWallpaper(null).paused, true);
+    assert.equal(evaluate(playback(kind, { ...current, paused: false })).paused, false);
+    assert.equal(state.exchangeWebWallpaper(null).paused, false);
+    evaluate(f.payloadFor({ id: kind, backgroundPlayback: false, media: { type: 'web-frames' } }, css));
+    f.document.hidden = true;
+    assert.equal(state.exchangeWebWallpaper(null).paused, true, 'Background saving also pauses live rendering');
+    f.document.hidden = false;
+    assert.equal(state.exchangeWebWallpaper(null).paused, false);
   }
   console.log(`PASS: lightweight effects and playback controls (${assetRoot.pathname})`);
 }

@@ -1,4 +1,8 @@
 {
+  "media.pause_playback": "Pause playback",
+  "media.resume_playback": "Resume playback",
+  "settings_window.pause_wallpaper_in_background": "Pause wallpapers in the background",
+  "settings_window.pause_wallpaper_in_background_help": "Pause video, scene, and web wallpapers when the Codex window is hidden or on another desktop, and resume when visible. Off by default to keep background audio playing.",
   "update.settings_heading": "Updates",
   "update.auto_check_updates": "Automatically check for updates",
   "update.auto_check_help": "Check once when the app starts.",
@@ -742,7 +746,7 @@
   "media.video_speed_range": "Playback speed must be between 0.1× and 3.0×.",
   "media.video_speed_saving": "Changing playback speed…",
   "media.video_speed_saved": "Playback speed set to {value}×.",
-  "media.video_control_failed": "Could not control current video playback",
+  "media.video_control_failed": "Could not control current wallpaper playback",
   "media.video_volume": "Volume: {value}%",
   "media.video_volume_range": "Video volume, 0 to 100",
   "media.video_sound_saving": "Saving video sound preference…",

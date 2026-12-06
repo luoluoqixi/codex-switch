@@ -596,6 +596,38 @@ fn cancelling_video_application_restores_saved_selection_and_wallpaper_state() {
     assert!(library.video.is_none());
 }
 
+#[test]
+fn background_playback_policy_applies_to_current_and_future_players_and_rolls_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let video = temp.path().join("video.mp4");
+    fs::write(&video, b"video fixture").unwrap();
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let (scripts, reject) = fake_worker(&service);
+    service.set_background_playback(false).unwrap();
+    assert!(scripts.lock().unwrap().is_empty());
+    service.apply_video(video, Default::default()).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("/*codex-switch-background-playback*/false")
+    );
+    service.set_background_playback(true).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("/*codex-switch-background-playback*/true")
+    );
+    *reject.lock().unwrap() = true;
+    assert!(service.set_background_playback(false).is_err());
+    assert!(service.inner.lock().unwrap().background_playback);
+}
+
 fn fake_worker(service: &ThemeService) -> (Arc<Mutex<Vec<String>>>, Arc<Mutex<bool>>) {
     let scripts = Arc::new(Mutex::new(Vec::new()));
     let reject = Arc::new(Mutex::new(false));
@@ -737,18 +769,20 @@ fn playback_queries_are_transient_and_skip_busy_library_operations() {
         .unwrap();
     let saved = fs::read(&state).unwrap();
     let count = scripts.lock().unwrap().len();
-    assert!(service.video_playback(&path, None).unwrap().is_none());
-    let playback = VideoPlayback {
+    assert!(service.wallpaper_playback(&path, None).unwrap().is_none());
+    let playback = WallpaperPlayback {
         position: 4.,
         duration: 30.,
+        seekable: true,
+        paused: false,
         revision: "previous".into(),
         identity: "file".into(),
     };
     assert!(
         service
-            .video_playback(
+            .wallpaper_playback(
                 &path,
-                Some(VideoSeek {
+                Some(PlaybackControl::Seek {
                     playback,
                     position: 12.
                 })
@@ -757,7 +791,7 @@ fn playback_queries_are_transient_and_skip_busy_library_operations() {
             .is_none()
     );
     let _busy_library = service.inner.lock().unwrap();
-    assert!(service.video_playback(&path, None).unwrap().is_none());
+    assert!(service.wallpaper_playback(&path, None).unwrap().is_none());
     assert_eq!(
         scripts.lock().unwrap().len(),
         count,

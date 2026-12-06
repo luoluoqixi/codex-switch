@@ -68,6 +68,10 @@ Wallpaper Engine 主题库会通过 Steam 安装目录和 `libraryfolders.vdf` �
 
 macOS 的“打开 Wallpaper Engine”会自动发现并启动 Wallpaper Machine；未安装时，会在应用内提示并提供下载链接。设置中的“Wallpaper Engine 程序路径”可覆盖自动发现，仅影响此启动按钮，与主题库目录独立。
 
+video、scene 和 web 播放控制区提供暂停／继续图标按钮；视频按钮位于进度条左侧。手动暂停保留当前画面，切换窗口不会自动继续。scene、web 没有固定时长，不显示可拖动的时间轴。
+
+默认允许后台播放，包括 Codex 全屏后切换到其他桌面时继续播放视频声音。在设置的媒体页开启“后台暂停播放”可降低后台开销：窗口不可见时暂停，返回后继续；该设置不会覆盖手动暂停。
+
 ### Wallpaper Engine 的 Web 与 Scene
 
 Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运行随程序附带的 WebWallGL：Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面以最高 30 FPS 更新到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。

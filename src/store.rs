@@ -71,6 +71,7 @@ pub(crate) struct Settings {
     pub appearance: crate::appearance::Appearance,
     pub animation_effects: crate::animation::AnimationEffects,
     pub video_progress_interval: Duration,
+    pub background_playback: bool,
     pub startup_page: StartupPage,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
@@ -93,6 +94,7 @@ impl Default for Settings {
             appearance: crate::appearance::Appearance::default(),
             animation_effects: crate::animation::AnimationEffects::default(),
             video_progress_interval: Self::DEFAULT_VIDEO_PROGRESS_INTERVAL,
+            background_playback: true,
             startup_page: StartupPage::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
@@ -142,6 +144,7 @@ impl Settings {
             json!(self.animation_effects.code()),
         );
         object.insert("startupPage".into(), json!(self.startup_page.code()));
+        object.insert("backgroundPlayback".into(), json!(self.background_playback));
         object.insert(
             "videoProgressIntervalSeconds".into(),
             json!(self.video_progress_interval.as_secs_f64()),
@@ -702,6 +705,7 @@ impl Store {
                 .as_f64()
                 .and_then(Settings::parse_video_progress_interval)
                 .unwrap_or(Settings::DEFAULT_VIDEO_PROGRESS_INTERVAL),
+            background_playback: value["backgroundPlayback"].as_bool().unwrap_or(true),
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
@@ -1464,6 +1468,25 @@ mod tests {
     }
 
     #[test]
+    fn background_playback_defaults_on_and_survives_reopening() {
+        let (_directory, store) = fixture();
+        assert!(store.settings().unwrap().background_playback);
+        for enabled in [false, true] {
+            let settings = Settings {
+                background_playback: enabled,
+                ..store.settings().unwrap()
+            };
+            store.save_settings(&settings).unwrap();
+            let loaded = Store::new(store.root().to_path_buf()).settings().unwrap();
+            assert_eq!(loaded.background_playback, enabled);
+            assert_eq!(
+                loaded.video_progress_interval,
+                settings.video_progress_interval
+            );
+        }
+    }
+
+    #[test]
     fn video_progress_interval_defaults_and_rejects_invalid_values() {
         let (_directory, store) = fixture();
         assert_eq!(
@@ -1591,6 +1614,7 @@ mod tests {
                 animation_effects: effects,
                 appearance,
                 video_progress_interval: Duration::from_millis(1250),
+                background_playback: false,
                 startup_page: StartupPage::Themes,
                 max_versions: 25,
                 language: crate::i18n::Language::English,

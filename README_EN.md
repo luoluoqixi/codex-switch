@@ -68,6 +68,10 @@ Wallpaper Engine projects are discovered through Steam installations and `librar
 
 On macOS, “Open Wallpaper Engine” discovers and launches Wallpaper Machine. If it is not installed, an in-app dialog provides a download link. The optional Wallpaper Engine application path overrides automatic app discovery only for this launch button, independently of the theme library folder.
 
+Video, Scene, and Web playback controls include a pause/resume icon button, placed before the progress bar for videos. Manual pauses preserve the current frame and remain paused when switching windows. Scene and Web wallpapers have no fixed duration, so they do not show a seek bar.
+
+Background playback is enabled by default, including video audio when a full-screen Codex window is on another desktop. Enable “Pause wallpapers in the background” in media settings to reduce background work: playback pauses while the window is hidden and resumes when visible. This never overrides a manual pause.
+
 ### Wallpaper Engine Web and Scene
 
 On Windows, apply Web and Scene projects directly from the library. The system WebView2 Runtime runs the bundled WebWallGL player in the background. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send up to 30 frames per second to Codex without opening a visible window or changing its CSP. If WebView2 cannot start, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
