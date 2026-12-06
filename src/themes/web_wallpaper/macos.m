@@ -153,8 +153,17 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
 }
 @end
 
+@interface CodexWallpaperPanel : NSPanel
+@end
+
+@implementation CodexWallpaperPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
 @interface CodexWallpaperView : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic, strong) WKWebView *view;
+@property(nonatomic, strong) NSPanel *panel;
 @property(nonatomic, strong) dispatch_source_t timer;
 @property(nonatomic) void *context;
 @property(nonatomic) WallpaperEvent event;
@@ -162,7 +171,9 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
 @property(nonatomic) BOOL stopped;
 @property(nonatomic) BOOL pending;
 @property(nonatomic) BOOL paused;
+@property(nonatomic) BOOL resuming;
 @property(nonatomic) BOOL ready;
+@property(nonatomic) double volume;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) NSUInteger failures;
 @end
@@ -179,7 +190,10 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
     self.view.navigationDelegate = nil;
     self.view.UIDelegate = nil;
     [self.view stopLoading];
+    [self.panel orderOut:nil];
+    self.panel.contentView = nil;
     self.view = nil;
+    self.panel = nil;
 }
 
 - (void)fail:(NSString *)message {
@@ -270,6 +284,18 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
         self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
         self.view.navigationDelegate = self;
         self.view.UIDelegate = self;
+        // A detached view can run JavaScript but WebKit never starts its media pipeline.
+        self.panel = [[CodexWallpaperPanel alloc] initWithContentRect:self.view.frame
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        self.panel.alphaValue = 0;
+        self.panel.ignoresMouseEvents = YES;
+        self.panel.hidesOnDeactivate = NO;
+        self.panel.excludedFromWindowsMenu = YES;
+        self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+            | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+        self.panel.contentView = self.view;
+        [self.panel orderFrontRegardless];
         [self.view loadRequest:[NSURLRequest requestWithURL:url]];
         self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 30, NSEC_PER_MSEC * 3);
@@ -277,6 +303,43 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
         dispatch_source_set_event_handler(self.timer, ^{ [weak tick]; });
         dispatch_resume(self.timer);
     }];
+}
+
+- (void)applyPlayback {
+    if (self.stopped || self.paused || self.resuming) return;
+    NSString *script = [NSString stringWithFormat:@"globalThis.wallpaperPlayback?.(false, %f);", self.volume];
+    [self.view evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)configurePaused:(BOOL)paused volume:(double)volume {
+    if (self.stopped) return;
+    self.volume = volume;
+    if (paused == self.paused) {
+        [self applyPlayback];
+        return;
+    }
+    self.paused = paused;
+    self.resuming = NO;
+    NSUInteger generation = ++self.generation;
+    __weak CodexWallpaperView *weak = self;
+    if (paused) {
+        // Let the engine remember which tracks were playing before WebKit stops them.
+        [self.view evaluateJavaScript:@"globalThis.wallpaperPlayback?.(true);" completionHandler:^(__unused id result, __unused NSError *error) {
+            CodexWallpaperView *renderer = weak;
+            if (renderer.stopped || generation != renderer.generation) return;
+            if (@available(macOS 12.0, *)) [renderer.view setAllMediaPlaybackSuspended:YES completionHandler:nil];
+        }];
+    } else if (@available(macOS 12.0, *)) {
+        self.resuming = YES;
+        [self.view setAllMediaPlaybackSuspended:NO completionHandler:^{
+            CodexWallpaperView *renderer = weak;
+            if (generation != renderer.generation) return;
+            renderer.resuming = NO;
+            [renderer applyPlayback];
+        }];
+    } else {
+        [self applyPlayback];
+    }
 }
 
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -336,18 +399,7 @@ void *codex_wallpaper_open(const char *player, const char *project, const char *
 void codex_wallpaper_configure(void *handle, bool paused, double volume) {
     CodexWallpaperView *renderer = (__bridge CodexWallpaperView *)handle;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (renderer.stopped) return;
-        NSString *playback = @"";
-        if (renderer.paused != paused) {
-            renderer.paused = paused;
-            renderer.generation += 1;
-            if (@available(macOS 12.0, *)) [renderer.view setAllMediaPlaybackSuspended:paused completionHandler:nil];
-            playback = paused
-                ? @"globalThis.wallpaperPlayer?.pointerLeave(); globalThis.wallpaperPlayer?.pause(); "
-                : @"globalThis.wallpaperPlayer?.resume(); ";
-        }
-        NSString *script = [NSString stringWithFormat:@"%@globalThis.wallpaperVolume?.(%f);", playback, volume];
-        [renderer.view evaluateJavaScript:script completionHandler:nil];
+        [renderer configurePaused:paused volume:volume];
     });
 }
 

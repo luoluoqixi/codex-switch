@@ -1,3 +1,20 @@
+function sceneDisplayAt(project, hour) {
+  // This workshop scene normally selects its video layer in SceneScript.
+  if (String(project.workshopid) !== '3326873240') return undefined;
+  const props = project.general?.properties;
+  if (props?.timevarying?.value !== true) return undefined;
+  const defaults = [5, 9, 16, 19];
+  const [morning, day, dusk, night] = ['morningtime', 'daytime', 'dusktime', 'nighttime'].map((key, i) => {
+    const raw = props[key]?.value;
+    const value = raw === '' || raw == null ? NaN : Number(raw);
+    return Number.isInteger(value) && value >= 0 && value <= 23 ? value : defaults[i];
+  });
+  if (hour > morning && hour <= day) return '0';
+  if (hour > day && hour <= dusk) return '1';
+  if (hour > dusk && hour <= night) return '2';
+  return '3';
+}
+
 (async () => {
   const macos = location.protocol === 'codex-wallpaper:';
   const origin = macos ? 'codex-wallpaper://project' : 'https://wallpaper.test';
@@ -11,6 +28,7 @@
   }
 
   const project = { ...await httpSource(origin).project(AbortSignal.timeout?.(5000)), type: kind };
+  let display = macos && kind === 'scene' ? sceneDisplayAt(project, new Date().getHours()) : undefined;
   const source = kind === 'scene'
     ? {
         key: origin,
@@ -36,14 +54,38 @@
     audio: null,
     media: null,
     volume: macos ? 0 : 1,
+    properties: display === undefined ? undefined : { display },
   });
   globalThis.wallpaperPlayer = player;
+  let displayTimer;
+  if (display !== undefined) {
+    displayTimer = setInterval(() => {
+      const next = sceneDisplayAt(project, new Date().getHours());
+      if (next === display || player.paused) return;
+      display = next;
+      player.setProperties({ display });
+    }, 30000);
+  }
   if (macos) {
-    globalThis.wallpaperVolume = volume => {
-      player.setVolume(volume);
-      // WebWallGL's direct volume setter cannot reach a strict iframe.
-      document.querySelector('#wallpaper iframe')?.contentWindow?.postMessage(
-        { __we: 1, op: 'setVolume', v: volume }, '*');
+    const sendToWeb = (op, v) => {
+      if (kind === 'web') document.querySelector('#wallpaper iframe')?.contentWindow?.postMessage(
+        { __we: 1, op, v }, '*');
+    };
+    globalThis.wallpaperPlayback = (paused, volume) => {
+      if (paused) {
+        player.pointerLeave();
+        player.pause();
+        sendToWeb('setPaused', true);
+      } else {
+        // Restore volume before resume can reclaim a muted Scene's unloaded tracks.
+        player.setVolume(volume);
+        // WebWallGL's direct volume setter cannot reach a strict iframe.
+        sendToWeb('setVolume', volume);
+        if (player.paused) {
+          player.resume();
+          sendToWeb('setPaused', false);
+        }
+      }
     };
     globalThis.wallpaperInput = events => {
       for (const { type, x, y, buttons } of events) {
@@ -52,7 +94,10 @@
       }
     };
   }
-  addEventListener('pagehide', () => player.destroy(), { once: true });
+  addEventListener('pagehide', () => {
+    clearInterval(displayTimer);
+    player.destroy();
+  }, { once: true });
   globalThis.wallpaperStartResult = { ready: true };
 })().catch(error => {
   globalThis.wallpaperStartResult = { error: String(error?.message ?? error).slice(0, 600) };

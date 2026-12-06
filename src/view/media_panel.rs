@@ -1152,6 +1152,7 @@ impl Switcher {
         let media = &self.theme_ui.media;
         let mode = media.mode;
         let disabled = self.operation_pending() || media.busy;
+        let loading = media.busy || (!self.loaded && self.operation_pending());
         let (grid, columns, list_height, grid_height, size) = self.media_geometry();
         let count = media.entries().len();
         let no_workshop_matches = mode == MediaMode::WallpaperEngine
@@ -1310,6 +1311,7 @@ impl Switcher {
                         }
                     }))
                     .child(if count == 0 {
+                        let show_help = !loading && !no_workshop_matches && !no_source_matches;
                         div()
                             .flex()
                             .flex_col()
@@ -1318,7 +1320,7 @@ impl Switcher {
                             .justify_center()
                             .p_4()
                             .gap_2()
-                            .child(if media.busy {
+                            .child(if loading {
                                 crate::tr!("media.loading")
                             } else if no_workshop_matches {
                                 crate::tr!("media.workshop_filter_empty")
@@ -1327,7 +1329,7 @@ impl Switcher {
                             } else {
                                 crate::tr!("media.empty")
                             })
-                            .children((!no_workshop_matches && !no_source_matches).then(|| {
+                            .children(show_help.then(|| {
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)

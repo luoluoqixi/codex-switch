@@ -587,6 +587,7 @@
   "theme_panel.edit": "Edit theme…",
   "theme_panel.switch": "Switch theme",
   "theme_panel.empty": "No themes yet",
+  "theme_panel.loading": "Loading themes…",
   "theme_panel.empty_help": "Import a theme ZIP or background image, or browse the gallery.",
   "theme_panel.selected": "Selected: {name}",
   "theme_panel.selected_count": "{count} themes selected",

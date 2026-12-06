@@ -612,6 +612,7 @@ impl Switcher {
         }
         let disabled = self.operation_pending() || !self.loaded;
         let count = self.themes.themes.len();
+        let loading = self.checking_themes || (!self.loaded && self.operation_pending());
         let entity = cx.entity();
         let grid_observer = self.theme_grid_observer(cx);
         let columns = self.theme_columns();
@@ -666,8 +667,8 @@ impl Switcher {
                 }))
                 .child(if count == 0 {
                     div().flex().flex_col().flex_1().items_center().justify_center().gap_2().p_4()
-                        .child(div().font_semibold().child(crate::tr!("theme_panel.empty")))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.themes.library_error.clone().unwrap_or_else(|| crate::tr!("theme_panel.empty_help").into()))).into_any_element()
+                        .child(div().font_semibold().child(if loading { crate::tr!("theme_panel.loading") } else { crate::tr!("theme_panel.empty") }))
+                        .children((!loading).then(|| div().text_xs().text_color(cx.theme().muted_foreground).child(self.themes.library_error.clone().unwrap_or_else(|| crate::tr!("theme_panel.empty_help").into())))).into_any_element()
                 } else {
                     uniform_list(list_id, count.div_ceil(columns), move |range, _, cx| entity.update(cx, |this, cx| {
                         range.map(|ix| match layout {

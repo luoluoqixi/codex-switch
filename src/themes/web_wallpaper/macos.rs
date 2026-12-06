@@ -132,7 +132,7 @@ impl Capture {
     }
 
     fn configure(&self) {
-        let volume = if self.audio.muted || self.paused {
+        let volume = if self.audio.muted {
             0.
         } else {
             f64::from(self.audio.volume) / 100.

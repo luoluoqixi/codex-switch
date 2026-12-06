@@ -587,6 +587,7 @@
   "theme_panel.edit": "编辑主题…",
   "theme_panel.switch": "切换主题",
   "theme_panel.empty": "还没有主题",
+  "theme_panel.loading": "正在加载主题…",
   "theme_panel.empty_help": "导入主题 ZIP 或背景图片，也可以浏览主题库。",
   "theme_panel.selected": "已选：{name}",
   "theme_panel.selected_count": "已选择 {count} 个主题",
