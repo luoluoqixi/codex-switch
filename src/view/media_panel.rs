@@ -673,6 +673,61 @@ impl Switcher {
             .on_click(cx.listener(|this, _, window, cx| this.manage_media_sources(window, cx)))
     }
 
+    fn render_open_wallpaper_engine_button(
+        &self,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Button::new("open-wallpaper-engine")
+            .outline()
+            .small()
+            .icon(IconName::ExternalLink)
+            .label(crate::tr!("media.open_wallpaper_engine"))
+            .disabled(disabled)
+            .on_click(cx.listener(|this, _, window, cx| this.open_wallpaper_engine(window, cx)))
+    }
+
+    fn open_wallpaper_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.operation_pending() || self.prompt_open || window.has_active_dialog(cx) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            use anyhow::Context as _;
+            let job = cx.background_spawn(async {
+                let path = crate::media_library::wallpaper_engine_executable()
+                    .context(crate::tr!("media.wallpaper_engine_not_installed"))?;
+                let mut command = std::process::Command::new(&path);
+                if let Some(directory) = path.parent() {
+                    command.current_dir(directory);
+                }
+                command
+                    .spawn()
+                    .context(crate::tr!("media.wallpaper_engine_launch_failed"))?;
+                Ok::<_, anyhow::Error>(())
+            });
+            cx.spawn(async move |this, cx| {
+                if let Err(error) = job.await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.report_shell_error(format!("{error:#}"), cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(windows))]
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert
+                .title(crate::tr!("media.wallpaper_engine_unavailable_title"))
+                .description(if cfg!(target_os = "macos") {
+                    crate::tr!("media.wallpaper_engine_unavailable_macos")
+                } else {
+                    crate::tr!("media.wallpaper_engine_unavailable_platform")
+                })
+                .button_props(DialogButtonProps::default().ok_text(crate::tr!("theme_controls.ok")))
+        });
+    }
+
     fn activate_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_pending()
             || self.theme_ui.media.busy
@@ -1138,7 +1193,18 @@ impl Switcher {
                             .then(|| self.render_source_filter(mode, disabled, cx)),
                     )
                     .child(self.render_theme_sort(cx))
-                    .child(self.render_source_button(disabled, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.render_source_button(disabled, cx))
+                            .children(
+                                (mode == MediaMode::WallpaperEngine).then(|| {
+                                    self.render_open_wallpaper_engine_button(disabled, cx)
+                                }),
+                            ),
+                    )
                     .children(
                         (mode != MediaMode::WallpaperEngine)
                             .then(|| self.render_thumbnail_cache_button(cx)),

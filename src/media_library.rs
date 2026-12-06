@@ -716,6 +716,27 @@ fn library_paths(source: &[PathBuf]) -> Vec<PathBuf> {
     }
     paths
 }
+
+#[cfg(windows)]
+pub(crate) fn wallpaper_engine_executable() -> Option<PathBuf> {
+    find_wallpaper_engine_executable(&steam_paths())
+}
+
+#[cfg(windows)]
+fn find_wallpaper_engine_executable(steam: &[PathBuf]) -> Option<PathBuf> {
+    library_paths(steam)
+        .into_iter()
+        .filter(|library| library.is_absolute())
+        .flat_map(|library| {
+            let directory = library.join("steamapps/common/wallpaper_engine");
+            [
+                directory.join("wallpaper64.exe"),
+                directory.join("wallpaper32.exe"),
+            ]
+        })
+        .find(|path| path.is_file())
+}
+
 fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaEntry> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
