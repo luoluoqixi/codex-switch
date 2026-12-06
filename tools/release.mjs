@@ -66,7 +66,7 @@ export function prepareRelease(version, directory = root, git = runGit.bind(null
   for (const { path, text, start, version: old } of files) {
     writeFileSync(path, text.slice(0, start) + version + text.slice(start + old.length));
   }
-  git('commit', '--only', '-m', 'Release ' + tag, '--', ...files.map(({ name }) => name));
+  git('commit', '--only', '-m', 'release: ' + tag, '--', ...files.map(({ name }) => name));
   try {
     git('tag', '-a', tag, '-m', 'Release ' + tag);
   } catch (error) {
