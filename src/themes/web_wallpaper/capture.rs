@@ -241,10 +241,7 @@ fn set_suspended(
         }
         let (status, success) = wait(rx, stop)?;
         status?;
-        ensure!(
-            success.as_bool(),
-            "WebView2 could not suspend wallpaper playback"
-        );
+        ensure!(success, "WebView2 could not suspend wallpaper playback");
     }
     Ok(())
 }
