@@ -12,8 +12,8 @@ Get an installer from [GitHub Releases](https://github.com/luoluoqixi/codex-swit
 
 | Platform | Installer |
 | --- | --- |
-| Windows | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
-| macOS | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
+| Windows x64 | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
+| macOS (Apple Silicon and Intel) | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
 
 1. In Profiles, create a named backup of your current `config.toml` and `auth.json`.
 2. Select another profile and switch, or double-click it. After confirmation, your current files are backed up before switching.
@@ -51,6 +51,7 @@ The theme page contains four libraries:
 
 ### Browse, sort, and delete
 
+- Drop a theme ZIP or background image into Themes to import it. Drop images or videos into their respective library to copy them to its default folder without overwriting existing files. Images and Videos can also be filtered by source folder.
 - All four libraries share list/grid views and item sizing. Grid is the default. The view, independent list/grid sizes, and sort order persist across restarts.
 - Sort by name A–Z/Z–A, modified newest/oldest first, or created newest/oldest first. Theme modification time comes from `theme.json`, Wallpaper Engine from `project.json`; creation time comes from the theme/project folder. Ordinary media uses file timestamps. Unavailable timestamps appear last.
 - Locate current background switches to the applied background’s library, selects it, and scrolls it into view. The library subtab also follows the background at startup; the main startup page follows Settings.
@@ -70,11 +71,13 @@ On macOS, “Open Wallpaper Engine” discovers and launches Wallpaper Machine. 
 
 Video, Scene, and Web playback controls include a pause/resume icon button, placed before the progress bar for videos. Manual pauses preserve the current frame and remain paused when switching windows. Scene and Web wallpapers have no fixed duration, so they do not show a seek bar.
 
-Background playback is enabled by default, including video audio when a full-screen Codex window is on another desktop. Enable “Pause wallpapers in the background” in media settings to reduce background work: playback pauses while the window is hidden and resumes when visible. This never overrides a manual pause.
+Background playback is enabled by default, including video audio when a full-screen Codex window is on another desktop. In Settings → Performance, turn on “Pause wallpapers in the background” to reduce background work: playback pauses while the window is hidden and resumes when visible. This never overrides a manual pause.
 
 ### Wallpaper Engine Web and Scene
 
-On Windows and macOS, apply Web and Scene projects directly from the library. The bundled WebWallGL player runs in WebView2 on Windows and WKWebView on macOS. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send up to 30 frames per second to Codex without opening a visible window or changing its CSP. If WebView2 cannot start on Windows, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
+On Windows and macOS, apply Web and Scene projects directly from the library. The bundled WebWallGL player runs in WebView2 on Windows and WKWebView on macOS. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send rendered frames to Codex without opening a visible window or changing its CSP. If WebView2 cannot start on Windows, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
+
+In Settings → Performance, choose a 540p, 720p, 1080p, or 4K quality preset and set the frame rate limit to 15, 20, 24, 30, 45, or 60 FPS. The default is Balanced (720p at 30 FPS). Scene projects also offer separate controls for particles, post-processing, video texture scaling, and antialiasing. Saving a render setting that affects the active wallpaper reloads it.
 
 These wallpapers receive mouse hover and clicks, support framing saved per project, and share mute and volume with the video library. A Web wallpaper can retain its hover state when the pointer leaves. Remote resources, shared Wallpaper Engine assets, and SceneScript are unavailable, so some projects may render incompletely.
 
@@ -89,6 +92,7 @@ These wallpapers receive mouse hover and clicks, support framing saved per proje
 - Selecting a fit or releasing a slider saves automatically. **The applied background updates immediately; adjusting an inactive background only saves its settings and does not switch backgrounds.** Editing an inactive theme also only saves that theme’s files.
 - Image/video adjustments follow only the file path and survive restarts or replacement at the same path. Reset framing removes that path’s record. Theme package adjustments are stored in the package’s `theme.json`.
 - Videos are muted by default. Unmute to adjust volume independently (0–100%, default 100%); releasing the slider saves and applies it. Videos and Wallpaper Engine share mute and volume preferences across restarts. Sound may be blocked by Codex’s autoplay policy.
+- Use “Mute all wallpapers” in the main window menu or the tray menu to turn off sound for all wallpapers at once.
 - Framing, transparency, mute and volume edits reuse the current video player and playback position. Changing the video file or recovering failed playback reloads the player.
 - Seek using the current video's progress slider or adjust speed from 0.1× to 3.0× in 0.1× steps. Progress refreshes once per second by default; Settings can lower the interval to 0.5 seconds. Playback position is not persisted.
 
@@ -96,7 +100,7 @@ The theme editor provides basic parameters, JSON/CSS editing, a folder shortcut,
 
 ### Thumbnail cache
 
-Themes, images, and videos cache previews on disk as needed. Images are reduced to fit 480 × 320; changing the card size does not regenerate them. Video previews use platform thumbnail providers and show a placeholder when no decoder is available. Wallpaper Engine reads project previews directly without a disk cache. GIF previews play automatically by default; change this to hover-only in Settings → Media.
+Themes, images, and videos cache previews on disk as needed. Images are reduced to fit 480 × 320; changing the card size does not regenerate them. Video previews use platform thumbnail providers and show a placeholder when no decoder is available. Wallpaper Engine reads project previews directly without a disk cache. GIF previews play automatically by default; change this to hover-only in Settings → Performance.
 
 Rebuild thumbnails clears and regenerates the current library’s cache. Settings can open the cache folder, clear all thumbnail caches, or calculate disk usage. Cache operations preserve originals; cleared previews regenerate as you browse.
 
@@ -104,7 +108,7 @@ The top-right refresh button and Ctrl+R (⌘R on macOS) / F5 refresh the current
 
 ## Settings and local data
 
-Settings includes language, startup page, animations (Follow system / On / Off, default Follow system), launch at login, hide to tray, close behavior, application paths, and library folders. Press Ctrl+S in Settings to save. Main window size is saved after resizing stops and restored next time; Settings can reset it. Separate windows share GPUI Kit title bars.
+Settings includes language, startup page, appearance (Follow system / Light / Dark), animations (Follow system / On / Off), launch at login, hide to tray, close behavior, application paths, and library folders. Appearance and animations both follow the system by default. Press Ctrl+S (⌘S on macOS) in Settings to save. Main window size is saved after resizing stops and restored next time; Settings can reset it. Separate windows share GPUI Kit title bars.
 
 On first launch, Chinese system locales use Simplified Chinese; other locales use English. Later launches use the saved choice. Configuration and library state are stored locally:
 
@@ -125,6 +129,7 @@ Themes use a local CDP debugging connection. Windows detects existing ports owne
 The default `DirectFile` mode lets Codex create a Blob URL from the original file and play it on a loop. It does not need a full-file transfer before playback, and Codex Switch imposes no file size threshold. Adjusting an unchanged video can reuse the existing source.
 
 - H.264 MP4 and VP9 WebM are recommended. Other codecs depend on Codex.
+- If Codex blocks autoplay with sound, the video starts muted. Click or press a key inside Codex to let it retry at the saved volume without losing playback position. Web and Scene audio comes from the background renderer.
 - Developers can change `VIDEO_PLAYBACK` to `ChunkedCdp` to send 1 MiB chunks over CDP before playback. Only this mode asks for confirmation when switching to a video above 512 MiB. You can still continue.
 - Cancel apply interrupts transfer or playback waits and restores the previous theme selection. It keeps the video and saved adjustments.
 - The transport does not write a complete temporary video copy or put originals in the thumbnail cache. Chromium manages Blob storage, so memory-only storage is not guaranteed.
@@ -167,7 +172,7 @@ Commit the changes you want to release, make sure the current branch has a clean
 node tools/release.mjs 1.0.0
 ```
 
-The script updates `Cargo.toml` and `Cargo.lock`, commits the version bump, creates the `v1.0.1` tag, and prints the push command for you to run. Pushing the tag triggers GitHub Actions. Once both the Windows x64 MSI and universal macOS DMG (Apple Silicon and Intel) are built, the workflow creates a Release with generated notes and both installers. The macOS package is not notarized.
+The script updates `Cargo.toml` and `Cargo.lock`, commits the version bump, creates the `v1.0.0` tag, and prints the push command for you to run. Pushing the tag triggers GitHub Actions. Once both the Windows x64 MSI and universal macOS DMG (Apple Silicon and Intel) are built, the workflow creates a Release with generated notes and both installers. The macOS package is not notarized.
 
 ## Credits and maintenance
 

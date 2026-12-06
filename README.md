@@ -12,8 +12,8 @@
 
 | 平台 | 安装包 |
 | --- | --- |
-| Windows | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
-| macOS | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
+| Windows x64 | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
+| macOS（Apple Silicon 和 Intel） | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
 
 1. 启动后，在“配置管理”中为当前的 `config.toml` 和 `auth.json` 新建一个命名备份。
 2. 选中其他配置，点击切换或双击该项；确认后切换前会自动备份当前文件。
@@ -51,6 +51,7 @@
 
 ### 浏览、排序与删除
 
+- 可将主题 ZIP 或背景图片拖入主题库导入，也可将图片或视频拖入对应库，文件会复制到该库的默认目录，不覆盖原有文件。图片库和视频库可按来源文件夹筛选。
 - 四个库共用列表／宫格切换和大小滑条，默认宫格；展示方式、两种视图的大小和排序选择会保留到下次启动。
 - 排序支持名称升序／降序、修改时间新到旧／旧到新、创建时间新到旧／旧到新。主题修改时间取 `theme.json`，Wallpaper Engine 取 `project.json`；创建时间取主题或项目目录，普通媒体取文件时间。无法读取的时间排在末尾。
 - “定位当前背景”会切换到正在使用的背景所属库，选中并滚动到对应项。启动时子页签也会跟随当前背景；主页面仍遵循设置中的启动页选择。
@@ -70,11 +71,13 @@ macOS 的“打开 Wallpaper Engine”会自动发现并启动 Wallpaper Machine
 
 video、scene 和 web 播放控制区提供暂停／继续图标按钮；视频按钮位于进度条左侧。手动暂停保留当前画面，切换窗口不会自动继续。scene、web 没有固定时长，不显示可拖动的时间轴。
 
-默认允许后台播放，包括 Codex 全屏后切换到其他桌面时继续播放视频声音。在设置的媒体页开启“后台暂停播放”可降低后台开销：窗口不可见时暂停，返回后继续；该设置不会覆盖手动暂停。
+默认允许后台播放，包括 Codex 全屏后切换到其他桌面时继续播放视频声音。在「设置 → 性能」开启“后台暂停播放”可降低后台开销：窗口不可见时暂停，返回后继续；该设置不会覆盖手动暂停。
 
 ### Wallpaper Engine 的 Web 与 Scene
 
-Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebView2，macOS 使用系统 WKWebView，均在后台运行随程序附带的 WebWallGL。Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面以最高 30 FPS 更新到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。Windows 上若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。
+Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebView2，macOS 使用系统 WKWebView，均在后台运行随程序附带的 WebWallGL。Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面传到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。Windows 上若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。
+
+「设置 → 性能」可选择 540p、720p、1080p 或 4K 画质预设，并将帧率上限设为 15、20、24、30、45 或 60 FPS。默认使用均衡预设（720p、30 FPS）。Scene 还可单独调整粒子、后处理、视频纹理缩放和抗锯齿。保存影响当前壁纸的渲染设置时会重新加载壁纸。
 
 壁纸支持鼠标悬停和点击、按项目保存的画面调整，以及与视频库共用的静音和音量。Web 壁纸在鼠标离开后可能保留悬停状态。当前不加载远程资源或 Wallpaper Engine 共享素材，也不执行 SceneScript，因此部分项目可能显示不完整。
 
@@ -89,6 +92,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 - 切换显示方式或松开滑条后自动保存。**调整正在使用的背景会同步应用；调整未应用的背景只保存参数，不切换当前背景。** 编辑未应用的主题也只保存主题文件。
 - 图片／视频调整记录只跟随文件路径，重启或替换同路径文件后仍保留；“重置画面”会删除该路径的记录。主题包的调整则保存在自己的 `theme.json` 中。
 - 视频默认静音。取消静音后可独立调节音量（0–100%，默认 100%），松开滑条时保存并应用；静音与音量偏好由视频库和 Wallpaper Engine 共用，重启后保留。启用声音可能受到 Codex 自动播放策略限制。
+- 主窗口菜单和托盘菜单都可切换“全局静音”，一次关闭所有壁纸的声音。
 - 当前视频可拖动进度条跳转，也可按 0.1× 步进调整 0.1×–3.0× 播放倍速。进度默认每秒刷新一次，可在设置中调整，最低 0.5 秒。播放位置不写入本地设置。
 - 调整当前视频的画面、透明度、静音或音量时，会沿用原播放器与播放进度；更换视频文件或恢复异常播放时会重新加载。
 
@@ -96,7 +100,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 ### 缩略图缓存
 
-主题库、图片库和视频库的预览按需在后台生成磁盘缓存。图片按比例缩至最大 480 × 320，不随卡片尺寸反复生成；视频预览依赖平台缩略图提供程序，缺少解码器时显示占位图。Wallpaper Engine 直接读取项目自带的预览，不生成磁盘缓存；GIF 默认自动播放，可在「设置 → 媒体」改为仅悬停时播放。
+主题库、图片库和视频库的预览按需在后台生成磁盘缓存。图片按比例缩至最大 480 × 320，不随卡片尺寸反复生成；视频预览依赖平台缩略图提供程序，缺少解码器时显示占位图。Wallpaper Engine 直接读取项目自带的预览，不生成磁盘缓存；GIF 默认自动播放，可在「设置 → 性能」改为仅悬停时播放。
 
 提供缓存的库可在工具栏使用“重建缩略图”。设置中可打开缓存目录、清除缓存，或计算占用空间。缓存操作不删除源文件；清除后浏览时会按需重新生成。
 
@@ -104,7 +108,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 ## 设置与本地数据
 
-设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径和库目录。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S 保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
+设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径和库目录。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S（macOS 为 ⌘S）保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
 
 首次启动按系统语言选择简体中文或英文，之后沿用保存的选择。配置及主题管理数据保存在本地：
 
@@ -168,7 +172,7 @@ open "target/release/bundle/osx/Codex Switch.app"
 node tools/release.mjs 1.0.0
 ```
 
-脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.0.1` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
+脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.0.0` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
 
 ## 致谢与维护
 
