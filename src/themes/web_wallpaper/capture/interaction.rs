@@ -7,21 +7,6 @@ use windows::Win32::{
     System::Com::{CLSCTX_ALL, CoCreateInstance},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::themes) struct Audio {
-    pub muted: bool,
-    pub volume: u8,
-}
-
-impl Default for Audio {
-    fn default() -> Self {
-        Self {
-            muted: true,
-            volume: 100,
-        }
-    }
-}
-
 pub(super) struct AudioOutput {
     environment: ICoreWebView2Environment8,
     webview: ICoreWebView2_8,

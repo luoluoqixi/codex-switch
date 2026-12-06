@@ -1,5 +1,6 @@
 (async () => {
-  const origin = 'https://wallpaper.test';
+  const macos = location.protocol === 'codex-wallpaper:';
+  const origin = macos ? 'codex-wallpaper://project' : 'https://wallpaper.test';
   const { httpSource, mount } = globalThis.WebWallGL;
   globalThis.wallpaperStartResult = { stage: 'Reading project metadata' };
   const params = new URLSearchParams(location.search);
@@ -9,7 +10,7 @@
     throw new Error('Invalid local wallpaper entry');
   }
 
-  const project = { ...await httpSource(origin).project(AbortSignal.timeout(5000)), type: kind };
+  const project = { ...await httpSource(origin).project(AbortSignal.timeout?.(5000)), type: kind };
   const source = kind === 'scene'
     ? {
         key: origin,
@@ -34,9 +35,23 @@
     localAssets: 'off',
     audio: null,
     media: null,
-    volume: 1,
+    volume: macos ? 0 : 1,
   });
   globalThis.wallpaperPlayer = player;
+  if (macos) {
+    globalThis.wallpaperVolume = volume => {
+      player.setVolume(volume);
+      // WebWallGL's direct volume setter cannot reach a strict iframe.
+      document.querySelector('#wallpaper iframe')?.contentWindow?.postMessage(
+        { __we: 1, op: 'setVolume', v: volume }, '*');
+    };
+    globalThis.wallpaperInput = events => {
+      for (const { type, x, y, buttons } of events) {
+        if (type === 'reset' || x < 0 || y < 0) player.pointerLeave();
+        else if (Number.isFinite(x) && Number.isFinite(y)) player.pushPointer(x, y, buttons, 0);
+      }
+    };
+  }
   addEventListener('pagehide', () => player.destroy(), { once: true });
   globalThis.wallpaperStartResult = { ready: true };
 })().catch(error => {

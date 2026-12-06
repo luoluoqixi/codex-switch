@@ -25,7 +25,7 @@ use windows::{
 
 mod interaction;
 mod webwallgl;
-pub(in crate::themes) use interaction::Audio;
+use super::Audio;
 use interaction::{AudioOutput, Pointer};
 
 const WIDTH: i32 = 1280;

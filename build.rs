@@ -7,4 +7,17 @@ fn main() {
             .manifest_required()
             .expect("无法编译 Windows 应用图标资源");
     }
+
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let source = "src/themes/web_wallpaper/macos.m";
+        println!("cargo:rerun-if-changed={source}");
+        for framework in ["AppKit", "WebKit", "UniformTypeIdentifiers"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        cc::Build::new()
+            .file(source)
+            .flag("-fobjc-arc")
+            .compile("codex_switch_wallpaper");
+    }
 }

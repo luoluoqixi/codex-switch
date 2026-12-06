@@ -95,7 +95,7 @@ struct Session {
     revision: u64,
     generation: Option<String>,
     control: Option<super::VideoApply>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     web_frame: u64,
 }
 impl Session {
@@ -122,7 +122,7 @@ impl Session {
             broken: false,
             failure: None,
             revision: 0,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
             generation: None,
             control: None,
@@ -446,7 +446,7 @@ impl Session {
                 crate::tr!("cdp.codex_has_not_confirmed_that_the_theme_styles_are")
             );
             self.applied = true;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 self.web_frame = 0;
             }
@@ -482,7 +482,7 @@ pub(super) struct Runtime {
     sessions: HashMap<String, Session>,
     revision: u64,
     effects_patch: Option<String>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     web_capture: Option<super::web_wallpaper::Capture>,
 }
 impl Runtime {
@@ -521,7 +521,7 @@ impl Runtime {
             sessions: HashMap::new(),
             revision: 0,
             effects_patch: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_capture: None,
         }
     }
@@ -533,7 +533,7 @@ impl Runtime {
         script: &str,
         control: Option<&super::VideoApply>,
     ) -> Result<ThemeStatus> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let web = script
             .lines()
             .next()
@@ -558,7 +558,7 @@ impl Runtime {
                 ))
             })
             .transpose()?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let next_capture = web
             .as_ref()
             .filter(|(path, renderer, _)| {
@@ -587,13 +587,13 @@ impl Runtime {
         } else {
             result
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if result.is_ok() {
             if let Some((_, _, audio)) = web {
                 if next_capture.is_some() {
                     self.web_capture = next_capture;
                 }
-                if let Some(capture) = &self.web_capture {
+                if let Some(capture) = &mut self.web_capture {
                     capture.set_audio(audio);
                 }
             } else {
@@ -603,7 +603,7 @@ impl Runtime {
         result
     }
     pub(super) fn refresh(&mut self, script: &str) -> Result<ThemeStatus> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.web_capture.is_none() && super::web_wallpaper::is_payload(script) {
             return self.replace(script);
         }
@@ -611,18 +611,18 @@ impl Runtime {
     }
 
     pub(super) fn has_live_wallpaper(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.web_capture.is_some()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             false
         }
     }
 
     pub(super) fn pump_web_wallpaper(&mut self) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let Some(capture) = &mut self.web_capture else {
                 return Ok(());
@@ -853,7 +853,7 @@ impl Runtime {
         }
     }
     pub(super) fn clear(&mut self) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.web_capture = None;
         }
@@ -1167,7 +1167,7 @@ mod tests {
                 revision: 1,
                 generation: Some("saved-theme".into()),
                 control: None,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 web_frame: 0,
             },
         );
@@ -1356,7 +1356,7 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
         };
         assert!(session.apply("first-theme", 1, None).unwrap());
@@ -1475,7 +1475,7 @@ mod tests {
                     revision: 0,
                     generation: None,
                     control: None,
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     web_frame: 0,
                 };
                 assert!(session.apply("theme-one", 1, None).unwrap());
@@ -1634,7 +1634,7 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
         };
         for (mode, _, success, cancel) in cases {
@@ -1724,7 +1724,7 @@ mod tests {
             revision: 0,
             generation: None,
             control: Some(control),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
         };
         let started = Instant::now();
@@ -2033,7 +2033,7 @@ mod tests {
             revision: 0,
             generation: None,
             control: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
         };
         session.install("test script").unwrap();

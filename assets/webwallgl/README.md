@@ -2,7 +2,7 @@
 
 Vendored standalone browser build from the `webwallgl@3.1.1` npm release, with its
 upstream MIT license. Source: https://github.com/oneincase/webwallgl.
-The embedded asset is used offline by the Windows WebView2 player.
+The embedded asset is used offline by the Windows WebView2 and macOS WKWebView players.
 
 | Component in the browser bundle | License | Corresponding source |
 | --- | --- | --- |

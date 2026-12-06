@@ -666,7 +666,7 @@
   "media.wallpaper_app_path_help_macos": "留空自动发现 Wallpaper Machine，也可选择其他 .app 应用。此设置只决定点击“打开 Wallpaper Engine”时启动的程序，不影响主题库目录。",
   "media.wallpaper_app_path_invalid": "壁纸程序路径无效，请选择完整的应用路径（macOS 为 .app，Windows 为 .exe），或留空以自动发现。",
   "media.choose_wallpaper_app": "选择壁纸应用（macOS 为 .app，Windows 为 .exe）",
-  "media.wallpaper_library_help_macos": "自动读取 Wallpaper Machine 和 Steam 主题库；可从“来源管理”添加主题库目录。支持发现 video、web、scene，当前 macOS 仅可应用 video。",
+  "media.wallpaper_library_help_macos": "自动读取 Wallpaper Machine 和 Steam 主题库中的 Video、Web 和 Scene 项目。可从“来源管理”添加主题库目录。",
   "media.sources_title": "{library}来源管理",
   "media.default_source": "默认来源",
   "media.additional_source": "额外来源",

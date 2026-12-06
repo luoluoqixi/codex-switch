@@ -38,7 +38,7 @@
 | 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
 | 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
 | 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
-| Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；支持 Video，Windows 还支持 Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
+| Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；Windows 和 macOS 均支持 Video、Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
 
 <img src="./docs/themes-zh.png" alt="主题库宫格视图与背景效果控件" width="1000" />
 
@@ -64,7 +64,7 @@
 
 Windows 程序旁的同名目录及 macOS 旧版 `~/Library/Application Support/Codex Switch/` 下的资源目录仍会作为只读来源扫描，无需搬动已有文件。macOS 不自动扫描程序旁的目录。正在使用的主题如果无法写入改动，可以临时应用，切换主题或退出后失效。
 
-Wallpaper Engine 主题库会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目；macOS 还会自动读取 `~/Library/Application Support/WallpaperMachine/Library`。可单独配置主题库默认目录，或添加额外来源；支持识别 video、web、scene 和非数字名称的项目文件夹。macOS 当前可应用 video，web、scene 的渲染待后续接入。
+Wallpaper Engine 主题库会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目；macOS 还会自动读取 `~/Library/Application Support/WallpaperMachine/Library`。可单独配置主题库默认目录，或添加额外来源；支持识别 video、web、scene 和非数字名称的项目文件夹。
 
 macOS 的“打开 Wallpaper Engine”会自动发现并启动 Wallpaper Machine；未安装时，会在应用内提示并提供下载链接。设置中的“Wallpaper Engine 程序路径”可覆盖自动发现，仅影响此启动按钮，与主题库目录独立。
 
@@ -74,9 +74,9 @@ video、scene 和 web 播放控制区提供暂停／继续图标按钮；视频�
 
 ### Wallpaper Engine 的 Web 与 Scene
 
-Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运行随程序附带的 WebWallGL：Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面以最高 30 FPS 更新到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。
+Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebView2，macOS 使用系统 WKWebView，均在后台运行随程序附带的 WebWallGL。Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面以最高 30 FPS 更新到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。Windows 上若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。
 
-壁纸支持鼠标悬停和点击、按项目保存的画面调整，以及与视频库共用的静音和音量。Web 壁纸在鼠标离开后可能保留悬停状态。当前不加载远程资源或 Wallpaper Engine 共享素材，也不执行 SceneScript，因此部分项目可能显示不完整。macOS 暂只支持 Wallpaper Engine 的 Video 项目。
+壁纸支持鼠标悬停和点击、按项目保存的画面调整，以及与视频库共用的静音和音量。Web 壁纸在鼠标离开后可能保留悬停状态。当前不加载远程资源或 Wallpaper Engine 共享素材，也不执行 SceneScript，因此部分项目可能显示不完整。
 
 ### 背景效果与画面调整
 
@@ -125,7 +125,7 @@ Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运�
 本地视频默认通过 `DirectFile` 从原文件播放：Codex 根据本地文件生成 Blob URL，再使用 HTML video 循环播放。无需等完整文件传输，Codex Switch 也不设文件大小门槛。调整同一个未变化的视频时可复用现有来源。
 
 - 推荐 H.264 MP4 或 VP9 WebM；其他编码能否播放取决于 Codex。
-- 如果 Codex 启动时阻止有声自动播放，视频会先静音播放。点击 Codex 窗口或在窗口内按键后，会尝试按保存的音量恢复声音，保留播放进度。Web 和 Scene 的音频由后台 WebView2 输出。
+- 如果 Codex 启动时阻止有声自动播放，视频会先静音播放。点击 Codex 窗口或在窗口内按键后，会尝试按保存的音量恢复声音，保留播放进度。Web 和 Scene 的音频由后台渲染器输出。
 - 开发者可将 `VIDEO_PLAYBACK` 切回 `ChunkedCdp`。旧方式以 1 MiB 分块经 CDP 发送，传完才播放；仅此方式会在切换到超过 512 MiB 的视频时请求确认，仍可继续应用。
 - 应用期间可点击“取消应用”，中断传输或播放等待并恢复原主题选择；原视频和调整记录保留。
 - 传输层不写完整视频临时副本，也不把原视频放入缩略图缓存。Chromium 自行管理 Blob 存储，不能保证始终只在内存中。

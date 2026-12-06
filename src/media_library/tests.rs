@@ -236,7 +236,10 @@ fn wallpaper_video_resolves_only_the_declared_local_video() {
         kind: "scene".into(),
         ..entry
     };
-    assert_eq!(scene.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
+    assert_eq!(
+        scene.can_apply(MediaMode::WallpaperEngine),
+        cfg!(any(windows, target_os = "macos"))
+    );
     assert!(wallpaper_video(&scene.path).is_err());
 }
 
@@ -344,8 +347,9 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         scene.preview.as_ref().unwrap().path(),
         scene.path.join("preview.gif")
     );
-    assert_eq!(scene.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
-    #[cfg(windows)]
+    let live_supported = cfg!(any(windows, target_os = "macos"));
+    assert_eq!(scene.can_apply(MediaMode::WallpaperEngine), live_supported);
+    #[cfg(any(windows, target_os = "macos"))]
     assert_eq!(
         wallpaper_scene(&scene.path).unwrap(),
         scene.path.join("scene.pkg")
@@ -359,9 +363,9 @@ fn workshop_scan_accepts_packed_scene_with_an_unpacked_entry_in_metadata() {
         web.preview.as_ref().unwrap().path(),
         web.path.join("preview.gif")
     );
-    assert_eq!(web.can_apply(MediaMode::WallpaperEngine), cfg!(windows));
-    assert_eq!(web.can_adjust(MediaMode::WallpaperEngine), cfg!(windows));
-    if cfg!(windows) {
+    assert_eq!(web.can_apply(MediaMode::WallpaperEngine), live_supported);
+    assert_eq!(web.can_adjust(MediaMode::WallpaperEngine), live_supported);
+    if live_supported {
         assert_eq!(
             web.playback_path(MediaMode::WallpaperEngine).unwrap(),
             web.path
@@ -589,7 +593,7 @@ fn wallpaper_machine_library_discovers_all_types_and_skips_bundled_example() {
         assert!(entry.preview.is_some());
         assert_eq!(
             entry.can_apply(MediaMode::WallpaperEngine),
-            kind == "video" || cfg!(windows)
+            kind == "video" || cfg!(any(windows, target_os = "macos"))
         );
         if kind == "video" {
             assert_eq!(entry.name, "3314492008");

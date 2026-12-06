@@ -9,25 +9,7 @@ pub(super) struct Player {
 
 impl Player {
     pub fn stage(kind: LiveWallpaperKind, entry: &Path) -> Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix("codex-switch-player-")
-            .tempdir()?;
-        std::fs::write(
-            directory.path().join("index.html"),
-            include_bytes!("webwallgl.html"),
-        )?;
-        std::fs::write(
-            directory.path().join("player.js"),
-            include_bytes!("webwallgl.mjs"),
-        )?;
-        std::fs::write(
-            directory.path().join("webwallgl.js"),
-            include_bytes!("../../../../assets/webwallgl/webwallgl.global.min.js"),
-        )?;
-        std::fs::write(
-            directory.path().join("THIRD-PARTY-NOTICES.txt"),
-            super::super::WALLPAPER_THIRD_PARTY_NOTICES,
-        )?;
+        let directory = super::super::stage_player()?;
         let mut url = reqwest::Url::parse("https://player.wallpaper.test/index.html")?;
         url.query_pairs_mut()
             .append_pair(

@@ -1718,7 +1718,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn media_switches_keep_web_and_scene_kinds_and_project_framing() {
         use crate::media_library::LiveWallpaperKind;

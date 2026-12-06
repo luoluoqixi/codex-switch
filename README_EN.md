@@ -38,7 +38,7 @@ The theme page contains four libraries:
 | Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
 | Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, plus Web and Scene on Windows | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
+| Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, Web, and Scene on Windows and macOS | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
 
 <img src="./docs/themes-en.png" alt="Theme library grid and background effect controls" width="1000" />
 
@@ -64,7 +64,7 @@ Themes, Images, and Videos default to `Themes`, `ThemeImages`, and `ThemeVideos`
 
 Windows also scans the same folder names beside the executable as read-only sources. macOS retains read-only access to the legacy folders under `~/Library/Application Support/Codex Switch/`, but does not automatically scan beside the executable. Existing files do not need to be moved. Changes to an active theme that cannot be written can be applied temporarily until switching themes or exiting.
 
-Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. macOS also reads `~/Library/Application Support/WallpaperMachine/Library` automatically. You can set a default theme library folder or add sources. Discovery supports video, web, scene, and project folders with nonnumeric names. macOS currently applies video; web and scene rendering will be added later.
+Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. macOS also reads `~/Library/Application Support/WallpaperMachine/Library` automatically. You can set a default theme library folder or add sources. Discovery supports video, web, scene, and project folders with nonnumeric names.
 
 On macOS, “Open Wallpaper Engine” discovers and launches Wallpaper Machine. If it is not installed, an in-app dialog provides a download link. The optional Wallpaper Engine application path overrides automatic app discovery only for this launch button, independently of the theme library folder.
 
@@ -74,9 +74,9 @@ Background playback is enabled by default, including video audio when a full-scr
 
 ### Wallpaper Engine Web and Scene
 
-On Windows, apply Web and Scene projects directly from the library. The system WebView2 Runtime runs the bundled WebWallGL player in the background. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send up to 30 frames per second to Codex without opening a visible window or changing its CSP. If WebView2 cannot start, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
+On Windows and macOS, apply Web and Scene projects directly from the library. The bundled WebWallGL player runs in WebView2 on Windows and WKWebView on macOS. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send up to 30 frames per second to Codex without opening a visible window or changing its CSP. If WebView2 cannot start on Windows, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
 
-These wallpapers receive mouse hover and clicks, support framing saved per project, and share mute and volume with the video library. A Web wallpaper can retain its hover state when the pointer leaves. Remote resources, shared Wallpaper Engine assets, and SceneScript are unavailable, so some projects may render incompletely. On macOS, only Wallpaper Engine Video projects can be applied.
+These wallpapers receive mouse hover and clicks, support framing saved per project, and share mute and volume with the video library. A Web wallpaper can retain its hover state when the pointer leaves. Remote resources, shared Wallpaper Engine assets, and SceneScript are unavailable, so some projects may render incompletely.
 
 ### Effects and framing
 

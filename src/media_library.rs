@@ -129,7 +129,7 @@ impl MediaEntry {
         self.can_adjust(mode)
     }
     pub(crate) fn live_kind(&self, mode: MediaMode) -> Option<LiveWallpaperKind> {
-        if !cfg!(windows) || mode != MediaMode::WallpaperEngine {
+        if !cfg!(any(windows, target_os = "macos")) || mode != MediaMode::WallpaperEngine {
             return None;
         }
         match self.kind.as_str() {
@@ -884,7 +884,7 @@ pub(crate) fn wallpaper_video(project: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn wallpaper_web(project: &Path) -> Result<PathBuf> {
     let path = wallpaper_entry(project, "web")?;
     ensure!(
@@ -895,7 +895,7 @@ pub(crate) fn wallpaper_web(project: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn wallpaper_scene(project: &Path) -> Result<PathBuf> {
     let raw = wallpaper_manifest(project, "scene")?;
     let file = raw["file"].as_str().unwrap_or("scene.pkg");

@@ -666,7 +666,7 @@
   "media.wallpaper_app_path_help_macos": "Leave blank to discover Wallpaper Machine, or select another .app. This only controls the app launched by “Open Wallpaper Engine” and does not change the theme library folder.",
   "media.wallpaper_app_path_invalid": "Invalid wallpaper application path. Select an absolute application path (.app on macOS or .exe on Windows), or leave blank for automatic discovery.",
   "media.choose_wallpaper_app": "Choose a wallpaper application (.app on macOS or .exe on Windows)",
-  "media.wallpaper_library_help_macos": "Reads Wallpaper Machine and Steam libraries. Add library folders in Manage sources. Video, web, and scene projects are discovered; only video can currently be applied on macOS.",
+  "media.wallpaper_library_help_macos": "Reads video, web, and scene projects from Wallpaper Machine and Steam libraries. Add library folders in Manage sources.",
   "media.sources_title": "{library} sources",
   "media.default_source": "Default source",
   "media.additional_source": "Additional source",

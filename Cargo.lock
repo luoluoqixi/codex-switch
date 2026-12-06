@@ -904,6 +904,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "cc",
  "chrono",
  "embed-resource",
  "gpui-kit",

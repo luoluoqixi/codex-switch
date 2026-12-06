@@ -4,7 +4,7 @@ use crate::media_library::LiveWallpaperKind;
 pub(crate) const WEBVIEW2_DOWNLOAD: &str =
     "https://developer.microsoft.com/microsoft-edge/webview2/#download";
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) const WALLPAPER_THIRD_PARTY_NOTICES: &str = concat!(
     "WebWallGL 3.1.1 - MIT\n",
     include_str!("../../assets/webwallgl/LICENSE"),
@@ -43,7 +43,7 @@ pub(crate) fn live_wallpaper_selection(id: &str) -> Option<(LiveWallpaperKind, &
 }
 
 impl LiveWallpaperKind {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn entry(self, project: &Path) -> Result<PathBuf> {
         match self {
             Self::Web => crate::media_library::wallpaper_web(project),
@@ -52,15 +52,15 @@ impl LiveWallpaperKind {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) const SCRIPT_PREFIX: &str = "// codex-switch-web-wallpaper:";
 
 pub(super) fn is_payload(script: &str) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         script.starts_with(SCRIPT_PREFIX)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = script;
         false
@@ -68,7 +68,7 @@ pub(super) fn is_payload(script: &str) -> bool {
 }
 
 pub(super) fn is_selection(id: &str) -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
         && live_wallpaper_selection(id).is_some_and(|(_, path)| Path::new(path).is_absolute())
 }
 
@@ -78,7 +78,7 @@ pub(super) fn build(
     framing: crate::media_library::Framing,
     effects: Effects,
 ) -> Result<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         kind.entry(project)?;
         let id = format!("{}{}", selection_prefix(kind), project.display());
@@ -101,10 +101,10 @@ pub(super) fn build(
                 "muted": effects.global_muted || effects.video_muted, "volume": effects.video_volume})
         ))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (project, kind, framing, effects);
-        anyhow::bail!("Web and Scene wallpapers are only available on Windows")
+        anyhow::bail!("Web and Scene wallpapers require Windows or macOS")
     }
 }
 
@@ -154,4 +154,53 @@ impl ThemeService {
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
-pub(super) use capture::{Audio, Capture, Renderer};
+pub(super) use capture::{Capture, Renderer};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::{Capture, Renderer};
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Audio {
+    pub muted: bool,
+    pub volume: u8,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            muted: true,
+            volume: 100,
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn stage_player() -> Result<tempfile::TempDir> {
+    let directory = tempfile::Builder::new()
+        .prefix("codex-switch-player-")
+        .tempdir()?;
+    for (name, contents) in [
+        (
+            "index.html",
+            include_bytes!("web_wallpaper/capture/webwallgl.html").as_slice(),
+        ),
+        (
+            "player.js",
+            include_bytes!("web_wallpaper/capture/webwallgl.mjs").as_slice(),
+        ),
+        (
+            "webwallgl.js",
+            include_bytes!("../../assets/webwallgl/webwallgl.global.min.js").as_slice(),
+        ),
+        (
+            "THIRD-PARTY-NOTICES.txt",
+            WALLPAPER_THIRD_PARTY_NOTICES.as_bytes(),
+        ),
+    ] {
+        fs::write(directory.path().join(name), contents)?;
+    }
+    Ok(directory)
+}

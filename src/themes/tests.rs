@@ -2256,7 +2256,7 @@ fn retired_web_wallpaper_selection_is_cleared_without_losing_effects() {
     assert_eq!(saved["effects"]["panelTransparency"], 64);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     use crate::media_library::LiveWallpaperKind;
@@ -2339,7 +2339,7 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn scene_wallpaper_restores_its_project_and_survives_a_failed_web_switch() {
     use crate::media_library::{Framing, LiveWallpaperKind};
