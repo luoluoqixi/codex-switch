@@ -1,0 +1,7 @@
+# Older nightly compilers require this gate for GPUI's macOS dependencies.
+[target.'cfg(target_os = "macos")']
+rustflags = [
+    "-Zcrate-attr=feature(result_option_map_or_default)",
+    "-Aunused-features",
+    "-Astable-features",
+]
