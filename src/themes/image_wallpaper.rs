@@ -38,7 +38,13 @@ impl Library {
         } else if let Some(video) = &self.video {
             video.build(effects)
         } else if let Some((kind, project)) = live_wallpaper_selection(id) {
-            web_wallpaper::build(Path::new(project), kind, self.web_framing, effects)
+            web_wallpaper::build(
+                Path::new(project),
+                kind,
+                self.web_framing,
+                effects,
+                self.wallpaper_performance,
+            )
         } else {
             self.build_package(id, effects)
         }

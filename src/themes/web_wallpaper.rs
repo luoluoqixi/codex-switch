@@ -77,6 +77,7 @@ pub(super) fn build(
     kind: LiveWallpaperKind,
     framing: crate::media_library::Framing,
     effects: Effects,
+    performance: WallpaperPerformance,
 ) -> Result<String> {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -98,12 +99,13 @@ pub(super) fn build(
         Ok(format!(
             "{SCRIPT_PREFIX}{}\n{script}",
             json!({"project": project, "scene": kind == LiveWallpaperKind::Scene,
-                "muted": effects.global_muted || effects.video_muted, "volume": effects.video_volume})
+                "muted": effects.global_muted || effects.video_muted, "volume": effects.video_volume,
+                "quality": performance.quality.code(), "overrides": performance.overrides_json()})
         ))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (project, kind, framing, effects);
+        let _ = (project, kind, framing, effects, performance);
         anyhow::bail!("Web and Scene wallpapers require Windows or macOS")
     }
 }
@@ -126,7 +128,13 @@ impl ThemeService {
             library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
             library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         }
-        let script = build(&project, kind, framing, library.effects)?;
+        let script = build(
+            &project,
+            kind,
+            framing,
+            library.effects,
+            library.wallpaper_performance,
+        )?;
         let previous_framing = std::mem::replace(&mut library.web_framing, framing);
         let previous_id = library.selected.clone();
         let previous_image = library.image.take();

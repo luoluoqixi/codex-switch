@@ -3,6 +3,7 @@
 #import <WebKit/WebKit.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <sys/stat.h>
 
 static NSString *const WallpaperScheme = @"codex-wallpaper";
@@ -176,7 +177,38 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
 @property(nonatomic) double volume;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) NSUInteger failures;
+@property(nonatomic) uint32_t captureWidth;
+@property(nonatomic) uint32_t captureHeight;
+@property(nonatomic) uint32_t captureFPS;
+@property(nonatomic) uint8_t jpegQuality;
 @end
+
+static NSData *encodeSnapshot(CGImageRef image, size_t width, size_t height, double quality) {
+    if (CGImageGetWidth(image) != width || CGImageGetHeight(image) != height) {
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef canvas = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
+            (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+        CGColorSpaceRelease(space);
+        if (!canvas) return nil;
+        CGContextSetInterpolationQuality(canvas, kCGInterpolationHigh);
+        CGContextDrawImage(canvas, CGRectMake(0, 0, width, height), image);
+        image = CGBitmapContextCreateImage(canvas);
+        CGContextRelease(canvas);
+        if (!image) return nil;
+    } else {
+        CGImageRetain(image);
+    }
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:image];
+    CGImageRelease(image);
+    // Keep frames bounded without discarding detailed 4K frames or changing their size.
+    const NSUInteger limit = 3 * 1024 * 1024;
+    for (double factor = quality; factor > 0; factor -= 0.2) {
+        NSData *jpeg = [bitmap representationUsingType:NSBitmapImageFileTypeJPEG
+            properties:@{NSImageCompressionFactor: @(factor)}];
+        if (jpeg.length && jpeg.length <= limit) return jpeg;
+    }
+    return nil;
+}
 
 @implementation CodexWallpaperView
 - (void)dealloc {
@@ -206,7 +238,8 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
 - (void)snapshot {
     NSUInteger generation = self.generation;
     WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
-    config.snapshotWidth = @640;
+    // WebKit takes a width in points and returns a backing-scale bitmap.
+    config.snapshotWidth = @(self.captureWidth / MAX(1.0, self.panel.backingScaleFactor));
     [self.view takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
         if (self.stopped || self.paused || generation != self.generation) {
             self.pending = NO;
@@ -218,18 +251,18 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
             if (++self.failures >= 8) [self fail:error.localizedDescription ?: @"WKWebView snapshot failed"];
             return;
         }
-        self.failures = 0;
         CGImageRetain(cg);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+            NSData *jpeg = encodeSnapshot(cg, self.captureWidth, self.captureHeight, self.jpegQuality / 100.0);
             CGImageRelease(cg);
-            NSData *jpeg = [bitmap representationUsingType:NSBitmapImageFileTypeJPEG
-                                                properties:@{NSImageCompressionFactor: @0.75}];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.pending = NO;
                 if (self.stopped || self.paused || generation != self.generation) return;
-                if (jpeg.length && jpeg.length <= 1536 * 1024) {
+                if (jpeg.length) {
+                    self.failures = 0;
                     self.event(self.context, true, jpeg.bytes, jpeg.length);
+                } else if (++self.failures >= 8) {
+                    [self fail:@"Could not encode a wallpaper frame within the transport limit"];
                 }
             });
         });
@@ -281,7 +314,8 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
         [config.userContentController addContentRuleList:list];
         [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:clock
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
-        self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 720) configuration:config];
+        self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, self.captureWidth, self.captureHeight)
+                                     configuration:config];
         self.view.navigationDelegate = self;
         self.view.UIDelegate = self;
         // A detached view can run JavaScript but WebKit never starts its media pipeline.
@@ -298,7 +332,7 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
         [self.panel orderFrontRegardless];
         [self.view loadRequest:[NSURLRequest requestWithURL:url]];
         self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / 30, NSEC_PER_MSEC * 3);
+        dispatch_source_set_timer(self.timer, DISPATCH_TIME_NOW, NSEC_PER_SEC / self.captureFPS, NSEC_PER_MSEC * 3);
         __weak CodexWallpaperView *weak = self;
         dispatch_source_set_event_handler(self.timer, ^{ [weak tick]; });
         dispatch_resume(self.timer);
@@ -373,8 +407,13 @@ static NSData *readAsset(NSURLRequest *request, NSString *root, NSInteger *statu
 @end
 
 void *codex_wallpaper_open(const char *player, const char *project, const char *url, const char *clock,
+    uint32_t width, uint32_t height, uint32_t fps, uint8_t jpegQuality,
     void *context, WallpaperEvent event, WallpaperRelease releaseContext) {
     CodexWallpaperView *renderer = [CodexWallpaperView new];
+    renderer.captureWidth = width;
+    renderer.captureHeight = height;
+    renderer.captureFPS = fps;
+    renderer.jpegQuality = jpegQuality;
     renderer.context = context;
     renderer.event = event;
     renderer.releaseContext = releaseContext;

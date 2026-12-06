@@ -1600,7 +1600,7 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
     let framing = Framing {
-        contain: true,
+        mode: crate::media_library::FramingMode::Contain,
         flip_horizontal: true,
         zoom: 2.,
         x: 0.25,
@@ -2276,7 +2276,7 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     let service = ThemeService::new(state.clone());
     let (scripts, reject) = fake_worker(&service);
     let framing = crate::media_library::Framing {
-        contain: true,
+        mode: crate::media_library::FramingMode::Contain,
         zoom: 1.5,
         ..Default::default()
     };
@@ -2309,7 +2309,32 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     assert!(snapshot.web_active());
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
     assert!(snapshot.video.is_none());
+    let performance = WallpaperPerformance {
+        quality: WallpaperQuality::High,
+        fps: Some(24),
+        ..Default::default()
+    };
+    service.set_wallpaper_performance(performance).unwrap();
+    {
+        let scripts = scripts.lock().unwrap();
+        let header = scripts.last().unwrap().lines().next().unwrap();
+        assert!(header.contains(r#""quality":"high""#));
+        assert!(header.contains(r#""fps":24"#));
+        assert!(header.contains(r#""volume":34"#));
+    }
     *reject.lock().unwrap() = true;
+    assert!(
+        service
+            .set_wallpaper_performance(WallpaperPerformance {
+                fps: Some(60),
+                ..performance
+            })
+            .is_err()
+    );
+    assert_eq!(
+        service.inner.lock().unwrap().wallpaper_performance,
+        performance
+    );
     assert!(
         service
             .apply_live_wallpaper(project.clone(), LiveWallpaperKind::Web, Default::default())

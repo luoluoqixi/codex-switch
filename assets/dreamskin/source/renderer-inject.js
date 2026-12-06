@@ -670,13 +670,13 @@
       const positionX = flip ? 100 - x * 100 : x * 100;
       const position = `${positionX}% ${y * 100}%`;
       const ratio = posterAspect ?? profile?.ratio;
-      const imageSize = zoom > 1 && ratio > 0
+      const imageSize = mode === "stretch" ? `${zoom * 100}% ${zoom * 100}%` : zoom > 1 && ratio > 0
         ? `${mode === "contain" ? "min" : "max"}(${100 * zoom}vw, ${100 * zoom * ratio}vh) auto` : mode;
       // Fit first, then scale around the selected alignment. Scaling the
       // viewport-sized video around the same anchor as object-position gives
       // exactly the image background-size/position geometry, including the
       // contain letterbox. Cropping with object-view-box loses that geometry.
-      setStyleProperty(root, "--dream-wallpaper-fit", mode);
+      setStyleProperty(root, "--dream-wallpaper-fit", mode === "stretch" ? "fill" : mode);
       setStyleProperty(root, "--dream-wallpaper-position", position);
       if (UI_MODE === "full") setStyleProperty(root, "--ds-art-position", position);
       setStyleProperty(root, "--dream-wallpaper-image-size", imageSize);
@@ -2046,8 +2046,8 @@
     }
     const { mode = "cover", zoom = 1, x = .5, y = .5, flipHorizontal = false } = THEME.wallpaperFraming ?? {};
     const scale = (mode === "contain" ? Math.min : Math.max)(width / canvas.width, height / canvas.height) * zoom;
-    const w = canvas.width * scale;
-    const h = canvas.height * scale;
+    const w = mode === "stretch" ? width * zoom : canvas.width * scale;
+    const h = mode === "stretch" ? height * zoom : canvas.height * scale;
     const px = (event.clientX - (width - w) * x) / w;
     const py = (event.clientY - (height - h) * y) / h;
     const inside = px >= 0 && px < 1 && py >= 0 && py < 1;
@@ -2090,14 +2090,19 @@
 
   const drawWebWallpaper = (jpeg) => {
     if (!webFrames || webDecoding || document.hidden || playbackBlocked() ||
-        typeof jpeg !== "string" || jpeg.length > 2 * 1024 * 1024) return false;
+        typeof jpeg !== "string" || jpeg.length > 8 * 1024 * 1024) return false;
     const canvas = syncMediaElement();
     if (!canvas) return false;
     webDecoding = true;
     void (async () => {
       let frame;
       try {
-        const bytes = Uint8Array.from(atob(jpeg), (char) => char.charCodeAt(0));
+        const bytes = typeof Uint8Array.fromBase64 === "function" ? Uint8Array.fromBase64(jpeg) : (() => {
+          const raw = atob(jpeg);
+          const decoded = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) decoded[i] = raw.charCodeAt(i);
+          return decoded;
+        })();
         frame = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
         if (window[STATE_KEY]?.installToken !== installToken || canvas.parentElement !== document.body) return;
         if (canvas.width !== frame.width) canvas.width = frame.width;

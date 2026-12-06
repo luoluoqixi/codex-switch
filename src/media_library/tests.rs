@@ -152,7 +152,7 @@ fn framing_and_sources_survive_reopening_and_keep_unknown_preferences() {
         x: 0.25,
         y: 0.75,
         zoom: 2.,
-        contain: false,
+        mode: FramingMode::Cover,
         flip_horizontal: true,
     };
     let library = MediaLibrary::new(path.clone());
@@ -171,20 +171,21 @@ fn framing_and_sources_survive_reopening_and_keep_unknown_preferences() {
         Framing::from_json(&json!({"x": -1, "zoom": 9})),
         Framing::default()
     );
-    let contain = Framing {
-        contain: true,
+    let stretch = Framing {
+        mode: FramingMode::Stretch,
         ..frame
     };
-    library.save_framing(&image, contain).unwrap();
+    library.save_framing(&image, stretch).unwrap();
     let reloaded = library.read().unwrap();
+    assert_eq!(reloaded["framing"][framing_key(&image)]["mode"], "stretch");
     assert_eq!(
         Framing::from_json(&reloaded["framing"][framing_key(&image)]),
-        contain
+        stretch
     );
     assert_eq!(
         Framing::from_json(&json!({"mode":"contain", "zoom":9, "x":-1, "y":2})),
         Framing {
-            contain: true,
+            mode: FramingMode::Contain,
             ..Default::default()
         }
     );
@@ -389,7 +390,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         x: 0.2,
         y: 0.8,
         zoom: 2.,
-        contain: false,
+        mode: FramingMode::Cover,
         flip_horizontal: true,
     };
     library
@@ -399,7 +400,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         .save_framing(
             &second,
             Framing {
-                contain: true,
+                mode: FramingMode::Contain,
                 ..Framing::default()
             },
         )
@@ -412,7 +413,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         .scan_with_steam(images.to_str().unwrap(), "", vec![])
         .unwrap();
     assert_eq!(snapshot.framing(&first), frame);
-    assert!(snapshot.framing(&second).contain);
+    assert_eq!(snapshot.framing(&second).mode, FramingMode::Contain);
     // Reset is a deletion, while the other image and unknown settings remain intact.
     reloaded.save_framing(&first, Framing::default()).unwrap();
     let raw = reloaded.read().unwrap();
@@ -423,7 +424,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         .scan_with_steam(images.to_str().unwrap(), "", vec![])
         .unwrap();
     assert_eq!(snapshot.framing(&first), Framing::default());
-    assert!(snapshot.framing(&second).contain);
+    assert_eq!(snapshot.framing(&second).mode, FramingMode::Contain);
 }
 
 #[test]

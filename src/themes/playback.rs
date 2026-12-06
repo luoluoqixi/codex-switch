@@ -79,6 +79,35 @@ pub(super) fn expression(theme: &str, control: Option<&PlaybackControl>) -> Resu
 }
 
 impl ThemeService {
+    pub(crate) fn set_wallpaper_performance(
+        &self,
+        performance: WallpaperPerformance,
+    ) -> Result<()> {
+        let mut library = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!(crate::tr!("media.video_control_failed")))?;
+        if performance == library.wallpaper_performance {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut library.wallpaper_performance, performance);
+        let result = (|| {
+            if let Some(id) = library
+                .selected
+                .clone()
+                .filter(|id| web_wallpaper::is_selection(id))
+            {
+                let script = library.build_active(&id, library.effects)?;
+                library.activate(id, script)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            library.wallpaper_performance = previous;
+        }
+        result
+    }
+
     pub(crate) fn set_background_playback(&self, enabled: bool) -> Result<()> {
         let mut library = self
             .inner

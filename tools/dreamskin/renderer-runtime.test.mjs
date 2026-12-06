@@ -531,6 +531,12 @@ export async function runRendererRuntimeTest(assetRoot) {
     assert.equal(flipped.y, .5);
     pointer("pointermove", 400, 10);
     assert.equal(state.exchangeWebWallpaper(null).input[0].type, "reset");
+    assert.equal(state.updateWebFraming({ id: state.themeId, ui: state.ui, media: {type: "web-frames"},
+      wallpaperFraming: {mode: "stretch", zoom: 2, x: .25, y: .75, flipHorizontal: true} }, "stretched"), true);
+    assert.equal(web.rootStyle.values.get("--dream-wallpaper-fit"), "fill");
+    pointer("pointermove", 400, 275);
+    const stretched = state.exchangeWebWallpaper(null).input[0];
+    assert.deepEqual([stretched.x, stretched.y], [.75, .5]);
     const lastDraw = canvas.captured;
     assert.equal(state.drawWebWallpaper("/9j/"), true);
     state.cleanup();
@@ -1219,6 +1225,12 @@ export async function runRendererRuntimeTest(assetRoot) {
   assert.equal(framed.attrs.get("data-dream-wallpaper-flip"), "image");
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "75% 75%");
   assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), "min(200vw, 400vh) auto");
+  vm.runInNewContext(framed.payloadFor({
+    ui: "wallpaper-only", artMetadata: { ratio: 2 },
+    wallpaperFraming: { mode: "stretch", zoom: 1.5, x: 0.25, y: 0.75, flipHorizontal: true },
+  }), framed.context);
+  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-image-size"), "150% 150%");
+  assert.equal(framed.rootStyle.values.get("--dream-wallpaper-position"), "75% 75%");
   framed.window.__CODEX_DREAM_SKIN_STATE__.cleanup();
   assert.equal(framed.attrs.has("data-dream-wallpaper-flip"), false);
   for (const [ratio, zoom, expected] of [

@@ -72,6 +72,7 @@ pub(crate) struct Settings {
     pub animation_effects: crate::animation::AnimationEffects,
     pub video_progress_interval: Duration,
     pub background_playback: bool,
+    pub wallpaper_performance: crate::themes::WallpaperPerformance,
     pub startup_page: StartupPage,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
@@ -95,6 +96,7 @@ impl Default for Settings {
             animation_effects: crate::animation::AnimationEffects::default(),
             video_progress_interval: Self::DEFAULT_VIDEO_PROGRESS_INTERVAL,
             background_playback: true,
+            wallpaper_performance: Default::default(),
             startup_page: StartupPage::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
@@ -145,6 +147,14 @@ impl Settings {
         );
         object.insert("startupPage".into(), json!(self.startup_page.code()));
         object.insert("backgroundPlayback".into(), json!(self.background_playback));
+        object.insert(
+            "wallpaperQuality".into(),
+            json!(self.wallpaper_performance.quality.code()),
+        );
+        object.insert(
+            "wallpaperPerformance".into(),
+            self.wallpaper_performance.overrides_json(),
+        );
         object.insert(
             "videoProgressIntervalSeconds".into(),
             json!(self.video_progress_interval.as_secs_f64()),
@@ -706,6 +716,10 @@ impl Store {
                 .and_then(Settings::parse_video_progress_interval)
                 .unwrap_or(Settings::DEFAULT_VIDEO_PROGRESS_INTERVAL),
             background_playback: value["backgroundPlayback"].as_bool().unwrap_or(true),
+            wallpaper_performance: crate::themes::WallpaperPerformance::from_json(
+                &value["wallpaperQuality"],
+                &value["wallpaperPerformance"],
+            ),
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
@@ -1487,6 +1501,35 @@ mod tests {
     }
 
     #[test]
+    fn wallpaper_performance_defaults_to_balanced_and_survives_reopening() {
+        use crate::themes::{
+            SceneAntialiasing, SceneDetail, WallpaperPerformance, WallpaperQuality,
+        };
+        let (_directory, store) = fixture();
+        let initial = store.settings().unwrap();
+        assert_eq!(
+            initial.wallpaper_performance,
+            WallpaperPerformance::default()
+        );
+        let performance = WallpaperPerformance {
+            quality: WallpaperQuality::Original,
+            fps: Some(24),
+            particles: Some(SceneDetail::Low),
+            post_processing: None,
+            video_texture_percent: Some(0),
+            antialiasing: Some(SceneAntialiasing::Msaa4),
+        };
+        store
+            .save_settings(&Settings {
+                wallpaper_performance: performance,
+                ..initial
+            })
+            .unwrap();
+        let loaded = Store::new(store.root().to_path_buf()).settings().unwrap();
+        assert_eq!(loaded.wallpaper_performance, performance);
+    }
+
+    #[test]
     fn video_progress_interval_defaults_and_rejects_invalid_values() {
         let (_directory, store) = fixture();
         assert_eq!(
@@ -1615,6 +1658,7 @@ mod tests {
                 appearance,
                 video_progress_interval: Duration::from_millis(1250),
                 background_playback: false,
+                wallpaper_performance: Default::default(),
                 startup_page: StartupPage::Themes,
                 max_versions: 25,
                 language: crate::i18n::Language::English,

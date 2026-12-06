@@ -32,8 +32,10 @@ impl Switcher {
         let revision = self.app_revision;
         let service = self.theme_service.clone();
         let background_playback = self.snapshot.settings.background_playback;
+        let wallpaper_performance = self.snapshot.settings.wallpaper_performance;
         let job = cx.background_spawn(async move {
             service.set_background_playback(background_playback)?;
+            service.set_wallpaper_performance(wallpaper_performance)?;
             service.snapshot(&directory)
         });
         cx.spawn(async move |this, cx| {

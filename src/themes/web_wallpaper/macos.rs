@@ -1,4 +1,5 @@
 use super::{Audio, LiveWallpaperKind, stage_player};
+use crate::themes::quality::CaptureQuality;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -16,6 +17,10 @@ unsafe extern "C" {
         project: *const c_char,
         url: *const c_char,
         clock: *const c_char,
+        width: u32,
+        height: u32,
+        fps: u32,
+        jpeg_quality: u8,
         context: *mut c_void,
         event: extern "C" fn(*mut c_void, bool, *const u8, usize),
         release: extern "C" fn(*mut c_void),
@@ -45,6 +50,7 @@ struct Output {
 pub(in crate::themes) struct Capture {
     pub project: PathBuf,
     pub renderer: Renderer,
+    pub quality: CaptureQuality,
     handle: NonNull<c_void>,
     output: Arc<Mutex<Output>>,
     audio: Audio,
@@ -56,7 +62,12 @@ pub(in crate::themes) struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    pub fn start(project: PathBuf, renderer: Renderer, audio: Audio) -> Result<Self> {
+    pub fn start(
+        project: PathBuf,
+        renderer: Renderer,
+        audio: Audio,
+        quality: CaptureQuality,
+    ) -> Result<Self> {
         let entry = renderer.0.entry(&project)?;
         let mut entry_url = reqwest::Url::parse("codex-wallpaper://project/")?;
         {
@@ -78,6 +89,7 @@ impl Capture {
         url.query_pairs_mut()
             .append_pair("kind", kind)
             .append_pair("entry", entry_url.as_str());
+        quality.append_query(&mut url);
         let player = stage_player()?;
         let player_path = CString::new(player.path().as_os_str().as_encoded_bytes())?;
         let project_path = CString::new(project.as_os_str().as_encoded_bytes())?;
@@ -96,6 +108,10 @@ impl Capture {
                 project_path.as_ptr(),
                 url.as_ptr(),
                 clock.as_ptr(),
+                quality.width,
+                quality.height,
+                quality.fps,
+                quality.jpeg,
                 Arc::into_raw(output.clone()).cast_mut().cast(),
                 receive,
                 release,
@@ -104,6 +120,7 @@ impl Capture {
         let capture = Self {
             project,
             renderer,
+            quality,
             handle: NonNull::new(handle).context("Could not initialize WKWebView")?,
             output,
             audio,

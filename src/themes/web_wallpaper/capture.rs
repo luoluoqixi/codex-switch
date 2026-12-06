@@ -26,13 +26,12 @@ use windows::{
 mod interaction;
 mod webwallgl;
 use super::Audio;
+use crate::themes::quality::CaptureQuality;
 use interaction::{AudioOutput, Pointer};
 
-const WIDTH: i32 = 1280;
-const HEIGHT: i32 = 720;
 const HOST: &str = "wallpaper.test";
-const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
-const MAX_FRAME: usize = 2 * 1024 * 1024;
+// Keep in sync with the DreamSkin frame receiver.
+const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 type Latest = Arc<Mutex<Option<(u64, Arc<str>)>>>;
 
@@ -58,6 +57,7 @@ impl Renderer {
 pub(in crate::themes) struct Capture {
     pub project: PathBuf,
     pub renderer: Renderer,
+    pub quality: CaptureQuality,
     latest: Latest,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -67,7 +67,12 @@ pub(in crate::themes) struct Capture {
 }
 
 impl Capture {
-    pub fn start(project: PathBuf, renderer: Renderer, prefs: Audio) -> Result<Self> {
+    pub fn start(
+        project: PathBuf,
+        renderer: Renderer,
+        prefs: Audio,
+        quality: CaptureQuality,
+    ) -> Result<Self> {
         let kind = match renderer {
             Renderer::DirectWeb => LiveWallpaperKind::Web,
             Renderer::WebWallGl(kind) => kind,
@@ -88,7 +93,7 @@ impl Capture {
                 .spawn(move || {
                     let mut ready = Some(ready);
                     let outcome = run(
-                        (&project, &entry, renderer),
+                        (&project, &entry, renderer, quality),
                         &latest,
                         &stop,
                         &mut ready,
@@ -107,6 +112,7 @@ impl Capture {
         let capture = Self {
             project,
             renderer,
+            quality,
             latest,
             stop,
             paused,
@@ -247,7 +253,7 @@ fn set_suspended(
 }
 
 fn run(
-    (project, entry, renderer): (&Path, &Path, Renderer),
+    (project, entry, renderer, quality): (&Path, &Path, Renderer, CaptureQuality),
     latest: &Latest,
     stop: &AtomicBool,
     ready: &mut Option<mpsc::SyncSender<Result<()>>>,
@@ -255,6 +261,7 @@ fn run(
     input: &Mutex<Vec<Value>>,
     paused: &AtomicBool,
 ) -> Result<()> {
+    let frame_interval = quality.frame_interval();
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -342,8 +349,8 @@ fn run(
     };
     let core = unsafe {
         controller.inner.SetBounds(RECT {
-            right: WIDTH,
-            bottom: HEIGHT,
+            right: quality.width as i32,
+            bottom: quality.height as i32,
             ..Default::default()
         })?;
         controller.inner.SetIsVisible(true)?;
@@ -385,6 +392,7 @@ fn run(
         Renderer::WebWallGl(kind) => Some(webwallgl::Player::stage(
             kind,
             entry.strip_prefix(project)?,
+            &quality,
         )?),
     };
     core.cast::<ICoreWebView2_22>()
@@ -445,7 +453,7 @@ fn run(
                             )),
                         )?;
                     }
-                    if last.is_none_or(|at| at.elapsed() >= FRAME_INTERVAL)
+                    if last.is_none_or(|at| at.elapsed() >= frame_interval)
                         && let Some(jpeg) = frame["data"]
                             .as_str()
                             .filter(|s| s.starts_with("/9j/") && s.len() <= MAX_FRAME)
@@ -460,8 +468,16 @@ fn run(
             })),
             &mut token,
         )?;
-        core.CallDevToolsProtocolMethod(w!("Page.startScreencast"), w!(r#"{"format":"jpeg","quality":75,"maxWidth":1280,"maxHeight":720,"everyNthFrame":1}"#),
-            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| { let _ = tx.send(status); Ok(()) })))?;
+        let options = json!({"format":"jpeg", "quality":quality.jpeg, "maxWidth":quality.width,
+            "maxHeight":quality.height, "everyNthFrame":1});
+        core.CallDevToolsProtocolMethod(
+            w!("Page.startScreencast"),
+            &HSTRING::from(options.to_string()),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+                let _ = tx.send(status);
+                Ok(())
+            })),
+        )?;
     }
     wait(rx, stop)??;
     let mut suspended = false;
@@ -706,6 +722,7 @@ fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::themes::WallpaperPerformance;
 
     #[test]
     #[ignore = "Set CODEX_SWITCH_SCENE_TEST_PROJECT to a downloaded Workshop scene directory"]
@@ -717,6 +734,7 @@ mod tests {
             std::fs::canonicalize(project).unwrap(),
             Renderer::for_kind(LiveWallpaperKind::Scene),
             Audio::default(),
+            WallpaperPerformance::default().capture(LiveWallpaperKind::Scene),
         )
         .unwrap();
         let cutoff = Instant::now() + Duration::from_secs(4);
@@ -761,6 +779,7 @@ mod tests {
             std::fs::canonicalize(fixture.path()).unwrap(),
             Renderer::for_kind(LiveWallpaperKind::Web),
             Audio::default(),
+            WallpaperPerformance::default().capture(LiveWallpaperKind::Web),
         )
         .unwrap();
         let await_color = |capture: &mut Capture, channel: usize, stage: &str| {
@@ -841,6 +860,10 @@ mod tests {
             std::fs::canonicalize(project).unwrap(),
             renderer,
             Audio::default(),
+            WallpaperPerformance::default().capture(match renderer {
+                Renderer::WebWallGl(LiveWallpaperKind::Scene) => LiveWallpaperKind::Scene,
+                _ => LiveWallpaperKind::Web,
+            }),
         )
         .unwrap();
         let first = capture.latest().unwrap().unwrap();

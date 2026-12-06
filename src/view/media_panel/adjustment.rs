@@ -1,5 +1,5 @@
 use super::*;
-use crate::media_library::{Framing, LiveWallpaperKind};
+use crate::media_library::{Framing, FramingMode, LiveWallpaperKind};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -9,7 +9,7 @@ struct ImageAdjustment {
     owner: Entity<Switcher>,
     path: PathBuf,
     source: AdjustmentSource,
-    contain: bool,
+    mode: FramingMode,
     flip_horizontal: bool,
     x: Entity<SliderState>,
     y: Entity<SliderState>,
@@ -178,7 +178,7 @@ fn open_adjustment(
                     owner: child_owner,
                     path,
                     source,
-                    contain: framing.contain,
+                    mode: framing.mode,
                     flip_horizontal: framing.flip_horizontal,
                     x,
                     y,
@@ -267,7 +267,7 @@ impl ImageAdjustment {
         });
     }
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.contain = false;
+        self.mode = FramingMode::Cover;
         self.flip_horizontal = false;
         for (slider, value) in [(&self.x, 50.), (&self.y, 50.), (&self.zoom, 100.)] {
             slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
@@ -278,7 +278,7 @@ impl ImageAdjustment {
     }
     fn framing(&self, cx: &App) -> Framing {
         Framing {
-            contain: self.contain,
+            mode: self.mode,
             flip_horizontal: self.flip_horizontal,
             x: self.x.read(cx).value().start() / 100.,
             y: self.y.read(cx).value().start() / 100.,
@@ -343,19 +343,27 @@ impl Render for ImageAdjustment {
                                 .child(
                                     RadioGroup::new("image-fit")
                                         .layout(Axis::Horizontal)
-                                        .selected_index(Some(usize::from(self.contain)))
+                                        .selected_index(
+                                            FramingMode::ALL
+                                                .iter()
+                                                .position(|mode| *mode == self.mode),
+                                        )
                                         .children([
                                             Radio::new("image-cover")
                                                 .label(crate::tr!("media.cover")),
                                             Radio::new("image-contain")
                                                 .label(crate::tr!("media.contain")),
+                                            Radio::new("image-stretch")
+                                                .label(crate::tr!("media.stretch")),
                                         ])
                                         .on_change(cx.listener(|this, ix, window, cx| {
-                                            let contain = *ix == 1;
-                                            if this.contain == contain {
+                                            let Some(&mode) = FramingMode::ALL.get(*ix) else {
+                                                return;
+                                            };
+                                            if this.mode == mode {
                                                 return;
                                             }
-                                            this.contain = contain;
+                                            this.mode = mode;
                                             this.save_and_apply(window, cx);
                                             cx.notify();
                                         })),

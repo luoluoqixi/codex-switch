@@ -529,6 +529,7 @@ impl Switcher {
         let image_directory = self.snapshot.settings.theme_image_directory.clone();
         let video_directory = self.snapshot.settings.theme_video_directory.clone();
         let previous_background_playback = self.snapshot.settings.background_playback;
+        let previous_wallpaper_performance = self.snapshot.settings.wallpaper_performance;
         let applied_image = match &operation {
             Operation::ApplyImage(path, framing)
             | Operation::ApplyVideo(path, framing, _)
@@ -593,19 +594,27 @@ impl Switcher {
                         ..Default::default()
                     })
                 }
-                Operation::Settings(settings) => theme_service
-                    .set_background_playback(settings.background_playback)
-                    .and_then(|()| match store.save_settings(&settings) {
+                Operation::Settings(settings) => {
+                    let result = theme_service
+                        .set_background_playback(settings.background_playback)
+                        .and_then(|()| {
+                            theme_service.set_wallpaper_performance(settings.wallpaper_performance)
+                        })
+                        .and_then(|()| store.save_settings(&settings));
+                    match result {
                         Ok(message) => Ok(Outcome {
                             message,
                             ..Default::default()
                         }),
                         Err(error) => {
+                            let _ = theme_service
+                                .set_wallpaper_performance(previous_wallpaper_performance);
                             let _ =
                                 theme_service.set_background_playback(previous_background_playback);
                             Err(error)
                         }
-                    }),
+                    }
+                }
                 Operation::SwitchVersion(name, id) => {
                     store.switch_version(&name, &id).map(|message| Outcome {
                         message,

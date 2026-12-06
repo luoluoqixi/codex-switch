@@ -8,6 +8,7 @@ mod image_wallpaper;
 mod payload;
 mod playback;
 mod preview;
+mod quality;
 mod video_apply;
 mod video_transfer;
 mod video_wallpaper;
@@ -15,6 +16,7 @@ mod web_wallpaper;
 pub(crate) use editor::ThemeDocument;
 pub(crate) use playback::{PlaybackControl, WallpaperPlayback};
 pub(crate) use preview::ThemePreview;
+pub(crate) use quality::{SceneAntialiasing, SceneDetail, WallpaperPerformance, WallpaperQuality};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use web_wallpaper::live_wallpaper_selection;
@@ -319,6 +321,7 @@ struct Library {
     video: Option<video_wallpaper::VideoWallpaper>,
     effects: Effects,
     background_playback: bool,
+    wallpaper_performance: WallpaperPerformance,
     worker: Option<Worker>,
     errors: Arc<Mutex<Option<String>>>,
     status: Arc<Mutex<ThemeStatus>>,
@@ -398,6 +401,7 @@ impl ThemeService {
                 video: None,
                 effects: Effects::default(),
                 background_playback: true,
+                wallpaper_performance: WallpaperPerformance::default(),
                 worker: None,
                 errors: Arc::new(Mutex::new(None)),
                 status: Arc::new(Mutex::new(ThemeStatus::Off)),
@@ -882,11 +886,9 @@ fn run_worker(
             .map(|status| status.clone())
             .unwrap_or(ThemeStatus::Off);
         let delay = next_refresh.saturating_duration_since(std::time::Instant::now());
-        let delay = if connection.has_live_wallpaper() {
-            delay.min(Duration::from_millis(33))
-        } else {
-            delay
-        };
+        let delay = connection
+            .live_wallpaper_interval()
+            .map_or(delay, |interval| delay.min(interval));
         let (reply, previous_script, control) = match receiver.recv_timeout(delay) {
             Ok(WorkerCommand::Update(source, reply, control)) => {
                 let previous = script.replace(source);

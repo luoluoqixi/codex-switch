@@ -21,6 +21,7 @@ function sceneDisplayAt(project, hour) {
   const { httpSource, mount } = globalThis.WebWallGL;
   globalThis.wallpaperStartResult = { stage: 'Reading project metadata' };
   const params = new URLSearchParams(location.search);
+  const fps = Number(params.get('fps')) || 30;
   const kind = params.get('kind');
   const entry = new URL(params.get('entry'));
   if (entry.origin !== origin || !['web', 'scene'].includes(kind)) {
@@ -44,8 +45,14 @@ function sceneDisplayAt(project, hour) {
   globalThis.wallpaperStartResult = { stage: 'Mounting ' + kind + ' project' };
   const player = await mount(document.getElementById('wallpaper'), {
     source,
-    fps: 30,
+    fps,
     renderDpr: 1,
+    videoTexScale: Number(params.get('videoScale')) || 0,
+    quality: {
+      antiAliasing: params.get('aa') ?? undefined,
+      particles: params.get('particles') ?? undefined,
+      postProcessing: params.get('post') ?? undefined,
+    },
     mountTimeoutMs: 20000,
     // SceneScript is not a security boundary in WebWallGL.
     scripts: false,

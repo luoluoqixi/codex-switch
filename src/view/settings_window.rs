@@ -1,9 +1,11 @@
 use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
+mod performance;
 mod thumbnail_cache;
 use crate::animation::AnimationEffects;
 use crate::appearance::Appearance;
 use crate::i18n::Language;
+use crate::themes::WallpaperPerformance;
 use gpui_kit::component::{
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
@@ -17,6 +19,7 @@ enum SettingsTab {
     Startup,
     Profiles,
     Media,
+    Performance,
     Cache,
 }
 
@@ -28,11 +31,12 @@ enum SettingsPath {
 }
 
 impl SettingsTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
         Self::Startup,
         Self::Profiles,
         Self::Media,
+        Self::Performance,
         Self::Cache,
     ];
 
@@ -42,6 +46,7 @@ impl SettingsTab {
             Self::Startup => crate::tr!("settings_window.tab_startup"),
             Self::Profiles => crate::tr!("settings_window.tab_profiles"),
             Self::Media => crate::tr!("settings_window.tab_media"),
+            Self::Performance => crate::tr!("settings_window.tab_performance"),
             Self::Cache => crate::tr!("settings_window.tab_cache"),
         }
     }
@@ -52,6 +57,7 @@ impl SettingsTab {
             Self::Startup => "settings-page-startup",
             Self::Profiles => "settings-page-profiles",
             Self::Media => "settings-page-media",
+            Self::Performance => "settings-page-performance",
             Self::Cache => "settings-page-cache",
         }
     }
@@ -69,6 +75,7 @@ pub(super) struct SettingsForm {
     wallpaper_app_path: Entity<InputState>,
     wallpaper_preview_hover_only: bool,
     background_playback: bool,
+    wallpaper_performance: WallpaperPerformance,
     launch_at_login: bool,
     launch_hidden_to_tray: bool,
     exit_on_close: bool,
@@ -91,6 +98,7 @@ impl SettingsForm {
         Self {
             tab: SettingsTab::General,
             background_playback: settings.background_playback,
+            wallpaper_performance: settings.wallpaper_performance,
             launch_at_login: settings.launch_at_login,
             launch_hidden_to_tray: settings.launch_hidden_to_tray,
             exit_on_close: settings.exit_on_close,
@@ -280,6 +288,7 @@ impl AuxiliaryWindow {
                     animation_effects: form.animation_effects,
                     video_progress_interval,
                     background_playback: form.background_playback,
+                    wallpaper_performance: form.wallpaper_performance,
                     startup_page: form.startup_page,
                     max_versions,
                     theme_image_directory: form
@@ -506,6 +515,9 @@ impl AuxiliaryWindow {
                             SettingsTab::Startup => self.render_startup_settings(form, busy, cx),
                             SettingsTab::Profiles => self.render_profile_settings(form, busy, cx),
                             SettingsTab::Media => self.render_media_settings(form, busy, cx),
+                            SettingsTab::Performance => {
+                                self.render_performance_settings(form, busy, cx)
+                            }
                             SettingsTab::Cache => self.render_cache_settings(form, busy, cx),
                         }
                         .p_4(),
@@ -779,17 +791,6 @@ impl AuxiliaryWindow {
     fn render_media_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
         use crate::media_library::MediaMode;
         div().flex().flex_col().gap_2()
-                .child(Switch::new("pause-wallpaper-in-background")
-                    .label(crate::tr!("settings_window.pause_wallpaper_in_background"))
-                    .checked(!form.background_playback).disabled(busy)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content {
-                            form.background_playback = !*checked;
-                            cx.notify();
-                        }
-                    })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("settings_window.pause_wallpaper_in_background_help")))
                 .child(div().flex().items_center().gap_3()
                     .child(div().text_sm().child(crate::tr!("settings_window.video_progress_interval")))
                     .child(Input::new(&form.video_progress_interval).id("video-progress-interval").w_24()
@@ -855,17 +856,6 @@ impl AuxiliaryWindow {
                         } else {
                             crate::tr!("media.wallpaper_app_path_help")
                         })))
-                .child(Checkbox::new("wallpaper-preview-hover-only")
-                    .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
-                    .checked(form.wallpaper_preview_hover_only)
-                    .disabled(busy)
-                    .on_change(cx.listener(|this, checked, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content {
-                            form.wallpaper_preview_hover_only = *checked;
-                        }
-                        this.error.clear();
-                        cx.notify();
-                    })))
     }
 
     fn open_library_directory(

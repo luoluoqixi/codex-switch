@@ -58,10 +58,30 @@ impl MediaMode {
     }
 }
 
-/// Fractions refer to the current Codex viewport; zoom never changes the source aspect ratio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FramingMode {
+    #[default]
+    Cover,
+    Contain,
+    Stretch,
+}
+
+impl FramingMode {
+    pub(crate) const ALL: [Self; 3] = [Self::Cover, Self::Contain, Self::Stretch];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Cover => "cover",
+            Self::Contain => "contain",
+            Self::Stretch => "stretch",
+        }
+    }
+}
+
+/// Fractions refer to the current Codex viewport and zoom is applied after fitting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Framing {
-    pub contain: bool,
+    pub mode: FramingMode,
     pub flip_horizontal: bool,
     pub zoom: f32,
     pub x: f32,
@@ -70,7 +90,7 @@ pub(crate) struct Framing {
 impl Default for Framing {
     fn default() -> Self {
         Self {
-            contain: false,
+            mode: FramingMode::Cover,
             flip_horizontal: false,
             zoom: 1.,
             x: 0.5,
@@ -87,7 +107,10 @@ impl Framing {
                 .map_or(default, |n| n as f32)
         };
         Self {
-            contain: v["mode"] == "contain",
+            mode: FramingMode::ALL
+                .into_iter()
+                .find(|mode| v["mode"] == mode.key())
+                .unwrap_or_default(),
             flip_horizontal: v["flipHorizontal"].as_bool().unwrap_or(false),
             zoom: bounded("zoom", 1., 1., 3.),
             x: bounded("x", 0.5, 0., 1.),
@@ -95,7 +118,7 @@ impl Framing {
         }
     }
     pub(crate) fn json(self) -> Value {
-        json!({"mode": if self.contain { "contain" } else { "cover" },
+        json!({"mode": self.mode.key(),
             "flipHorizontal": self.flip_horizontal,
             "zoom": self.zoom.clamp(1., 3.),
             "x": self.x.clamp(0., 1.),

@@ -12,7 +12,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/themes/web_wallpaper/macos.m";
         println!("cargo:rerun-if-changed={source}");
-        for framework in ["AppKit", "WebKit", "UniformTypeIdentifiers"] {
+        for framework in ["AppKit", "CoreGraphics", "WebKit", "UniformTypeIdentifiers"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         cc::Build::new()

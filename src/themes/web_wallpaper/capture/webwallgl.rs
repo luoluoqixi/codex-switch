@@ -8,7 +8,7 @@ pub(super) struct Player {
 }
 
 impl Player {
-    pub fn stage(kind: LiveWallpaperKind, entry: &Path) -> Result<Self> {
+    pub fn stage(kind: LiveWallpaperKind, entry: &Path, quality: &CaptureQuality) -> Result<Self> {
         let directory = super::super::stage_player()?;
         let mut url = reqwest::Url::parse("https://player.wallpaper.test/index.html")?;
         url.query_pairs_mut()
@@ -21,6 +21,7 @@ impl Player {
                 },
             )
             .append_pair("entry", project_url(entry)?.as_str());
+        quality.append_query(&mut url);
         Ok(Self { directory, url })
     }
 }

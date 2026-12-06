@@ -551,23 +551,36 @@ impl Runtime {
                 } else {
                     crate::media_library::LiveWallpaperKind::Web
                 };
+                let quality = super::WallpaperPerformance::from_json(
+                    &header["quality"],
+                    &header["overrides"],
+                )
+                .capture(kind);
                 Ok((
                     project,
                     super::web_wallpaper::Renderer::for_kind(kind),
                     audio,
+                    quality,
                 ))
             })
             .transpose()?;
         #[cfg(any(windows, target_os = "macos"))]
         let next_capture = web
             .as_ref()
-            .filter(|(path, renderer, _)| {
-                self.web_capture
-                    .as_ref()
-                    .is_none_or(|active| active.project != *path || active.renderer != *renderer)
+            .filter(|(path, renderer, _, quality)| {
+                self.web_capture.as_ref().is_none_or(|active| {
+                    active.project != *path
+                        || active.renderer != *renderer
+                        || active.quality != *quality
+                })
             })
-            .map(|(path, renderer, _)| {
-                super::web_wallpaper::Capture::start(path.clone(), *renderer, Default::default())
+            .map(|(path, renderer, _, quality)| {
+                super::web_wallpaper::Capture::start(
+                    path.clone(),
+                    *renderer,
+                    Default::default(),
+                    *quality,
+                )
             })
             .transpose()?;
         self.effects_patch = None;
@@ -589,9 +602,12 @@ impl Runtime {
         };
         #[cfg(any(windows, target_os = "macos"))]
         if result.is_ok() {
-            if let Some((_, _, audio)) = web {
+            if let Some((_, _, audio, _)) = web {
                 if next_capture.is_some() {
                     self.web_capture = next_capture;
+                    for session in self.sessions.values_mut() {
+                        session.web_frame = 0;
+                    }
                 }
                 if let Some(capture) = &mut self.web_capture {
                     capture.set_audio(audio);
@@ -610,14 +626,16 @@ impl Runtime {
         self.refresh_controlled(script, None)
     }
 
-    pub(super) fn has_live_wallpaper(&self) -> bool {
+    pub(super) fn live_wallpaper_interval(&self) -> Option<Duration> {
         #[cfg(any(windows, target_os = "macos"))]
         {
-            self.web_capture.is_some()
+            self.web_capture
+                .as_ref()
+                .map(|capture| capture.quality.frame_interval())
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            false
+            None
         }
     }
 
