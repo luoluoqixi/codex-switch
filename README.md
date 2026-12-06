@@ -15,6 +15,29 @@
 | Windows x64 | [MSI](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-windows.msi) |
 | macOS（Apple Silicon 和 Intel） | [DMG](https://github.com/luoluoqixi/codex-switch/releases/latest/download/codex-switch-macos.dmg) |
 
+### macOS 首次打开（提示“已损坏”或无法验证开发者）
+
+当前发布流程未使用 Apple Developer ID 签名，也未经过 Apple 公证。首次打开下载的应用时，macOS 可能阻止运行；如果看到“‘Codex Switch.app’已损坏，无法打开。你应该将它移到废纸篓。”等提示，请按以下步骤处理。仅凭此提示无法确认文件是否真的损坏。
+
+如果本地生成的同一个 DMG 可以正常打开，上传 GitHub 后经浏览器下载却无法打开，通常与下载时附加的 `com.apple.quarantine` 隔离标记触发 macOS 安全检查有关。
+
+1. 打开 DMG，将 `Codex Switch.app` 拖入“应用程序”（`/Applications`），再从“应用程序”中启动。
+2. 如果提示无法验证开发者或 Apple 无法检查恶意软件，可在尝试启动后，前往“系统设置 → 隐私与安全性”，找到该应用并点击“仍要打开”（如果显示）。
+3. 如果仍提示“已损坏”，**仅在确认应用来自本仓库的 GitHub Releases 且信任该应用时**，打开“终端”，执行：
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Codex Switch.app"
+   open "/Applications/Codex Switch.app"
+   ```
+
+   第一条命令仅递归移除此应用的下载隔离标记，不会验证或修复文件完整性。若安装在其他位置，请替换两条命令中的路径；路径包含空格，需保留引号。
+
+如果出现 `No such file or directory`，请检查应用是否已复制到上述路径。如果仍无法启动，请删除这份应用并从 Releases 重新下载；再次失败时，请提交 Issue 并附上 macOS 版本、应用版本及完整提示。
+
+Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打开 App](https://support.apple.com/zh-cn/102445)。
+
+### 开始使用
+
 1. 启动后，在“配置管理”中为当前的 `config.toml` 和 `auth.json` 新建一个命名备份。
 2. 选中其他配置，点击切换或双击该项；确认后切换前会自动备份当前文件。
 3. 在“主题”中选择资源库，双击背景或使用应用按钮。主题需要 Codex 的本机调试连接；未连接时，通过本工具打开或重新打开 Codex。
