@@ -753,5 +753,14 @@
   "media.delete_invalid": "文件不属于此库的来源目录、类型不匹配或是链接：{path}",
   "media.delete_title": "删除 {count} 个源文件？",
   "media.delete_detail": "以下源文件将被永久删除，而非仅从列表移除；此操作无法撤销。如果包含正在使用的背景，会先关闭该背景。\n\n{paths}",
-  "media.selected_count": "已选 {count} 项"
+  "media.selected_count": "已选 {count} 项",
+  "media.import_directory_failed": "无法创建默认库目录",
+  "media.import_result": "已导入 {imported} 个文件，跳过 {skipped} 个重复文件",
+  "media.import_failed": "{summary}；{count} 个文件导入失败。\n{detail}",
+  "media.import_unsupported": "请拖入支持的媒体文件，暂不支持文件夹和快捷方式。",
+  "media.import_name_exhausted": "同名文件过多，无法生成新文件名。",
+  "media.importing": "正在导入媒体到默认库…",
+  "media.drop_themes": "将主题 ZIP 或背景图片拖入列表即可导入",
+  "media.drop_images": "将 PNG / JPG / JPEG / WebP / BMP 拖入列表，复制到默认图片库",
+  "media.drop_videos": "将 MP4 / WebM / MKV / MOV / M4V / AVI 拖入列表，复制到默认视频库"
 }

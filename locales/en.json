@@ -753,5 +753,14 @@
   "media.delete_invalid": "The file is outside this library’s sources, has the wrong type, or is a link: {path}",
   "media.delete_title": "Delete {count} source files?",
   "media.delete_detail": "These source files will be permanently deleted, not just removed from the list. This cannot be undone. If the current background is included, it will be turned off first.\n\n{paths}",
-  "media.selected_count": "{count} selected"
+  "media.selected_count": "{count} selected",
+  "media.import_directory_failed": "Could not create the default library directory",
+  "media.import_result": "Imported {imported}; skipped {skipped} duplicate files",
+  "media.import_failed": "{summary}; {count} files failed.\n{detail}",
+  "media.import_unsupported": "Drop supported media files; folders and shortcuts are not supported.",
+  "media.import_name_exhausted": "Too many files have the same name.",
+  "media.importing": "Importing media into the default library…",
+  "media.drop_themes": "Drop theme ZIPs or background images into the list to import",
+  "media.drop_images": "Drop PNG / JPG / JPEG / WebP / BMP files into the list to copy to the default image library",
+  "media.drop_videos": "Drop MP4 / WebM / MKV / MOV / M4V / AVI files into the list to copy to the default video library"
 }

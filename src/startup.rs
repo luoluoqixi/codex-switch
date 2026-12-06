@@ -161,6 +161,46 @@ fn xml(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use windows::{
+        Win32::{
+            Foundation::{HLOCAL, LocalFree},
+            UI::Shell::CommandLineToArgvW,
+        },
+        core::PCWSTR,
+    };
+
+    #[test]
+    fn windows_argument_quoting_preserves_spaces_unicode_and_trailing_slashes() {
+        for path in [
+            r"C:\目录 with spaces\",
+            r"C:\app\program.exe",
+            r#"quote"inside\"#,
+            "",
+        ] {
+            let command: Vec<u16> = format!("app.exe {}", quote_windows(Path::new(path)))
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            unsafe {
+                let mut count = 0;
+                let args = CommandLineToArgvW(PCWSTR(command.as_ptr()), &mut count);
+                assert!(!args.is_null());
+                let actual = if count == 2 {
+                    (*args.add(1)).to_string().unwrap()
+                } else {
+                    String::new()
+                };
+                let _ = LocalFree(Some(HLOCAL(args.cast())));
+                assert_eq!(count, 2);
+                assert_eq!(actual, path);
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn write_plist(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;

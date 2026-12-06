@@ -368,6 +368,10 @@ mod tests {
                         cx.activate(true);
                     })
                     .unwrap();
+                    if std::env::var_os("CODEX_SWITCH_PREVIEW_DROP_TEST").is_some() {
+                        super::super::media_panel::drop_tests::verify_library_drops(owner, handle, cx);
+                        return;
+                    }
                     owner.update(cx, |this, cx| {
                         if let Ok(mode) = std::env::var("CODEX_SWITCH_PREVIEW_AUDIO") {
                             // Layout-only fixture: no renderer, media playback, or real settings.

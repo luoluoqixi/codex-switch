@@ -155,6 +155,7 @@ enum Operation {
     SaveConfig(String, String),
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
+    ImportMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     ThemeEffects(u8, u8, bool),
     GlobalMuted(bool),
     VideoMuted(bool),
@@ -420,7 +421,10 @@ impl Switcher {
         self.video_apply = matches!(operation, Operation::ApplyVideo(_, _, _))
             .then(crate::themes::VideoApply::default);
         let video_apply = self.video_apply.clone();
-        if matches!(operation, Operation::Refresh | Operation::DeleteMedia(_, _)) {
+        if matches!(
+            operation,
+            Operation::Refresh | Operation::DeleteMedia(_, _) | Operation::ImportMedia(_, _)
+        ) {
             self.invalidate_media();
         }
         // A quick switch/off/delete must not discard a just-adjusted slider value.
@@ -447,6 +451,7 @@ impl Switcher {
                 | Operation::ApplyVideo(_, _, _)
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
+                | Operation::ImportMedia(_, _)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
@@ -509,6 +514,7 @@ impl Switcher {
             }
             Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
+            Operation::ImportMedia(_, _) => crate::tr!("media.importing").into(),
             Operation::ThemeEffects(_, _, _) => {
                 crate::tr!("view.adjusting_theme_transparency").into()
             }
@@ -537,6 +543,7 @@ impl Switcher {
                 | Operation::ApplyVideo(_, _, _)
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
+                | Operation::ImportMedia(_, _)
                 | Operation::ThemeEffects(_, _, _)
                 | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
@@ -708,6 +715,19 @@ impl Switcher {
                         ..Default::default()
                     })
                 }
+                Operation::ImportMedia(mode, paths) => crate::media_library::import::import_files(
+                    mode,
+                    if mode == crate::media_library::MediaMode::Images {
+                        &image_directory
+                    } else {
+                        &video_directory
+                    },
+                    &paths,
+                )
+                .map(|message| Outcome {
+                    message,
+                    ..Default::default()
+                }),
                 Operation::ImportThemes(paths) => theme_service
                     .import_files(&theme_directory, &paths)
                     .map(|message| Outcome {

@@ -24,6 +24,8 @@ impl Switcher {
         let view = cx.entity().downgrade();
         move |bounds, window, cx| {
             let Some(bounds) = bounds.first() else { return };
+            #[cfg(test)]
+            crate::view::media_panel::drop_tests::record_viewport(*bounds);
             let Some(owner) = view.upgrade() else { return };
             let width_rem = bounds.size.width / window.rem_size();
             let columns = grid_columns(width_rem, owner.read(cx).theme_ui.view.grid_width());

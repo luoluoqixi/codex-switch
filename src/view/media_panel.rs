@@ -8,6 +8,8 @@ use gpui_kit::component::{
 };
 use std::path::Path;
 mod adjustment;
+#[cfg(test)]
+pub(super) mod drop_tests;
 mod selection;
 mod sources;
 
@@ -197,6 +199,48 @@ impl Switcher {
             Ok(operation) => self.run_with_origin(operation, None, cx),
             Err(error) => self.report_shell_error(format!("{error:#}"), cx),
         }
+    }
+
+    pub(super) fn import_dropped_files(
+        &mut self,
+        files: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() || !self.loaded {
+            return;
+        }
+        let mode = self.theme_ui.media.mode;
+        let paths = files.paths().to_vec();
+        if paths.is_empty() {
+            return;
+        }
+        let operation = match mode {
+            MediaMode::Themes => Operation::ImportThemes(paths),
+            MediaMode::Images | MediaMode::Videos => {
+                if self.theme_ui.media.busy {
+                    return;
+                }
+                self.theme_ui.media.set_source_filter(mode, None);
+                Operation::ImportMedia(mode, paths)
+            }
+            MediaMode::WallpaperEngine => return,
+        };
+        self.run(operation, window, cx);
+    }
+
+    pub(super) fn render_drop_hint(&self, mode: MediaMode, cx: &App) -> Div {
+        div()
+            .px_3()
+            .pb_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(match mode {
+                MediaMode::Themes => crate::tr!("media.drop_themes"),
+                MediaMode::Images => crate::tr!("media.drop_images"),
+                MediaMode::Videos => crate::tr!("media.drop_videos"),
+                MediaMode::WallpaperEngine => "",
+            })
     }
 
     pub(super) fn clear_workshop_preview_hover(&mut self) {
@@ -1100,6 +1144,7 @@ impl Switcher {
                             .then(|| self.render_thumbnail_cache_button(cx)),
                     ),
             )
+            .children((mode != MediaMode::WallpaperEngine).then(|| self.render_drop_hint(mode, cx)))
             .children((!error.is_empty()).then(|| {
                 let detail = error.clone();
                 div()
@@ -1124,6 +1169,22 @@ impl Switcher {
                     .track_focus(&self.theme_focus)
                     .key_context("Themes")
                     .on_children_prepainted(self.theme_grid_observer(cx))
+                    .id("media-drop-target")
+                    .can_drop(move |value, _, _| {
+                        !disabled
+                            && mode != MediaMode::WallpaperEngine
+                            && value.is::<ExternalPaths>()
+                    })
+                    .drag_over::<ExternalPaths>(move |style, _, _, cx| {
+                        if !disabled && mode != MediaMode::WallpaperEngine {
+                            style.bg(cx.theme().muted)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                        this.import_dropped_files(files, window, cx)
+                    }))
                     .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| {
                         this.media_move(-(this.theme_columns() as isize), cx)
                     }))

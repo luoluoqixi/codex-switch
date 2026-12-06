@@ -1,5 +1,6 @@
 //! Local media discovery and preferences. No playback or process control lives here.
 use crate::themes::ThemePreview;
+pub(crate) mod import;
 mod video_metadata;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
