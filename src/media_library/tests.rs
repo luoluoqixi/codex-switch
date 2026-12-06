@@ -536,3 +536,130 @@ fn configured_workshop_default_replaces_discovery_and_is_exposed_for_management(
         assert!(snapshot.sources(MediaMode::WallpaperEngine).is_empty());
     }
 }
+
+#[test]
+fn wallpaper_machine_library_discovers_all_types_and_named_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = wallpaper_machine_library(temp.path());
+    for (id, kind, declared, actual) in [
+        ("starter-aurora", "video", "Aurora.mp4", "Aurora.mp4"),
+        ("3326873240", "scene", "scene.json", "scene.pkg"),
+        ("web-wallpaper", "web", "index.html", "index.html"),
+    ] {
+        let project = root.join(id);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(actual), b"wallpaper").unwrap();
+        fs::write(project.join("preview.gif"), b"preview").unwrap();
+        fs::write(
+            project.join("project.json"),
+            serde_json::to_vec(&json!({
+                "title": id, "type": kind, "file": declared, "preview": "preview.gif"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    fs::write(root.join(".starter-installed"), b"marker").unwrap();
+    fs::create_dir(root.join("incomplete-project")).unwrap();
+    let library = MediaLibrary::new(temp.path().join("preferences.json"));
+    library
+        .set_source(MediaMode::WallpaperEngine, root.clone(), true)
+        .unwrap();
+    let snapshot = library.scan("", "", root.to_str().unwrap()).unwrap();
+    assert_eq!(
+        snapshot.default_sources(MediaMode::WallpaperEngine),
+        std::slice::from_ref(&root)
+    );
+    assert!(snapshot.warnings(MediaMode::WallpaperEngine).is_empty());
+    // A configured library and an additional source may refer to the same root.
+    assert_eq!(snapshot.wallpapers.len(), 3);
+    for kind in ["video", "web", "scene"] {
+        let entry = snapshot
+            .wallpapers
+            .iter()
+            .find(|entry| entry.kind == kind)
+            .unwrap();
+        assert!(entry.preview.is_some());
+        assert_eq!(
+            entry.can_apply(MediaMode::WallpaperEngine),
+            kind == "video" || cfg!(windows)
+        );
+        if kind == "video" {
+            assert_eq!(entry.name, "starter-aurora");
+            assert_eq!(
+                entry.playback_path(MediaMode::WallpaperEngine).unwrap(),
+                fs::canonicalize(root.join("starter-aurora/Aurora.mp4")).unwrap()
+            );
+        }
+    }
+    // An empty manually selected project collection remains the selected root.
+    let empty = temp.path().join("My empty library");
+    fs::create_dir(&empty).unwrap();
+    assert_eq!(workshop_directory(&empty), empty);
+}
+
+#[cfg(unix)]
+#[test]
+fn named_wallpaper_projects_cannot_escape_the_library_or_follow_symlinks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = wallpaper_machine_library(temp.path());
+    let outside = temp.path().join("outside.mp4");
+    fs::write(&outside, b"video").unwrap();
+    for (name, file) in [
+        ("escaped-project", "../../../../outside.mp4"),
+        ("linked-media", "video.mp4"),
+    ] {
+        let project = root.join(name);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("project.json"),
+            serde_json::to_vec(&json!({"type":"video", "file":file})).unwrap(),
+        )
+        .unwrap();
+        if name == "linked-media" {
+            std::os::unix::fs::symlink(&outside, project.join(file)).unwrap();
+        }
+    }
+    let external_project = temp.path().join("external-project");
+    fs::create_dir(&external_project).unwrap();
+    fs::write(external_project.join("video.mp4"), b"video").unwrap();
+    fs::write(
+        external_project.join("project.json"),
+        br#"{"type":"video","file":"video.mp4"}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(external_project, root.join("linked-project")).unwrap();
+    let mut warnings = Vec::new();
+    assert!(scan_wallpapers(&[root], &mut warnings).is_empty());
+    assert_eq!(warnings.len(), 2);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "reads the locally installed Wallpaper Machine library"]
+fn installed_wallpaper_machine_library_smoke_test() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = wallpaper_machine_library(&home);
+    assert!(root.is_dir());
+    assert!(default_wallpaper_libraries().contains(&root));
+    let temp = tempfile::tempdir().unwrap();
+    let library = MediaLibrary::new(temp.path().join("preferences.json"));
+    let snapshot = library.scan("", "", "").unwrap();
+    let projects: Vec<_> = snapshot
+        .wallpapers
+        .iter()
+        .filter(|entry| entry.path.starts_with(fs::canonicalize(&root).unwrap()))
+        .collect();
+    for kind in ["video", "web", "scene"] {
+        let count = projects.iter().filter(|entry| entry.kind == kind).count();
+        println!("Wallpaper Machine {kind}: {count}");
+        assert!(count > 0, "Missing {kind} projects");
+    }
+    assert!(projects.iter().any(|entry| {
+        entry
+            .path
+            .file_name()
+            .is_some_and(|name| name == "starter-aurora")
+    }));
+    assert!(snapshot.warnings(MediaMode::WallpaperEngine).is_empty());
+}

@@ -333,7 +333,17 @@ impl SourceManager {
         } else {
             SourceTarget::Additional(path.expect("additional source has a path").to_owned())
         };
-        let label = path.map_or_else(|| crate::tr!("media.auto_steam").to_owned(), display_path);
+        let label = path.map_or_else(
+            || {
+                if cfg!(target_os = "macos") {
+                    crate::tr!("media.auto_wallpaper_macos")
+                } else {
+                    crate::tr!("media.auto_steam")
+                }
+                .to_owned()
+            },
+            display_path,
+        );
         let id: ElementId = SharedString::from(format!("source:{default}:{label}")).into();
         div()
             .id(id.clone())

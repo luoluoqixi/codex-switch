@@ -38,7 +38,7 @@ The theme page contains four libraries:
 | Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
 | Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects; supports Video, plus Web and Scene on Windows | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
+| Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, plus Web and Scene on Windows | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
 
 <img src="./docs/themes-en.png" alt="Theme library grid and background effect controls" width="1000" />
 
@@ -60,9 +60,13 @@ The theme page contains four libraries:
 
 ### Manage sources
 
-Images and Videos default to `ThemeImages` and `ThemeVideos`. Change their default locations in Settings or Manage sources. Each library can also add, remove, change, and open additional source folders. The default source can be changed but not removed. Scans include subfolders and deduplicate overlapping sources.
+Themes, Images, and Videos default to `Themes`, `ThemeImages`, and `ThemeVideos` under `~/.codex-switch/`. Change their default locations in Settings; Images and Videos also offer Manage sources to add, remove, change, and open additional source folders. The default source can be changed but not removed. Scans include subfolders and deduplicate overlapping sources.
 
-Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources.
+Windows also scans the same folder names beside the executable as read-only sources. macOS retains read-only access to the legacy folders under `~/Library/Application Support/Codex Switch/`, but does not automatically scan beside the executable. Existing files do not need to be moved. Changes to an active theme that cannot be written can be applied temporarily until switching themes or exiting.
+
+Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. macOS also reads `~/Library/Application Support/WallpaperMachine/Library` automatically. You can set a default theme library folder or add sources. Discovery supports video, web, scene, and project folders with nonnumeric names. macOS currently applies video; web and scene rendering will be added later.
+
+On macOS, “Open Wallpaper Engine” discovers and launches Wallpaper Machine. If it is not installed, an in-app dialog provides a download link. The optional Wallpaper Engine application path overrides automatic app discovery only for this launch button, independently of the theme library folder.
 
 ### Wallpaper Engine Web and Scene
 
@@ -104,8 +108,7 @@ On first launch, Chinese system locales use Simplified Chinese; other locales us
 | --- | --- |
 | Current Codex configuration | `~/.codex/config.toml` and `~/.codex/auth.json` |
 | Backups, settings, and state | `backups/` under the configuration directory, including `settings.json`, `theme-state.json`, `theme-view.json`, `media-library.json`, and `window-state.json` |
-| Windows resource libraries | `Themes/`, `ThemeImages/`, and `ThemeVideos/` beside the executable |
-| macOS .app resource libraries | The same folder names under `~/Library/Application Support/Codex Switch/` |
+| Resource libraries (Windows and macOS) | `Themes/`, `ThemeImages/`, and `ThemeVideos/` under `~/.codex-switch/` |
 | Windows thumbnail cache | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
 | macOS thumbnail cache | `~/Library/Caches/codex-switch/thumbnails/` |
 

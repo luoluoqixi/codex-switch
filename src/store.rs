@@ -78,6 +78,7 @@ pub(crate) struct Settings {
     pub theme_image_directory: String,
     pub theme_video_directory: String,
     pub wallpaper_engine_directory: String,
+    pub wallpaper_engine_app_path: String,
     pub wallpaper_preview_hover_only: bool,
     pub launch_at_login: bool,
     pub launch_hidden_to_tray: bool,
@@ -99,6 +100,7 @@ impl Default for Settings {
             theme_image_directory: String::new(),
             theme_video_directory: String::new(),
             wallpaper_engine_directory: String::new(),
+            wallpaper_engine_app_path: String::new(),
             wallpaper_preview_hover_only: false,
             launch_at_login: false,
             launch_hidden_to_tray: false,
@@ -157,6 +159,10 @@ impl Settings {
         object.insert(
             "wallpaperEngineDirectory".into(),
             json!(self.wallpaper_engine_directory),
+        );
+        object.insert(
+            "wallpaperEngineAppPath".into(),
+            json!(self.wallpaper_engine_app_path),
         );
         object.insert(
             "wallpaperPreviewHoverOnly".into(),
@@ -714,6 +720,10 @@ impl Store {
             wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"]
                 .as_bool()
                 .unwrap_or(false),
+            wallpaper_engine_app_path: value["wallpaperEngineAppPath"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
             launch_at_login: value["launchAtLogin"].as_bool().unwrap_or(false),
             launch_hidden_to_tray: value["launchHiddenToTray"].as_bool().unwrap_or(false),
             exit_on_close: value["exitOnClose"].as_bool().unwrap_or(false),
@@ -743,6 +753,7 @@ impl Store {
             crate::tr!("store.the_backup_retention_limit_must_be_between_1_and")
         );
         crate::desktop::validate_paths(&settings.app_paths())?;
+        crate::desktop::wallpaper::validate_path(&settings.wallpaper_engine_app_path)?;
         let _lock = self.lock()?;
         // Keep unknown keys so future global settings can evolve independently.
         let path = self.backups().join("settings.json");
@@ -1563,6 +1574,13 @@ mod tests {
         let path = store.backups().join("settings.json");
         fs::write(&path, r#"{"maxVersions":10}"#).unwrap();
         assert!(!store.settings().unwrap().wallpaper_preview_hover_only);
+        assert!(
+            store
+                .settings()
+                .unwrap()
+                .wallpaper_engine_app_path
+                .is_empty()
+        );
         assert_eq!(store.appearance().unwrap(), Appearance::System);
         for (effects, appearance) in [
             (AnimationEffects::Enabled, Appearance::Dark),
@@ -1581,6 +1599,7 @@ mod tests {
                 theme_image_directory: "D:/Pictures".into(),
                 theme_video_directory: "D:/Videos".into(),
                 wallpaper_engine_directory: "D:/SteamLibrary".into(),
+                wallpaper_engine_app_path: "D:/Apps/wallpaper64.exe".into(),
                 wallpaper_preview_hover_only: true,
                 launch_at_login: true,
                 launch_hidden_to_tray: true,
@@ -1620,6 +1639,10 @@ mod tests {
                 settings.wallpaper_engine_directory
             );
             assert!(loaded.wallpaper_preview_hover_only);
+            assert_eq!(
+                loaded.wallpaper_engine_app_path,
+                settings.wallpaper_engine_app_path
+            );
             assert!(loaded.launch_at_login);
             assert!(loaded.launch_hidden_to_tray);
             assert!(loaded.exit_on_close);

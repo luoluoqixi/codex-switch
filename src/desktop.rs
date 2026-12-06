@@ -1,4 +1,5 @@
 //! Desktop application discovery and lifecycle. All subprocesses run off the UI thread.
+pub(crate) mod wallpaper;
 use anyhow::{Context, Result, bail};
 use std::{
     path::{Path, PathBuf},

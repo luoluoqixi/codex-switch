@@ -20,6 +20,13 @@ enum SettingsTab {
     Cache,
 }
 
+#[derive(Clone, Copy)]
+enum SettingsPath {
+    ThemeDirectory,
+    ChatGptApp,
+    WallpaperApp,
+}
+
 impl SettingsTab {
     const ALL: [Self; 5] = [
         Self::General,
@@ -59,6 +66,7 @@ pub(super) struct SettingsForm {
     pub(super) image_directory: Entity<InputState>,
     pub(super) video_directory: Entity<InputState>,
     wallpaper_directory: Entity<InputState>,
+    wallpaper_app_path: Entity<InputState>,
     wallpaper_preview_hover_only: bool,
     launch_at_login: bool,
     launch_hidden_to_tray: bool,
@@ -100,6 +108,9 @@ impl SettingsForm {
             }),
             wallpaper_directory: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.wallpaper_engine_directory)
+            }),
+            wallpaper_app_path: cx.new(|cx| {
+                InputState::new(window, cx).default_value(settings.wallpaper_engine_app_path)
             }),
             wallpaper_preview_hover_only: settings.wallpaper_preview_hover_only,
             version_limit: cx.new(|cx| {
@@ -290,6 +301,13 @@ impl AuxiliaryWindow {
                         .trim_matches('"')
                         .to_string(),
                     wallpaper_preview_hover_only: form.wallpaper_preview_hover_only,
+                    wallpaper_engine_app_path: form
+                        .wallpaper_app_path
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
                     chatgpt_app_path,
                     theme_directory: form
                         .theme_directory
@@ -317,7 +335,7 @@ impl AuxiliaryWindow {
 
     fn choose_settings_path(
         &mut self,
-        theme_directory: bool,
+        target: SettingsPath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -334,6 +352,7 @@ impl AuxiliaryWindow {
         cx.defer(move |cx| {
             // .app bundles are selectable as files in NSOpenPanel; selecting a
             // parent folder is deliberately not accepted by path validation.
+            let theme_directory = matches!(target, SettingsPath::ThemeDirectory);
             let receiver = cx.prompt_for_paths(PathPromptOptions {
                 files: !theme_directory,
                 directories: theme_directory,
@@ -341,6 +360,8 @@ impl AuxiliaryWindow {
                 prompt: Some(
                     if theme_directory {
                         crate::tr!("settings_window.choose_theme_directory")
+                    } else if matches!(target, SettingsPath::WallpaperApp) {
+                        crate::tr!("media.choose_wallpaper_app")
                     } else if cfg!(target_os = "macos") {
                         crate::tr!("settings_window.choose_chatgpt_app")
                     } else {
@@ -362,19 +383,19 @@ impl AuxiliaryWindow {
                                 Ok(Ok(Some(paths))) => {
                                     if let Some(path) = paths.first() {
                                         let text = path.to_string_lossy().to_string();
-                                        match if theme_directory {
-                                            Ok(())
-                                        } else {
-                                            desktop::validate_paths(std::slice::from_ref(&text))
+                                        match match target {
+                                            SettingsPath::ThemeDirectory => Ok(()),
+                                            SettingsPath::ChatGptApp => desktop::validate_paths(std::slice::from_ref(&text)),
+                                            SettingsPath::WallpaperApp => desktop::wallpaper::validate_path(&text),
                                         } {
                                             Ok(()) => {
                                                 if let WindowContent::Settings(form) =
                                                     &child.content
                                                 {
-                                                    let input = if theme_directory {
-                                                        &form.theme_directory
-                                                    } else {
-                                                        &form.app_path
+                                                    let input = match target {
+                                                        SettingsPath::ThemeDirectory => &form.theme_directory,
+                                                        SettingsPath::ChatGptApp => &form.app_path,
+                                                        SettingsPath::WallpaperApp => &form.wallpaper_app_path,
                                                     };
                                                     input.update(cx, |input, cx| {
                                                         input.set_value(text, window, cx)
@@ -747,7 +768,7 @@ impl AuxiliaryWindow {
                         .flex_1().min_w_0().aria_label(crate::tr!("settings_window.chatgpt_app_path_leave_blank_to_detect_automatically")).disabled(busy))
                     .child(Button::new("choose-chatgpt-app").outline().icon(IconName::FolderOpen)
                         .label(crate::tr!("settings_window.choose")).disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.choose_settings_path(false, window, cx)))))
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_settings_path(SettingsPath::ChatGptApp, window, cx)))))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(if cfg!(target_os = "macos") { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_app") } else { crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe") }))
     }
@@ -770,7 +791,11 @@ impl AuxiliaryWindow {
                     let value = input.read(cx).value().to_string();
                     let uses_default = value.trim().trim_matches('"').is_empty();
                     let help = if mode == MediaMode::WallpaperEngine {
-                        Some(crate::tr!("media.wallpaper_directory_help").into())
+                        Some(if cfg!(target_os = "macos") {
+                            crate::tr!("media.wallpaper_directory_help_macos")
+                        } else {
+                            crate::tr!("media.wallpaper_directory_help")
+                        }.into())
                     } else if uses_default {
                         settings_library_directory(mode, "").ok().map(|path| {
                             crate::tr!("settings_window.default_library_path"; path = path.display())
@@ -786,7 +811,7 @@ impl AuxiliaryWindow {
                                 .icon(IconName::FolderOpen).label(crate::tr!("settings_window.choose")).disabled(busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if mode == MediaMode::Themes {
-                                        this.choose_settings_path(true, window, cx);
+                                        this.choose_settings_path(SettingsPath::ThemeDirectory, window, cx);
                                     } else {
                                         this.choose_media_directory(mode, window, cx);
                                     }
@@ -800,6 +825,22 @@ impl AuxiliaryWindow {
                             })))
                         .children(help.map(|help| div().text_xs().text_color(cx.theme().muted_foreground).child(help)))
                 }))
+                .child(div().flex().flex_col().gap_2()
+                    .child(div().text_sm().child(crate::tr!("media.wallpaper_app_path")))
+                    .child(div().flex().items_center().gap_2()
+                        .child(Input::new(&form.wallpaper_app_path).id("wallpaper-app-path")
+                            .flex_1().min_w_0().aria_label(crate::tr!("media.wallpaper_app_path")).disabled(busy))
+                        .child(Button::new("choose-wallpaper-app-path").outline()
+                            .icon(IconName::FolderOpen).label(crate::tr!("settings_window.choose")).disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_settings_path(SettingsPath::WallpaperApp, window, cx);
+                            }))))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .child(if cfg!(target_os = "macos") {
+                            crate::tr!("media.wallpaper_app_path_help_macos")
+                        } else {
+                            crate::tr!("media.wallpaper_app_path_help")
+                        })))
                 .child(Checkbox::new("wallpaper-preview-hover-only")
                     .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
                     .checked(form.wallpaper_preview_hover_only)

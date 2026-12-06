@@ -370,7 +370,7 @@ impl MediaLibrary {
         wallpaper_root: &str,
     ) -> Result<MediaSnapshot> {
         let roots = if wallpaper_root.trim().is_empty() {
-            steam_paths()
+            default_wallpaper_libraries()
         } else {
             vec![std::path::absolute(
                 wallpaper_root.trim().trim_matches('"'),
@@ -696,6 +696,21 @@ fn steam_paths() -> Vec<PathBuf> {
     }
     paths
 }
+fn default_wallpaper_libraries() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut paths = steam_paths();
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.insert(0, wallpaper_machine_library(Path::new(&home)));
+    }
+    paths
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn wallpaper_machine_library(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/WallpaperMachine/Library")
+}
+
 fn library_paths(source: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths: Vec<_> = source.to_vec();
     for root in source {
@@ -753,9 +768,6 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
         for item in items.flatten() {
             let path = item.path();
             let id = item.file_name().to_string_lossy().into_owned();
-            if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
             let result = (|| -> Result<Option<MediaEntry>> {
                 let meta = fs::symlink_metadata(&path)?;
                 if !meta.is_dir() || is_link(&meta) {
@@ -845,10 +857,19 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
     entries
 }
 fn workshop_directory(library: &Path) -> PathBuf {
+    let workshop = library.join("steamapps/workshop/content/431960");
     if library.file_name().is_some_and(|n| n == "431960") {
-        library.to_owned()
+        return library.to_owned();
+    }
+    // Steam roots contain steamapps; Wallpaper Machine and manually selected
+    // project collections store project directories immediately below the root.
+    if workshop.is_dir()
+        || library.join("steamapps").is_dir()
+        || library.file_name().is_some_and(|name| name == "Steam")
+    {
+        workshop
     } else {
-        library.join("steamapps/workshop/content/431960")
+        library.to_owned()
     }
 }
 /// Resolve the project's declared video again at application time. Never play

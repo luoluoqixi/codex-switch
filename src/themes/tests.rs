@@ -1,6 +1,25 @@
 use super::*;
 use zip::write::SimpleFileOptions;
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn executable_adjacent_compatibility_sources_are_windows_only() {
+    let executable = std::env::current_exe().unwrap();
+    let legacy = tempfile::Builder::new()
+        .prefix("codex-switch-legacy-test-")
+        .tempdir_in(executable.parent().unwrap())
+        .unwrap();
+    let primary = tempfile::tempdir().unwrap();
+    let folder = legacy.path().file_name().unwrap().to_str().unwrap();
+    let roots = compatibility_roots(folder, primary.path());
+
+    assert_eq!(
+        roots.iter().any(|root| root == legacy.path()),
+        cfg!(windows),
+        "Only Windows should automatically scan executable-adjacent sources"
+    );
+}
+
 #[test]
 fn theme_scan_refreshes_preview_when_only_the_background_changes() {
     let temp = tempfile::tempdir().unwrap();

@@ -36,7 +36,7 @@ impl WindowKind {
 
 pub(super) enum WindowContent {
     Editor(ConfigEditor),
-    Settings(SettingsForm),
+    Settings(Box<SettingsForm>),
     Versions(VersionHistory),
     NewBackup(BackupForm),
     About,
@@ -276,7 +276,7 @@ impl AuxiliaryWindow {
                 WindowContent::Editor(ConfigEditor::new(config.unwrap_or_default(), window, cx))
             }
             WindowKind::Settings => {
-                WindowContent::Settings(SettingsForm::new(settings, window, cx))
+                WindowContent::Settings(Box::new(SettingsForm::new(settings, window, cx)))
             }
             WindowKind::Versions(name) => {
                 WindowContent::Versions(VersionHistory::new(name.clone()))

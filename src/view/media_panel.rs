@@ -1,5 +1,6 @@
 use super::*;
 use crate::media_library::{MediaEntry, MediaLibrary, MediaMode, MediaSnapshot};
+use gpui_kit::base::Link;
 use gpui_kit::component::{
     WindowExt,
     dialog::DialogButtonProps,
@@ -691,40 +692,64 @@ impl Switcher {
         if self.operation_pending() || self.prompt_open || window.has_active_dialog(cx) {
             return;
         }
-        #[cfg(windows)]
-        {
-            use anyhow::Context as _;
-            let job = cx.background_spawn(async {
-                let path = crate::media_library::wallpaper_engine_executable()
-                    .context(crate::tr!("media.wallpaper_engine_not_installed"))?;
-                let mut command = std::process::Command::new(&path);
-                if let Some(directory) = path.parent() {
-                    command.current_dir(directory);
+        let configured = self.snapshot.settings.wallpaper_engine_app_path.clone();
+        self.prompt_open = true;
+        cx.notify();
+        let job =
+            cx.background_spawn(async move { crate::desktop::wallpaper::launch(&configured) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.prompt_open = false;
+                match result {
+                    Ok(crate::desktop::wallpaper::LaunchOutcome::Opened) => {}
+                    Ok(crate::desktop::wallpaper::LaunchOutcome::NotInstalled) => {
+                        this.show_wallpaper_engine_missing(window, cx);
+                    }
+                    Err(error) => this.report_shell_error(format!("{error:#}"), cx),
                 }
-                command
-                    .spawn()
-                    .context(crate::tr!("media.wallpaper_engine_launch_failed"))?;
-                Ok::<_, anyhow::Error>(())
+                cx.notify();
             });
-            cx.spawn(async move |this, cx| {
-                if let Err(error) = job.await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.report_shell_error(format!("{error:#}"), cx);
-                    });
-                }
-            })
-            .detach();
-        }
-        #[cfg(not(windows))]
-        window.open_alert_dialog(cx, |alert, _, _| {
+        })
+        .detach();
+    }
+
+    fn show_wallpaper_engine_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_open = true;
+        let owner = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let owner = owner.clone();
             alert
                 .title(crate::tr!("media.wallpaper_engine_unavailable_title"))
                 .description(if cfg!(target_os = "macos") {
                     crate::tr!("media.wallpaper_engine_unavailable_macos")
+                } else if cfg!(windows) {
+                    crate::tr!("media.wallpaper_engine_not_installed")
                 } else {
                     crate::tr!("media.wallpaper_engine_unavailable_platform")
                 })
+                .children(cfg!(target_os = "macos").then(|| {
+                    Link::new("wallpaper-machine-download")
+                        .href("https://www.wallpapermachine.app/")
+                        .open_with(|url, _, _, cx| cx.open_url(url))
+                        .accessibility_label(crate::tr!("media.download_wallpaper_machine"))
+                        .text_color(cx.theme().link)
+                        .text_decoration_1()
+                        .cursor_pointer()
+                        .rounded_sm()
+                        .px_1()
+                        .py_1()
+                        .hover(|style| style.bg(cx.theme().muted))
+                        .focus_visible(|style| style.bg(cx.theme().muted))
+                        .child(crate::tr!("media.download_wallpaper_machine"))
+                }))
                 .button_props(DialogButtonProps::default().ok_text(crate::tr!("theme_controls.ok")))
+                .on_close(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.prompt_open = false;
+                        cx.notify();
+                    });
+                })
         });
     }
 
@@ -1307,7 +1332,11 @@ impl Switcher {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(if mode == MediaMode::WallpaperEngine {
-                                        crate::tr!("media.steam_help")
+                                        if cfg!(target_os = "macos") {
+                                            crate::tr!("media.wallpaper_library_help_macos")
+                                        } else {
+                                            crate::tr!("media.steam_help")
+                                        }
                                     } else {
                                         crate::tr!("media.empty_help")
                                     })

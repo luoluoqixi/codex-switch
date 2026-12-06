@@ -1021,6 +1021,7 @@ pub(crate) fn resource_directory(folder: &str, configured: &str) -> Result<PathB
 
 pub(crate) fn compatibility_roots(folder: &str, primary: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
+    #[cfg(windows)]
     if let Ok(executable) = std::env::current_exe()
         && let Some(parent) = executable.parent()
     {

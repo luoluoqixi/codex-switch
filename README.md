@@ -38,7 +38,7 @@
 | 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
 | 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
 | 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
-| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；支持 Video，Windows 还支持 Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
+| Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；支持 Video，Windows 还支持 Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
 
 <img src="./docs/themes-zh.png" alt="主题库宫格视图与背景效果控件" width="1000" />
 
@@ -62,9 +62,11 @@
 
 主题、图片和视频默认读取 `~/.codex-switch/` 下的 `Themes`、`ThemeImages` 和 `ThemeVideos`。可在设置中查看、打开或更改默认路径，也可在图片库和视频库的“来源管理…”中添加、移除、更改或打开额外目录。默认来源不可移除。目录递归扫描，重叠来源中的文件只显示一次。
 
-程序旁的同名目录及旧版 macOS 资源目录仍会作为只读来源扫描，无需搬动已有文件。正在使用的主题如果无法写入改动，可以临时应用，切换主题或退出后失效。
+Windows 程序旁的同名目录及 macOS 旧版 `~/Library/Application Support/Codex Switch/` 下的资源目录仍会作为只读来源扫描，无需搬动已有文件。macOS 不自动扫描程序旁的目录。正在使用的主题如果无法写入改动，可以临时应用，切换主题或退出后失效。
 
-Wallpaper Engine 会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目。也可指定默认 Steam 库／`431960` 目录，或添加额外来源。
+Wallpaper Engine 主题库会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目；macOS 还会自动读取 `~/Library/Application Support/WallpaperMachine/Library`。可单独配置主题库默认目录，或添加额外来源；支持识别 video、web、scene 和非数字名称的项目文件夹。macOS 当前可应用 video，web、scene 的渲染待后续接入。
+
+macOS 的“打开 Wallpaper Engine”会自动发现并启动 Wallpaper Machine；未安装时，会在应用内提示并提供下载链接。设置中的“Wallpaper Engine 程序路径”可覆盖自动发现，仅影响此启动按钮，与主题库目录独立。
 
 ### Wallpaper Engine 的 Web 与 Scene
 
