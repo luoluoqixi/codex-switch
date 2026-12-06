@@ -477,6 +477,19 @@ impl AuxiliaryWindow {
             .flex_shrink_0()
             .border_t_1()
             .border_color(cx.theme().border)
+            // AppKit sheets hide the native traffic lights, so Settings needs
+            // an explicit dismiss action alongside Save, like the media editors.
+            .children(
+                (cfg!(target_os = "macos") && self.kind.is_modal()).then(|| {
+                    Button::new("close-settings")
+                        .outline()
+                        .label(crate::tr!("desktop.close"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_close(false, window, cx);
+                        }))
+                }),
+            )
             .children(pending.then(|| {
                 Button::new("continue-editing")
                     .label(crate::tr!("auxiliary_window.keep_editing"))
