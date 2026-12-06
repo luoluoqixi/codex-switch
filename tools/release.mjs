@@ -46,6 +46,41 @@ function runGit(directory, ...args) {
   return execFileSync('git', args, { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 }
 
+function requireCleanBranch(git) {
+  if (!git('branch', '--show-current').trim()) {
+    throw new Error('Check out a branch before preparing a release.');
+  }
+  if (git('status', '--porcelain', '--untracked-files=all').trim()) {
+    throw new Error('Commit or stash existing changes before preparing a release.');
+  }
+}
+
+function pushCommand(tag) {
+  return 'git push --atomic origin HEAD refs/tags/' + tag;
+}
+
+export function retagRelease(version, directory = root, git = runGit.bind(null, directory)) {
+  const tag = 'v' + version;
+  checkTag(tag, directory);
+  requireCleanBranch(git);
+
+  const ref = 'refs/tags/' + tag;
+  const previous = git('tag', '--list', '--format=%(objectname)', tag).trim();
+  if (previous) git('tag', '-d', tag);
+  try {
+    git('tag', '-a', tag, '-m', 'Release ' + tag, 'HEAD');
+  } catch (error) {
+    if (!previous) throw error;
+    try {
+      git('update-ref', ref, previous, '');
+    } catch (restoreError) {
+      throw new Error('Could not recreate ' + tag + ' or restore it to ' + previous + '.', { cause: restoreError });
+    }
+    throw new Error('Could not recreate ' + tag + '; the original tag was restored.', { cause: error });
+  }
+  return pushCommand(tag);
+}
+
 export function prepareRelease(version, directory = root, git = runGit.bind(null, directory)) {
   const next = versionParts(version);
   const files = readVersions(directory);
@@ -54,12 +89,7 @@ export function prepareRelease(version, directory = root, git = runGit.bind(null
   if (firstChange === -1 || next[firstChange] < previous[firstChange]) {
     throw new Error('Version must be greater than ' + files[0].version + '.');
   }
-  if (!git('branch', '--show-current').trim()) {
-    throw new Error('Check out a branch before preparing a release.');
-  }
-  if (git('status', '--porcelain', '--untracked-files=all').trim()) {
-    throw new Error('Commit or stash existing changes before preparing a release.');
-  }
+  requireCleanBranch(git);
   const tag = 'v' + version;
   if (git('tag', '--list', tag).trim()) throw new Error('Tag already exists: ' + tag);
 
@@ -72,7 +102,7 @@ export function prepareRelease(version, directory = root, git = runGit.bind(null
   } catch (error) {
     throw new Error('The release commit was created, but tagging failed. Fix the Git error and tag that commit as ' + tag + '.', { cause: error });
   }
-  return 'git push --atomic origin HEAD refs/tags/' + tag;
+  return pushCommand(tag);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -81,12 +111,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (args.length === 2 && args[0] === '--check-tag') {
       checkTag(args[1]);
       console.log('Version files match ' + args[1] + '.');
-    } else if (args.length === 1 && args[0] !== '--help' && args[0] !== '-h') {
+    } else if (args.length === 2 && args[0] === '--retag') {
+      const command = retagRelease(args[1]);
+      console.log('Local tag recreated at HEAD. Delete the old remote tag manually before running:\n' + command);
+    } else if (args.length === 1 && !args[0].startsWith('-')) {
       const command = prepareRelease(args[0]);
       console.log('Version committed and tagged locally. To publish:\n' + command);
     } else {
       console.log('Usage: node tools/release.mjs MAJOR.MINOR.PATCH');
-      if (args.length > 1) process.exitCode = 1;
+      console.log('       node tools/release.mjs --retag MAJOR.MINOR.PATCH');
+      if (args.length && !(args.length === 1 && ['--help', '-h'].includes(args[0]))) process.exitCode = 1;
     }
   } catch (error) {
     console.error(error.message);

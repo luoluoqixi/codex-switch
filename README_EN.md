@@ -174,6 +174,14 @@ node tools/release.mjs 1.0.0
 
 The script updates `Cargo.toml` and `Cargo.lock`, commits the version bump, creates the `v1.0.0` tag, and prints the push command for you to run. Pushing the tag triggers GitHub Actions. Once both the Windows x64 MSI and universal macOS DMG (Apple Silicon and Intel) are built, the workflow creates a Release with generated notes and both installers. The macOS package is not notarized.
 
+To rebuild a failed release under the same version, commit the fix, make sure the working tree is clean, and run:
+
+```sh
+node tools/release.mjs --retag 1.0.0
+```
+
+The script verifies that both version files contain `1.0.0`, deletes the local `v1.0.0` tag if it exists, and recreates it at the current commit. It does not change version files or create a commit. Delete the old remote tag by hand if it exists, then run the printed push command.
+
 ## Credits and maintenance
 
 Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin) and integrates the shared renderer, newer Codex compatibility, and wallpaper mode from [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin).

@@ -174,6 +174,14 @@ node tools/release.mjs 1.0.0
 
 脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.0.0` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
 
+如果发布失败，需要用同一个版本号重新打包，先提交修复并确保工作区干净，然后运行：
+
+```sh
+node tools/release.mjs --retag 1.0.0
+```
+
+脚本会校验两个版本文件均为 `1.0.0`，删除已有的本地 `v1.0.0` 标签，并在当前提交上重新创建标签。它不会修改版本文件或创建新提交。请先手动删除远端旧标签（如果存在），再运行脚本打印的推送命令。
+
 ## 致谢与维护
 
 主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，并集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 的共享渲染器、新版兼容处理及壁纸模式。
