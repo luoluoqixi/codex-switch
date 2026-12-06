@@ -585,11 +585,14 @@ impl Render for AuxiliaryWindow {
                 this.request_close(false, window, cx)
             }))
             .children((!self.kind.is_dialog()).then(|| {
-                crate::window_chrome::title_bar(self.kind.title()).on_close_window(cx.listener(
-                    |this, _, window, cx| {
-                        this.request_close(false, window, cx);
-                    },
-                ))
+                let title_bar = if self.kind.is_modal() {
+                    crate::window_chrome::modal_title_bar(self.kind.title())
+                } else {
+                    crate::window_chrome::title_bar(self.kind.title())
+                };
+                title_bar.on_close_window(cx.listener(|this, _, window, cx| {
+                    this.request_close(false, window, cx);
+                }))
             }))
             .child(body)
             .children((!self.error.is_empty()).then(|| {

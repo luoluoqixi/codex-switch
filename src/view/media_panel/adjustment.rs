@@ -312,7 +312,7 @@ impl Render for ImageAdjustment {
                 cx.listener(|this, _: &SaveTheme, window, cx| this.save_and_apply(window, cx)),
             )
             .child(
-                crate::window_chrome::title_bar(crate::tr!("media.adjust")).on_close_window(
+                crate::window_chrome::modal_title_bar(crate::tr!("media.adjust")).on_close_window(
                     cx.listener(|this, _, window, cx| {
                         this.request_close(window, cx);
                     }),
