@@ -500,7 +500,7 @@ fn run(
         }
         if !suspended {
             for event in events {
-                pointer.dispatch(&core, &event)?;
+                pointer.dispatch(&core, &event, (quality.width, quality.height))?;
             }
         }
         ensure!(

@@ -31,20 +31,22 @@ fn is_active(
     video: bool,
     project: Option<&Path>,
 ) -> bool {
-    let mode = if project.is_some() {
-        MediaMode::WallpaperEngine
-    } else if video {
-        MediaMode::Videos
-    } else {
-        MediaMode::Images
+    let (mode, selection_path) = match project {
+        Some(project_dir) => (MediaMode::WallpaperEngine, project_dir),
+        None if video => (MediaMode::Videos, path),
+        None => (MediaMode::Images, path),
     };
+    let active_file = if video {
+        snapshot.video.as_deref()
+    } else {
+        snapshot.image.as_deref()
+    };
+
     MediaMode::from_selection(snapshot.selected.as_deref()) == mode
-        && snapshot.media_path() == Some(project.unwrap_or(path))
-        && if video {
-            snapshot.video.as_deref() == Some(path)
-        } else {
-            snapshot.image.as_deref() == Some(path)
-        }
+        && snapshot
+            .media_path()
+            .is_some_and(|active_path| active_path == selection_path)
+        && active_file.is_some_and(|active_path| active_path == path)
 }
 
 impl Switcher {

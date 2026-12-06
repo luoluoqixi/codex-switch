@@ -118,7 +118,12 @@ pub(super) struct Pointer {
 const BUTTONS: [(&str, u8); 3] = [("left", 1), ("middle", 4), ("right", 2)];
 
 impl Pointer {
-    pub fn dispatch(&mut self, core: &ICoreWebView2, event: &Value) -> Result<()> {
+    pub fn dispatch(
+        &mut self,
+        core: &ICoreWebView2,
+        event: &Value,
+        (width, height): (u32, u32),
+    ) -> Result<()> {
         match event["type"].as_str() {
             Some("reset") => {
                 self.move_to(core, -1., -1.)?;
@@ -130,7 +135,7 @@ impl Pointer {
                 }
             }
             Some(typ @ ("move" | "down" | "up")) => {
-                let coordinate = |key: &str, size: i32| {
+                let coordinate = |key: &str, size: u32| {
                     event[key]
                         .as_f64()
                         .filter(|value| *value >= 0. && *value <= 1.)
@@ -138,8 +143,8 @@ impl Pointer {
                             (value * f64::from(size)).min(f64::from(size) - 0.001)
                         })
                 };
-                let x = coordinate("x", WIDTH);
-                let y = coordinate("y", HEIGHT);
+                let x = coordinate("x", width);
+                let y = coordinate("y", height);
                 if typ == "move" {
                     return self.move_to(core, x, y);
                 }
