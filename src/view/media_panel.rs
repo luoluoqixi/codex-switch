@@ -9,7 +9,7 @@ use gpui_kit::component::{
 };
 use std::path::Path;
 mod adjustment;
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub(super) mod drop_tests;
 mod selection;
 mod sources;

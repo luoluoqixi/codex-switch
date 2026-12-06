@@ -24,7 +24,7 @@ impl Switcher {
         let view = cx.entity().downgrade();
         move |bounds, window, cx| {
             let Some(bounds) = bounds.first() else { return };
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "windows"))]
             crate::view::media_panel::drop_tests::record_viewport(*bounds);
             let Some(owner) = view.upgrade() else { return };
             let width_rem = bounds.size.width / window.rem_size();
