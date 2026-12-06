@@ -25,8 +25,8 @@ impl Player {
             include_bytes!("../../../../assets/webwallgl/webwallgl.global.min.js"),
         )?;
         std::fs::write(
-            directory.path().join("LICENSE"),
-            include_bytes!("../../../../assets/webwallgl/LICENSE"),
+            directory.path().join("THIRD-PARTY-NOTICES.txt"),
+            super::super::WALLPAPER_THIRD_PARTY_NOTICES,
         )?;
         let mut url = reqwest::Url::parse("https://player.wallpaper.test/index.html")?;
         url.query_pairs_mut()

@@ -698,6 +698,8 @@
   "media.applying_web": "Starting Web wallpaper…",
   "media.applying_scene": "Starting scene wallpaper…",
   "media.cancel_apply": "Cancel apply",
+  "media.webview2_initialization_failed": "WebView2 could not start. Try installing or updating Microsoft Edge WebView2 Runtime, then apply the wallpaper again.",
+  "media.webview2_download": "Download or update WebView2 Runtime",
   "media.video_cancelling": "Cancelling video apply and restoring the previous wallpaper…",
   "media.video_cancelled": "Video apply cancelled",
   "media.video_decode_failed": "This video could not be played. The codec may be unsupported by Codex, or the file may be damaged. Try H.264 MP4 or VP9 WebM.",

@@ -233,7 +233,7 @@ pub(crate) struct Switcher {
     theme_ui: ThemePanel,
     checking_themes: bool,
     last_theme_error: Option<String>,
-    pending_theme_error: Option<String>,
+    pending_theme_error: Option<(String, bool)>,
     loaded: bool,
     busy: bool,
     video_apply: Option<crate::themes::VideoApply>,
@@ -356,9 +356,9 @@ impl Switcher {
                             this.show_theme_error(error, cx);
                         }
                         if !this.prompt_open
-                            && let Some(error) = this.pending_theme_error.take()
+                            && let Some((error, webview2)) = this.pending_theme_error.take()
                         {
-                            this.show_theme_error(error, cx);
+                            this.show_theme_error_with_recovery(error, webview2, cx);
                         }
                         this.show_pending_update_notice(cx);
                     })
@@ -768,6 +768,7 @@ impl Switcher {
                 this.video_apply = None;
                 let cancelled = result.as_ref().is_err_and(|error| error.is::<crate::themes::VideoApplyCancelled>());
                 let success = result.is_ok();
+                let webview2 = result.as_ref().is_err_and(|error| error.is::<crate::themes::WebView2Initialization>());
                 if image_framing_saved && let Some((path, framing)) = applied_image {
                     this.remember_image_framing(path, framing);
                 }
@@ -850,7 +851,7 @@ impl Switcher {
                 this.check_updates_on_startup(cx);
                 this.show_pending_update_notice(cx);
                 if (theme_operation || debug_launch) && !success && !image_editor && !cancelled {
-                    this.show_theme_error(this.message.clone(), cx);
+                    this.show_theme_error_with_recovery(this.message.clone(), webview2, cx);
                 }
                 cx.emit(OperationFinished {
                     origin,

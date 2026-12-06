@@ -2,9 +2,9 @@
 
 [简体中文](./README.md)
 
-A local Codex configuration and background manager built with Rust and GPUI Kit for Windows and macOS. Switch accounts, providers, and models, manage backups, and customize Codex with themes, images, or videos.
+A local Codex configuration and background manager built with Rust and GPUI Kit for Windows and macOS. Back up and switch accounts, providers, and models, or customize Codex with theme packs, images, videos, and supported Wallpaper Engine projects.
 
-<img src="./docs/screenshot.png" alt="Codex Switch application screenshot" width="1000" />
+<img src="./docs/profiles-en.png" alt="Profiles with three isolated demo configurations" width="1000" />
 
 ## Download and get started
 
@@ -38,7 +38,16 @@ The theme page contains four libraries:
 | Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
 | Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects; video is supported, web and scene are experimental on Windows | Browse, apply supported wallpapers, adjust framing, open folder; no deletion or multi-select |
+| Wallpaper Engine | Existing Steam Workshop projects; supports Video, plus Web and Scene on Windows | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
+
+<img src="./docs/themes-en.png" alt="Theme library grid and background effect controls" width="1000" />
+
+<details>
+<summary>View the Wallpaper Engine library</summary>
+
+<img src="./docs/wallpaper-engine-en.png" alt="Wallpaper Engine grid and type filter" width="1000" />
+
+</details>
 
 ### Browse, sort, and delete
 
@@ -55,19 +64,25 @@ Images and Videos default to `ThemeImages` and `ThemeVideos`. Change their defau
 
 Wallpaper Engine projects are discovered through Steam installations and `libraryfolders.vdf`. You can also specify a default Steam library or `431960` directory, and add other sources.
 
-On Windows, select a project from the Web or Scene filter in Wallpaper Engine and click Apply wallpaper. The system WebView2 Runtime runs the bundled WebWallGL player in the background. Web wallpapers load inside a sandboxed iframe; Scene wallpapers load directly from a local .pkg file. Both send up to 30 JPEG frames per second to Codex without opening a visible window or changing its CSP. The wallpaper receives mouse hover and clicks while Codex handles those clicks as usual. A Web wallpaper can retain its hover state when the pointer leaves the entire wallpaper area. Framing is saved per project, and mute and volume are shared with the video library. The experimental player excludes remote resources, shared Wallpaper Engine assets, and SceneScript; some projects may render incompletely. Web and Scene playback are not yet available on macOS.
+### Wallpaper Engine Web and Scene
+
+On Windows, apply Web and Scene projects directly from the library. The system WebView2 Runtime runs the bundled WebWallGL player in the background. Web wallpapers use a sandboxed iframe; Scene wallpapers read a local `.pkg` file. Both send up to 30 frames per second to Codex without opening a visible window or changing its CSP. If WebView2 cannot start, the error dialog links to [Microsoft's official download and update page](https://developer.microsoft.com/microsoft-edge/webview2/#download). Other background modes do not require WebView2.
+
+These wallpapers receive mouse hover and clicks, support framing saved per project, and share mute and volume with the video library. A Web wallpaper can retain its hover state when the pointer leaves. Remote resources, shared Wallpaper Engine assets, and SceneScript are unavailable, so some projects may render incompletely. On macOS, only Wallpaper Engine Video projects can be applied.
 
 ### Effects and framing
+
+<img src="./docs/codex.jpg" alt="Codex desktop with a custom background applied" width="1000" />
 
 - **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages can enable full styling; standalone images, videos, and Wallpaper Engine wallpapers always use wallpaper-only mode.
 - Panel transparency and background intensity are independent: panels range from opaque (0%) to transparent (100%), and backgrounds from hidden (0%) to their original intensity (100%). Sliders apply on release. Effects and full-styling preferences persist locally across backgrounds and restarts without modifying theme packages.
 - Transparency-only changes update the existing renderer directly, without rereading artwork or rebuilding theme styles or the player. Changing full theme styling still reapplies the theme.
-- Adjust framing supports Fill window / Show entire frame, followed by additional zoom and horizontal/vertical positioning. Switching fit preserves all three slider values.
+- Adjust framing supports Fill window / Show entire frame, zoom, horizontal and vertical positioning, and horizontal flip. Switching fit preserves all three slider values.
 - Selecting a fit or releasing a slider saves automatically. **The applied background updates immediately; adjusting an inactive background only saves its settings and does not switch backgrounds.** Editing an inactive theme also only saves that theme’s files.
 - Image/video adjustments follow only the file path and survive restarts or replacement at the same path. Reset framing removes that path’s record. Theme package adjustments are stored in the package’s `theme.json`.
 - Videos are muted by default. Unmute to adjust volume independently (0–100%, default 100%); releasing the slider saves and applies it. Videos and Wallpaper Engine share mute and volume preferences across restarts. Sound may be blocked by Codex’s autoplay policy.
 - Framing, transparency, mute and volume edits reuse the current video player and playback position. Changing the video file or recovering failed playback reloads the player.
-- The progress slider to the left of Mute shows the current video's playback position and duration. Release the slider to seek; it controls the applied video without switching to a merely selected item. Playback position is not persisted.
+- Seek using the current video's progress slider or adjust speed from 0.1× to 3.0× in 0.1× steps. Progress refreshes once per second by default; Settings can lower the interval to 0.5 seconds. Playback position is not persisted.
 
 The theme editor provides basic parameters, JSON/CSS editing, a folder shortcut, and autosave enabled by default. Text saves about one second after typing stops; choices save when changed, and sliders on release. Only the currently applied theme is reapplied after editing.
 
@@ -143,4 +158,5 @@ Theme support originated from [Codex Dream Skin](https://github.com/Fei-Away/Cod
 
 - [DreamSkin gallery](https://dreamskin.cc/gallery)
 - [Renderer migration and maintenance notes](./docs/theme-renderer-migration.md) (Chinese)
+- [WebWallGL, Mediabunny, and we-scene licenses and source](./assets/webwallgl/README.md) (also available under `assets/webwallgl` in the Windows installation folder)
 - [License](./LICENSE)

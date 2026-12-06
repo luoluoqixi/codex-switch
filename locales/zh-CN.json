@@ -698,6 +698,8 @@
   "media.applying_web": "正在启动 Web 壁纸…",
   "media.applying_scene": "正在启动场景壁纸…",
   "media.cancel_apply": "取消应用",
+  "media.webview2_initialization_failed": "无法启动 WebView2。请尝试安装或更新 Microsoft Edge WebView2 Runtime，然后重新应用壁纸。",
+  "media.webview2_download": "下载或更新 WebView2 Runtime",
   "media.video_cancelling": "正在取消视频应用并恢复原主题…",
   "media.video_cancelled": "已取消视频应用",
   "media.video_decode_failed": "无法播放此视频，可能是编码不受当前 Codex 支持或文件已损坏。可尝试 H.264 MP4 或 VP9 WebM。",

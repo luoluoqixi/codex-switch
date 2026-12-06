@@ -1,6 +1,31 @@
 use super::*;
 use crate::media_library::LiveWallpaperKind;
 
+pub(crate) const WEBVIEW2_DOWNLOAD: &str =
+    "https://developer.microsoft.com/microsoft-edge/webview2/#download";
+
+#[cfg(windows)]
+pub(crate) const WALLPAPER_THIRD_PARTY_NOTICES: &str = concat!(
+    "WebWallGL 3.1.1 - MIT\n",
+    include_str!("../../assets/webwallgl/LICENSE"),
+    "\n\nMediabunny 1.56.0 - MPL-2.0\n",
+    "Source Code Form: https://github.com/Vanilagy/mediabunny/tree/533c857a313b15f98af24ad916eeda27204c38ce\n\n",
+    include_str!("../../assets/webwallgl/LICENSE-Mediabunny.txt"),
+    "\n\nwe-scene - MIT\n",
+    include_str!("../../assets/webwallgl/LICENSE-we-scene.txt"),
+);
+
+#[derive(Debug)]
+pub(crate) struct WebView2Initialization;
+
+impl std::fmt::Display for WebView2Initialization {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(crate::tr!("media.webview2_initialization_failed"))
+    }
+}
+
+impl std::error::Error for WebView2Initialization {}
+
 fn selection_prefix(kind: LiveWallpaperKind) -> &'static str {
     match kind {
         LiveWallpaperKind::Web => "wallpaper-engine-live-web:",

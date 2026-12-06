@@ -2,9 +2,9 @@
 
 [English](./README_EN.md)
 
-基于 Rust 和 GPUI Kit 的本地 Codex 配置与背景管理工具，支持 Windows 和 macOS。在不同账号、供应商和模型配置之间切换，也可以为 Codex 设置主题、图片或视频背景。
+基于 Rust 和 GPUI Kit 的本地 Codex 配置与背景管理工具，支持 Windows 和 macOS。可备份并切换账号、供应商和模型配置，也可应用主题包、图片、视频及受支持的 Wallpaper Engine 壁纸。
 
-<img src="./docs/screenshot_zh.png" alt="Codex Switch 应用截图" width="1000" />
+<img src="./docs/profiles-zh.png" alt="配置切换页，展示三条隔离的演示配置" width="1000" />
 
 ## 下载与开始使用
 
@@ -38,7 +38,16 @@
 | 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
 | 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
 | 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
-| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；支持 video，Windows 可试用 web 和 scene | 浏览、应用受支持的壁纸、调整画面、打开目录；不提供删除或多选 |
+| Wallpaper Engine | 从 Steam 创意工坊读取已有项目；支持 Video，Windows 还支持 Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
+
+<img src="./docs/themes-zh.png" alt="主题库宫格视图与背景效果控件" width="1000" />
+
+<details>
+<summary>查看 Wallpaper Engine 库截图</summary>
+
+<img src="./docs/wallpaper-engine-zh.png" alt="Wallpaper Engine 库宫格视图与类型筛选" width="1000" />
+
+</details>
 
 ### 浏览、排序与删除
 
@@ -55,18 +64,24 @@
 
 Wallpaper Engine 会通过 Steam 安装目录和 `libraryfolders.vdf` 发现创意工坊项目。也可指定默认 Steam 库／`431960` 目录，或添加额外来源。
 
-Windows 上可在「Wallpaper Engine」的 Web 或 Scene 筛选中选择项目并点击「应用壁纸」。系统 WebView2 在后台运行随程序提供的 WebWallGL：Web 壁纸加载到沙箱 iframe，Scene 直接读取本地 .pkg 文件。两种壁纸最多以每秒 30 张 JPEG 帧更新 Codex 的画布，不额外显示窗口，也不修改 Codex 的 CSP。鼠标悬停和点击会转发给壁纸，Codex 自身也会照常处理点击；鼠标离开整个壁纸区域时，Web 壁纸的悬停状态可能暂时保留。「调整画面」按项目目录保存；静音和音量与视频库共用。试用阶段不加载远程资源或 Wallpaper Engine 共用素材，也不执行 SceneScript，因此有些项目的效果可能不完整。macOS 暂不支持应用 Web 或 Scene 壁纸。
+### Wallpaper Engine 的 Web 与 Scene
+
+Windows 上可直接应用 Web 和 Scene 项目。系统 WebView2 在后台运行随程序附带的 WebWallGL：Web 壁纸使用沙箱 iframe，Scene 读取本地 `.pkg`。渲染画面以最高 30 FPS 更新到 Codex，无需额外的可见窗口，也不修改 Codex 的 CSP。若启动 WebView2 失败，错误弹窗会提供[微软官方下载或更新入口](https://developer.microsoft.com/microsoft-edge/webview2/#download)。其他背景模式无需 WebView2。
+
+壁纸支持鼠标悬停和点击、按项目保存的画面调整，以及与视频库共用的静音和音量。Web 壁纸在鼠标离开后可能保留悬停状态。当前不加载远程资源或 Wallpaper Engine 共享素材，也不执行 SceneScript，因此部分项目可能显示不完整。macOS 暂只支持 Wallpaper Engine 的 Video 项目。
 
 ### 背景效果与画面调整
+
+<img src="./docs/codex.jpg" alt="Codex 桌面应用使用自定义背景后的效果" width="1000" />
 
 - **完整主题样式默认关闭**，使用壁纸模式，保留 Codex 原生配色、字体和布局，不加载主题自定义 CSS。主题库可开启完整样式；独立图片、视频和 Wallpaper Engine 壁纸始终使用纯背景模式。
 - 面板透明度与主题透明度分别调整：面板 0% 不透明、100% 透明；背景浓度 0% 隐藏、100% 为原始画面。滑条松手后应用。效果与完整样式偏好保存在本地，切换背景及重启后保留，不修改主题包。
 - 仅修改透明度时直接更新现有渲染状态，不重新读取背景或重建主题样式、播放器；切换完整主题样式时仍需重新应用。
-- 图片和视频的“调整画面…”支持填满窗口／完整显示，以及叠加缩放、水平和垂直位置。切换显示方式保留三个滑条的值。
+- “调整画面…”支持填满窗口／完整显示、缩放、水平和垂直位置，以及左右翻转。切换显示方式保留三个滑条的值。
 - 切换显示方式或松开滑条后自动保存。**调整正在使用的背景会同步应用；调整未应用的背景只保存参数，不切换当前背景。** 编辑未应用的主题也只保存主题文件。
 - 图片／视频调整记录只跟随文件路径，重启或替换同路径文件后仍保留；“重置画面”会删除该路径的记录。主题包的调整则保存在自己的 `theme.json` 中。
 - 视频默认静音。取消静音后可独立调节音量（0–100%，默认 100%），松开滑条时保存并应用；静音与音量偏好由视频库和 Wallpaper Engine 共用，重启后保留。启用声音可能受到 Codex 自动播放策略限制。
-- 视频库与 Wallpaper Engine 的静音选项左侧显示当前视频的播放进度和总时长，拖动进度条松手后跳转；控制正在播放的视频，不会切换到仅选中的项目。播放位置不写入本地设置。
+- 当前视频可拖动进度条跳转，也可按 0.1× 步进调整 0.1×–3.0× 播放倍速。进度默认每秒刷新一次，可在设置中调整，最低 0.5 秒。播放位置不写入本地设置。
 - 调整当前视频的画面、透明度、静音或音量时，会沿用原播放器与播放进度；更换视频文件或恢复异常播放时会重新加载。
 
 主题编辑器提供基础参数、JSON 和 CSS 编辑、打开主题目录，以及默认开启的自动保存：文本停止输入约 1 秒保存，选项切换及滑条松手后保存。仅编辑当前正在使用的主题时重新应用。
@@ -143,4 +158,5 @@ open "target/release/bundle/osx/Codex Switch.app"
 
 - [DreamSkin 主题库](https://dreamskin.cc/gallery)
 - [主题渲染迁移记录与维护说明](./docs/theme-renderer-migration.md)
+- [WebWallGL、Mediabunny 与 we-scene 的许可及源码](./assets/webwallgl/README.md)（Windows 安装后也可在安装目录下的 `assets/webwallgl` 查看）
 - [许可证](./LICENSE)

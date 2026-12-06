@@ -83,18 +83,21 @@ impl Capture {
             thread::Builder::new()
                 .name("web-wallpaper".into())
                 .spawn(move || {
+                    let mut ready = Some(ready);
                     let outcome = run(
                         (&project, &entry, renderer),
                         &latest,
                         &stop,
-                        &ready,
+                        &mut ready,
                         &audio,
                         &input,
                     );
-                    if let Err(error) = &outcome {
-                        let _ = ready.try_send(Err(format!("{error:#}")));
+                    if let Some(ready) = ready {
+                        let _ = ready.try_send(outcome);
+                        Ok(())
+                    } else {
+                        outcome
                     }
-                    outcome
                 })?
         };
         let capture = Self {
@@ -111,7 +114,7 @@ impl Capture {
             .context("WebView2 did not produce a wallpaper frame")?
         {
             Ok(()) => Ok(capture),
-            Err(error) => bail!("{error}"),
+            Err(error) => Err(error),
         }
     }
 
@@ -191,7 +194,7 @@ fn run(
     (project, entry, renderer): (&Path, &Path, Renderer),
     latest: &Latest,
     stop: &AtomicBool,
-    ready: &mpsc::SyncSender<std::result::Result<(), String>>,
+    ready: &mut Option<mpsc::SyncSender<Result<()>>>,
     audio: &Mutex<Audio>,
     input: &Mutex<Vec<Value>>,
 ) -> Result<()> {
@@ -240,12 +243,14 @@ fn run(
                 Ok(())
             })),
         )
-        .context("Could not start the system WebView2 Runtime")?;
+        .context(super::WebView2Initialization)?;
     }
-    let (status, env) = wait(rx, stop)?;
-    status.context("Could not start the system WebView2 Runtime")?;
-    let env = env.context("WebView2 environment unavailable")?;
-    let exit_env = env.cast::<ICoreWebView2Environment5>()?;
+    let (status, env) = wait(rx, stop).context(super::WebView2Initialization)?;
+    status.context(super::WebView2Initialization)?;
+    let env = env.context(super::WebView2Initialization)?;
+    let exit_env = env
+        .cast::<ICoreWebView2Environment5>()
+        .context(super::WebView2Initialization)?;
     let (exit_tx, exited) = mpsc::channel();
     let mut exit_token = 0;
     unsafe {
@@ -267,12 +272,13 @@ fn run(
                     Ok(())
                 },
             )),
-        )?;
+        )
+        .context(super::WebView2Initialization)?;
     }
-    let (status, controller) = wait(rx, stop)?;
-    status?;
+    let (status, controller) = wait(rx, stop).context(super::WebView2Initialization)?;
+    status.context(super::WebView2Initialization)?;
     let controller = Controller {
-        inner: controller.context("WebView2 controller unavailable")?,
+        inner: controller.context(super::WebView2Initialization)?,
         env: &exit_env,
         exit_token,
         exited: &exited,
@@ -284,10 +290,16 @@ fn run(
             ..Default::default()
         })?;
         controller.inner.SetIsVisible(true)?;
-        let scale = controller.inner.cast::<ICoreWebView2Controller3>()?;
+        let scale = controller
+            .inner
+            .cast::<ICoreWebView2Controller3>()
+            .context(super::WebView2Initialization)?;
         scale.SetShouldDetectMonitorScaleChanges(false)?;
         scale.SetRasterizationScale(1.)?;
-        controller.inner.CoreWebView2()?
+        controller
+            .inner
+            .CoreWebView2()
+            .context(super::WebView2Initialization)?
     };
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let mut failure_token = 0;
@@ -318,6 +330,8 @@ fn run(
             entry.strip_prefix(project)?,
         )?),
     };
+    core.cast::<ICoreWebView2_22>()
+        .context(super::WebView2Initialization)?;
     configure(&env, &core, project, player.as_ref())?;
     let mut audio_output = AudioOutput::new(&env, &core)?;
     let mut pointer = Pointer::default();
@@ -412,7 +426,9 @@ fn run(
             "WebView2 wallpaper process exited unexpectedly"
         );
         if !announced && latest.lock().is_ok_and(|value| value.is_some()) {
-            let _ = ready.try_send(Ok(()));
+            if let Some(ready) = ready.take() {
+                let _ = ready.try_send(Ok(()));
+            }
             announced = true;
         }
         ensure!(

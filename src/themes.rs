@@ -18,6 +18,7 @@ pub(crate) use preview::ThemePreview;
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use web_wallpaper::live_wallpaper_selection;
+pub(crate) use web_wallpaper::{WEBVIEW2_DOWNLOAD, WebView2Initialization};
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
 

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::Link;
 use gpui_kit::component::{WindowExt, dialog::DialogButtonProps};
 
 impl Switcher {
@@ -44,6 +45,15 @@ impl Switcher {
     }
 
     pub(super) fn show_theme_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.show_theme_error_with_recovery(message, false, cx);
+    }
+
+    pub(super) fn show_theme_error_with_recovery(
+        &mut self,
+        message: String,
+        webview2: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.message = message.clone();
         self.is_error = true;
         cx.notify();
@@ -51,11 +61,11 @@ impl Switcher {
             return;
         }
         if self.prompt_open {
-            self.pending_theme_error = Some(message);
+            self.pending_theme_error = Some((message, webview2));
             return;
         }
         let Some(origin) = crate::shell::main_window_handle(cx) else {
-            self.pending_theme_error = Some(message);
+            self.pending_theme_error = Some((message, webview2));
             return;
         };
         self.prompt_open = true;
@@ -68,13 +78,32 @@ impl Switcher {
             let origin = crate::shell::show_main(cx).unwrap_or(origin);
             if cx
                 .update_window(origin, |_, window, cx| {
-                    window.open_alert_dialog(cx, move |alert, _, _| {
+                    window.open_alert_dialog(cx, move |alert, _, cx| {
                         let owner = owner.clone();
+                        let label = crate::tr!("media.webview2_download");
                         alert
                             .title(crate::tr!(
                                 "theme_controls.could_not_complete_the_theme_operation"
                             ))
                             .description(message.clone())
+                            .when(webview2, |alert| {
+                                alert.child(
+                                    Link::new("webview2-download")
+                                        .href(crate::themes::WEBVIEW2_DOWNLOAD)
+                                        .open_with(|url, _, _, cx| cx.open_url(url))
+                                        .accessibility_label(label)
+                                        .text_color(cx.theme().link)
+                                        .text_decoration_1()
+                                        .text_decoration_color(cx.theme().link)
+                                        .cursor_pointer()
+                                        .rounded_sm()
+                                        .px_1()
+                                        .py_1()
+                                        .hover(|style| style.bg(cx.theme().muted))
+                                        .focus_visible(|style| style.bg(cx.theme().muted))
+                                        .child(label),
+                                )
+                            })
                             .button_props(
                                 DialogButtonProps::default()
                                     .ok_text(crate::tr!("theme_controls.ok")),
@@ -92,7 +121,7 @@ impl Switcher {
                 let _ = failed_owner.update(cx, |this, cx| {
                     this.prompt_open = false;
                     this.last_theme_error = None;
-                    this.pending_theme_error = Some(failed_message);
+                    this.pending_theme_error = Some((failed_message, webview2));
                     cx.notify();
                 });
             }
@@ -161,10 +190,11 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    #[ignore = "opens the main panels with synthetic data; no monitoring, CDP, or user configuration"]
+    #[ignore = "opens the main panels with synthetic profiles and optional real library paths; no monitoring or CDP"]
     fn main_panels_visual_smoke() {
         let fixture = tempfile::tempdir().unwrap();
-        crate::i18n::set_language(if std::env::var("CODEX_SWITCH_PREVIEW_EN").is_ok() {
+        let english = std::env::var("CODEX_SWITCH_PREVIEW_EN").is_ok();
+        crate::i18n::set_language(if english {
             crate::i18n::Language::English
         } else {
             crate::i18n::Language::SimplifiedChinese
@@ -197,12 +227,16 @@ mod tests {
                     println!("Animation overrides and restoring the system preference passed (system reduce_motion={system}).");
                 }
                 let narrow = std::env::var("CODEX_SWITCH_PREVIEW_NARROW").is_ok();
+                let showcase = std::env::var_os("CODEX_SWITCH_PREVIEW_THEMES_DIR").is_some()
+                    || std::env::var_os("CODEX_SWITCH_PREVIEW_PROFILES").is_some();
                 let (handle, owner) = gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                             None,
                             if narrow {
                                 size(px(640.), px(380.))
+                            } else if showcase {
+                                size(px(1000.), px(620.))
                             } else {
                                 size(px(800.), px(480.))
                             },
@@ -220,7 +254,12 @@ mod tests {
                         cx.new(|cx| {
                             let root = fixture.path().to_path_buf();
                             let theme_ui = ThemePanel::new(root.join("backups/theme-view.json"), cx);
-                            let profiles = ["工作配置", "个人配置", "备用配置"]
+                            let names = if english {
+                                ["Work", "Personal", "Backup"]
+                            } else {
+                                ["工作配置", "个人配置", "备用配置"]
+                            };
+                            let profiles = names
                                 .into_iter()
                                 .enumerate()
                                 .map(|(i, name)| Profile {
@@ -231,7 +270,7 @@ mod tests {
                                     version_count: 3,
                                     summary: crate::store::Summary {
                                         provider: "OpenAI".into(),
-                                        model: "gpt-6".into(),
+                                        model: "gpt-5".into(),
                                     },
                                     problem: None,
                                     is_current: i == 0,
@@ -241,7 +280,7 @@ mod tests {
                                         time: format!("2026-12-05 0{version}:00"),
                                         summary: crate::store::Summary {
                                             provider: "OpenAI".into(),
-                                            model: "gpt-6".into(),
+                                            model: "gpt-5".into(),
                                         },
                                         problem: None,
                                         is_current: i == 0 && version == 0,
@@ -262,12 +301,12 @@ mod tests {
                                         max_versions: if std::env::var("CODEX_SWITCH_PREVIEW_SETTINGS_INVALID").is_ok() { 0 } else { 10 },
                                         ..Default::default()
                                     },
-                                    current_name: "工作配置".into(),
+                                    current_name: names[0].into(),
                                     has_config: true,
                                     has_auth: true,
                                     current: crate::store::Summary {
                                         provider: "OpenAI".into(),
-                                        model: "gpt-6".into(),
+                                        model: "gpt-5".into(),
                                     },
                                     ..Default::default()
                                 },
@@ -285,7 +324,7 @@ mod tests {
                                 loaded: true,
                                 busy: false,
                                 video_apply: None,
-                                selected: Some("个人配置".into()),
+                                selected: Some(names[1].into()),
                                 profile_order: ProfileOrder::default(),
                                 auxiliary_windows: Vec::new(),
                                 app_statuses: Vec::new(),
@@ -319,6 +358,21 @@ mod tests {
                         cx.activate(true);
                     })
                     .unwrap();
+                    owner.update(cx, |this, cx| {
+                        if let Ok(directory) = std::env::var("CODEX_SWITCH_PREVIEW_THEMES_DIR") {
+                            this.main_panel = MainPanel::Themes;
+                            this.snapshot.settings.theme_directory = directory;
+                            let snapshot = this.theme_service.snapshot(&this.snapshot.settings.theme_directory).unwrap();
+                            this.accept_theme_snapshot(snapshot, this.app_revision, cx);
+                        }
+                        if let Ok(directory) = std::env::var("CODEX_SWITCH_PREVIEW_WORKSHOP_DIR") {
+                            this.main_panel = MainPanel::Themes;
+                            this.theme_ui.media.mode = crate::media_library::MediaMode::WallpaperEngine;
+                            this.snapshot.settings.wallpaper_engine_directory = directory;
+                            this.refresh_media(cx);
+                        }
+                        cx.notify();
+                    });
                     // Use production auxiliary views with synthetic owner data.
                     // This never starts the app monitor or theme injection worker.
                     if let Ok(kind) = std::env::var("CODEX_SWITCH_PREVIEW_MODAL") {
@@ -330,7 +384,7 @@ mod tests {
                         let kind = match kind.as_str() {
                             "settings" => WindowKind::Settings,
                             "about" => WindowKind::About,
-                            "history" => WindowKind::Versions("个人配置".into()),
+                            "history" => WindowKind::Versions(if english { "Personal" } else { "个人配置" }.into()),
                             "backup" => WindowKind::NewBackup,
                             "editor" => WindowKind::Editor,
                             _ => panic!("Unknown auxiliary preview: {kind}"),

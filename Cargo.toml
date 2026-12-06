@@ -9,6 +9,12 @@ repository = "https://github.com/luoluoqixi/codex-switch"
 name = "Codex Switch"
 identifier = "com.luoluoqixi.codex-switch"
 icon = ["assets/icon.ico", "assets/icon.icns", "assets/icon.png"]
+resources = [
+    "assets/webwallgl/README.md",
+    "assets/webwallgl/LICENSE",
+    "assets/webwallgl/LICENSE-Mediabunny.txt",
+    "assets/webwallgl/LICENSE-we-scene.txt",
+]
 category = "Utility"
 copyright = "Copyright (c) 2026 luoluoqixi"
 
