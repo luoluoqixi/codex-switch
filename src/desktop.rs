@@ -162,14 +162,18 @@ pub(crate) fn is_running_for_close(app: DesktopApp, paths: &[String; 1]) -> Resu
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         // This deliberately avoids inspect(), which also probes the debugging endpoint.
-        platform::inspect(paths)?.iter().find(|status| status.app() == app)
+        platform::inspect(paths)?
+            .iter()
+            .find(|status| status.app() == app)
             .map(AppStatus::is_running)
             .context(crate::tr!("desktop.could_not_read_the_app_status"))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (app, paths);
-        bail!(crate::tr!("desktop.app_launch_controls_are_supported_on_windows_and_macos"))
+        bail!(crate::tr!(
+            "desktop.app_launch_controls_are_supported_on_windows_and_macos"
+        ))
     }
 }
 
@@ -367,21 +371,25 @@ mod tests {
     #[test]
     fn closing_an_absent_app_is_a_noop_even_with_an_invalid_installation() {
         for problem in [None, Some("invalid installation")] {
-            assert!(!close_running_status(&status(false, problem), || {
-                panic!("an absent app must not receive a close command");
-            })
-            .unwrap());
+            assert!(
+                !close_running_status(&status(false, problem), || {
+                    panic!("an absent app must not receive a close command");
+                })
+                .unwrap()
+            );
         }
     }
 
     #[test]
     fn closing_a_running_app_executes_the_close_and_propagates_failure() {
         let mut calls = 0;
-        assert!(close_running_status(&status(true, None), || {
-            calls += 1;
-            Ok(())
-        })
-        .unwrap());
+        assert!(
+            close_running_status(&status(true, None), || {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap()
+        );
         assert_eq!(calls, 1);
         let result = close_running_status(&status(true, None), || {
             anyhow::bail!("close failed");

@@ -60,7 +60,10 @@ impl ThemeService {
             .image
             .take()
             .or_else(|| ImageWallpaper::from_saved(&saved));
-        let previous_video = library.video.take().or_else(|| super::video_wallpaper::VideoWallpaper::from_saved(&saved));
+        let previous_video = library
+            .video
+            .take()
+            .or_else(|| super::video_wallpaper::VideoWallpaper::from_saved(&saved));
         library.image = Some(ImageWallpaper { path, framing });
         match library.activate(id, script) {
             Ok(status) => {

@@ -107,9 +107,9 @@ impl Switcher {
     pub(super) fn start_video_playback_monitor(&mut self, cx: &mut Context<Self>) {
         self.theme_ui.playback.monitor = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Ok(interval) = this.update(cx, |this, _| {
-                    this.snapshot.settings.video_progress_interval
-                }) else {
+                let Ok(interval) =
+                    this.update(cx, |this, _| this.snapshot.settings.video_progress_interval)
+                else {
                     break;
                 };
                 cx.background_executor().timer(interval).await;
@@ -267,7 +267,11 @@ impl Switcher {
         }
     }
 
-    pub(super) fn render_video_speed(&self, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn render_video_speed(
+        &self,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let controls = &self.theme_ui.playback;
         let tenths = (controls.speed.read(cx).value().start() * 10.).round() as u8;
         let ring = cx.theme().ring;

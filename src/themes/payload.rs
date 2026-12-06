@@ -107,45 +107,83 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
     build_source(theme_dir, read_theme(theme_dir)?, effects, None)
 }
 
-pub(super) fn build_image(path: &Path, framing: crate::media_library::Framing, effects: super::Effects) -> Result<String> {
+pub(super) fn build_image(
+    path: &Path,
+    framing: crate::media_library::Framing,
+    effects: super::Effects,
+) -> Result<String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
     let file = fs::File::open(path)?;
-    anyhow::ensure!(file.metadata()?.len() <= 64 * 1024 * 1024, "Image exceeds 64 MiB");
+    anyhow::ensure!(
+        file.metadata()?.len() <= 64 * 1024 * 1024,
+        "Image exceeds 64 MiB"
+    );
     file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(bytes.len() <= 64 * 1024 * 1024, "Image exceeds 64 MiB");
     let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
     let (width, height) = reader.into_dimensions()?;
-    anyhow::ensure!(u64::from(width) * u64::from(height) <= 64_000_000, "Image exceeds 64 megapixels");
+    anyhow::ensure!(
+        u64::from(width) * u64::from(height) <= 64_000_000,
+        "Image exceeds 64 megapixels"
+    );
     // The same bytes are decoded by the renderer preflight before replacing a working background.
-    build_source(path.parent().context("Missing image directory")?, json!({
-        "id": format!("image:{}", path.display()),
-        "name": path.file_stem().unwrap_or_default().to_string_lossy(),
-        "image": path, "appearance": "auto", "wallpaperFraming": framing.json(),
-    }), super::Effects { full_ui: false, ..effects }, Some(&bytes))
+    build_source(
+        path.parent().context("Missing image directory")?,
+        json!({
+            "id": format!("image:{}", path.display()),
+            "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+            "image": path, "appearance": "auto", "wallpaperFraming": framing.json(),
+        }),
+        super::Effects {
+            full_ui: false,
+            ..effects
+        },
+        Some(&bytes),
+    )
 }
 
-pub(super) fn build_video(path: &Path, framing: crate::media_library::Framing, effects: super::Effects) -> Result<String> {
+pub(super) fn build_video(
+    path: &Path,
+    framing: crate::media_library::Framing,
+    effects: super::Effects,
+) -> Result<String> {
     let source = super::video_transfer::VideoSource::new(path)?;
-    let script = build_source(path.parent().context("Missing video directory")?, json!({
-        "id": format!("video:{}", path.display()),
-        "name": path.file_stem().unwrap_or_default().to_string_lossy(),
-        "image": transparent_art()?,
-        "appearance": "auto", "wallpaperFraming": framing.json(),
-        "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
-            "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
-            "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
-    }), super::Effects { full_ui: false, ..effects }, None)?;
+    let script = build_source(
+        path.parent().context("Missing video directory")?,
+        json!({
+            "id": format!("video:{}", path.display()),
+            "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+            "image": transparent_art()?,
+            "appearance": "auto", "wallpaperFraming": framing.json(),
+            "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
+                "muted": effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
+                "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
+        }),
+        super::Effects {
+            full_ui: false,
+            ..effects
+        },
+        None,
+    )?;
     Ok(format!("{}{script}", source.header()?))
 }
 
 pub(super) fn transparent_art() -> Result<String> {
     let mut poster = std::io::Cursor::new(Vec::new());
     image::RgbaImage::new(1, 1).write_to(&mut poster, image::ImageFormat::Png)?;
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(poster.into_inner())))
+    Ok(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(poster.into_inner())
+    ))
 }
 
-pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::Effects, image_bytes: Option<&[u8]>) -> Result<String> {
+pub(super) fn build_source(
+    theme_dir: &Path,
+    mut theme: Value,
+    effects: super::Effects,
+    image_bytes: Option<&[u8]>,
+) -> Result<String> {
     if !theme.is_object() {
         bail!(
             crate::tr!("payload.the_theme_configuration_root_must_be_a_json_object"; arg0 = theme_dir.display())
@@ -164,10 +202,15 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
     let art_data = if image.starts_with("data:image/") {
         image.to_owned()
     } else {
-        let path = if Path::new(image).is_absolute() { Path::new(image).to_owned() }
-            else { theme_dir.join(image.replace('\\', "/")) };
+        let path = if Path::new(image).is_absolute() {
+            Path::new(image).to_owned()
+        } else {
+            theme_dir.join(image.replace('\\', "/"))
+        };
         let file_bytes;
-        let bytes = if let Some(bytes) = image_bytes { bytes } else {
+        let bytes = if let Some(bytes) = image_bytes {
+            bytes
+        } else {
             file_bytes = fs::read(&path)
                 .with_context(|| crate::tr!("payload.could_not_read_the_background_image_for_theme"; name = name, arg0 = path.display()))?;
             &file_bytes
@@ -241,15 +284,26 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
     );
     let local_video = theme["media"]["localFile"] == true;
     let config_json = serde_json::to_string(&theme)?;
-    let video_url = if local_video { "config.media.fileUrl = _codexSwitchVideoUrl;" } else { "" };
-    let config = format!("(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()");
+    let video_url = if local_video {
+        "config.media.fileUrl = _codexSwitchVideoUrl;"
+    } else {
+        ""
+    };
+    let config = format!(
+        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
+    );
     let effect_defaults = json!({
         "generation": generation, "userTransparency": effects.transparency,
         "opacity": f64::from(effects.wallpaper_reveal) / 100.,
     });
     // Reusing a live player must not retain outdated renderer closures after an upgrade.
-    let style_revision = format!("{:x}", Sha256::new()
-        .chain_update(RENDERER.as_bytes()).chain_update(css.as_bytes()).finalize());
+    let style_revision = format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(RENDERER.as_bytes())
+            .chain_update(css.as_bytes())
+            .finalize()
+    );
     let replacements = [
         ("__DREAM_SKIN_CSS_JSON__", serde_json::to_string(&css)?),
         // Refer to the outer argument instead of duplicating image data in
@@ -292,7 +346,8 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
     let preflight = if local_video {
         // Decode a frame before replacing a working background. A bounded load
         // reports unsupported codecs instead of silently applying a blank layer.
-        format!(r#"const operation = window.__CODEX_SWITCH_VIDEO_APPLY__?.restoring ? null : window.__CODEX_SWITCH_VIDEO_APPLY__;
+        format!(
+            r#"const operation = window.__CODEX_SWITCH_VIDEO_APPLY__?.restoring ? null : window.__CODEX_SWITCH_VIDEO_APPLY__;
         if (operation?.cancelled) return {{installed: false, cancelled: true}};
         if (operation) operation.generation = generation;
         if (!window.__CODEX_DREAM_SKIN_STATE__?.canUpdateLocalVideo?.({config_json})) {{
@@ -305,14 +360,21 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
           video.src = _codexSwitchVideoUrl; video.load();
         }}); }} finally {{ if (operation) operation.abort = null; video.pause(); video.removeAttribute('src'); video.load(); }}
         }}"#,
-            message = serde_json::to_string(crate::tr!("media.video_decode_failed"))?)
+            message = serde_json::to_string(crate::tr!("media.video_decode_failed"))?
+        )
     } else {
-        format!("const picture = new Image(); picture.src = _codexSwitchArtData; try {{ await picture.decode(); }} catch (_) {{ throw new Error({}); }}",
-            serde_json::to_string(&crate::tr!("payload.could_not_decode_the_background_image_for_theme_check"; name = name))?)
+        format!(
+            "const picture = new Image(); picture.src = _codexSwitchArtData; try {{ await picture.decode(); }} catch (_) {{ throw new Error({}); }}",
+            serde_json::to_string(
+                &crate::tr!("payload.could_not_decode_the_background_image_for_theme_check"; name = name)
+            )?
+        )
     };
     let media_guard = if local_video {
         "const _codexSwitchVideoUrl = window.__CODEX_SWITCH_VIDEO_TRANSFER__?.url; if (!_codexSwitchVideoUrl) return {installed: false, waitingForMedia: true};"
-    } else { "" };
+    } else {
+        ""
+    };
     let mut script = format!(
         "(async (_codexSwitchArtData, _codexSwitchEffects) => {{ const route = new URLSearchParams(location.search).get('initialRoute') || ''; if (location.protocol !== 'app:' || location.pathname.endsWith('/avatar-overlay-composition-surface.html') || route.startsWith('/avatar-overlay')) return {{installed: false, excluded: true}}; {media_guard} const generation = {}; window.__CODEX_SWITCH_THEME_GENERATION__ = generation; {preflight} if (window.__CODEX_SWITCH_THEME_GENERATION__ !== generation) return {{installed: false, cancelled: true}}; return ({payload}); }})({}, /*codex-switch-effects*/{effect_defaults})",
         serde_json::to_string(&generation)?,
@@ -322,7 +384,8 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
         // The renderer owns a successful Blob URL; failed/cancelled preflights
         // release their staged URL without touching the existing wallpaper.
         let playback_error = serde_json::to_string(crate::tr!("media.video_sound_failed"))?;
-        script = format!(r#"({script}).then(async result => {{
+        script = format!(
+            r#"({script}).then(async result => {{
           try {{
             const state = window.__CODEX_DREAM_SKIN_STATE__;
             if (result?.installed && state?.config?.muted === false && state.playbackReady) {{
@@ -345,7 +408,8 @@ pub(super) fn build_source(theme_dir: &Path, mut theme: Value, effects: super::E
             if (staged?.url && window.__CODEX_DREAM_SKIN_STATE__?.mediaUrl !== staged.url) URL.revokeObjectURL(staged.url);
             delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;
           }}
-        }}, error => {{ const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; throw error; }})"#);
+        }}, error => {{ const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; throw error; }})"#
+        );
     }
     Ok(script)
 }

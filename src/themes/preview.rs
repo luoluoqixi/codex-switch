@@ -24,10 +24,15 @@ pub(crate) struct ThemePreview {
 impl ThemePreview {
     pub(crate) fn from_file(path: PathBuf) -> Self {
         let metadata = fs::metadata(&path).ok();
-        Self { path, modified: metadata.as_ref().and_then(|m| m.modified().ok()),
-            length: metadata.map(|m| m.len()), embedded: false,
-            library: crate::media_library::MediaMode::Images, video: false,
-            revision: crate::thumbnail_cache::revision(crate::media_library::MediaMode::Images) }
+        Self {
+            path,
+            modified: metadata.as_ref().and_then(|m| m.modified().ok()),
+            length: metadata.map(|m| m.len()),
+            embedded: false,
+            library: crate::media_library::MediaMode::Images,
+            video: false,
+            revision: crate::thumbnail_cache::revision(crate::media_library::MediaMode::Images),
+        }
     }
     pub(crate) fn for_library(mut self, library: crate::media_library::MediaMode) -> Self {
         self.library = library;
@@ -35,13 +40,26 @@ impl ThemePreview {
         self.revision = crate::thumbnail_cache::revision(library);
         self
     }
-    pub(crate) fn library(&self) -> crate::media_library::MediaMode { self.library }
-    pub(crate) fn path(&self) -> &Path { &self.path }
-    pub(crate) fn is_video(&self) -> bool { self.video }
-    pub(crate) fn thumbnail_bytes(&self) -> Result<Vec<u8>> { crate::thumbnail_cache::read(self) }
-    pub(crate) fn refresh_revision(&mut self) { self.revision = crate::thumbnail_cache::revision(self.library); }
+    pub(crate) fn library(&self) -> crate::media_library::MediaMode {
+        self.library
+    }
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(crate) fn is_video(&self) -> bool {
+        self.video
+    }
+    pub(crate) fn thumbnail_bytes(&self) -> Result<Vec<u8>> {
+        crate::thumbnail_cache::read(self)
+    }
+    pub(crate) fn refresh_revision(&mut self) {
+        self.revision = crate::thumbnail_cache::revision(self.library);
+    }
     pub(crate) fn cache_identity(&self) -> String {
-        format!("{:?}:{:?}:{:?}:{}:{}", self.path, self.modified, self.length, self.embedded, self.video)
+        format!(
+            "{:?}:{:?}:{:?}:{}:{}",
+            self.path, self.modified, self.length, self.embedded, self.video
+        )
     }
     pub(super) fn from_theme(dir: &Path, raw: &Value) -> Option<Self> {
         let reference = payload::image_reference(raw).filter(|image| !image.is_empty())?;
@@ -70,7 +88,10 @@ impl ThemePreview {
         if !self.embedded {
             let file = fs::File::open(&self.path).context("Could not read theme preview")?;
             ensure!(file.metadata()?.is_file(), "Invalid preview file");
-            ensure!(file.metadata()?.len() <= 64 * 1024 * 1024, "Preview exceeds 64 MiB");
+            ensure!(
+                file.metadata()?.len() <= 64 * 1024 * 1024,
+                "Preview exceeds 64 MiB"
+            );
             let mut bytes = Vec::new();
             file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
             ensure!(bytes.len() <= 64 * 1024 * 1024, "Preview exceeds 64 MiB");

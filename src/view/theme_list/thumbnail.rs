@@ -1,8 +1,8 @@
 use crate::{media_library::MediaMode, themes::ThemePreview};
 use gpui_kit::{
     App, Asset, ImageCacheError, InteractiveElement, IntoElement, ObjectFit, ParentElement, Rems,
-    RenderImage, SharedString, Styled, StyledImage, Window, assets::IconName, component::ActiveTheme,
-    div, img,
+    RenderImage, SharedString, Styled, StyledImage, Window, assets::IconName,
+    component::ActiveTheme, div, img,
 };
 use image::{AnimationDecoder as _, ImageDecoder as _};
 use std::{future::Future, io::Cursor, sync::Arc};
@@ -126,7 +126,11 @@ fn decode_gif(bytes: &[u8]) -> Result<RenderImage, ImageCacheError> {
     Ok(RenderImage::new(decoded))
 }
 
-pub(in crate::view) fn render(preview: Option<&ThemePreview>, size: Rems, cx: &App) -> impl IntoElement {
+pub(in crate::view) fn render(
+    preview: Option<&ThemePreview>,
+    size: Rems,
+    cx: &App,
+) -> impl IntoElement {
     render_preview(preview, PreviewSize::List, false, cx).size(size)
 }
 
@@ -140,7 +144,9 @@ pub(in crate::view) fn render_media(
     animate_gif: bool,
     cx: &App,
 ) -> gpui_kit::Div {
-    let size = if list_size.is_some() && !preview.is_some_and(|p| p.library() == MediaMode::WallpaperEngine) {
+    let size = if list_size.is_some()
+        && !preview.is_some_and(|p| p.library() == MediaMode::WallpaperEngine)
+    {
         PreviewSize::List
     } else {
         PreviewSize::Grid
@@ -169,15 +175,24 @@ fn render_preview(
         .text_color(cx.theme().muted_foreground);
     if let Some(preview) = preview.cloned() {
         let id = SharedString::from(format!("preview:{}", preview.path().display()));
-        let source = ThumbnailSource { preview, size, animate_gif };
-        let poster = animate_gif.then(|| ThumbnailSource { animate_gif: false, ..source.clone() });
+        let source = ThumbnailSource {
+            preview,
+            size,
+            animate_gif,
+        };
+        let poster = animate_gif.then(|| ThumbnailSource {
+            animate_gif: false,
+            ..source.clone()
+        });
         container.child(
             img(move |window: &mut Window, cx: &mut App| {
                 let image = window.use_asset::<ThemeThumbnail>(&source, cx);
                 if image.as_ref().is_some_and(Result::is_ok) || poster.is_none() {
                     image
                 } else {
-                    poster.as_ref().and_then(|poster| window.use_asset::<ThemeThumbnail>(poster, cx))
+                    poster
+                        .as_ref()
+                        .and_then(|poster| window.use_asset::<ThemeThumbnail>(poster, cx))
                 }
             })
             .id(id)
@@ -244,12 +259,14 @@ mod tests {
             let file = std::fs::File::create(&path).unwrap();
             let mut encoder = image::codecs::gif::GifEncoder::new(file);
             for (color, delay) in [(red, 100), (blue, 200)] {
-                encoder.encode_frame(image::Frame::from_parts(
-                    image::RgbaImage::from_pixel(8, 4, color),
-                    0,
-                    0,
-                    image::Delay::from_numer_denom_ms(delay, 1),
-                )).unwrap();
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::from_pixel(8, 4, color),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(delay, 1),
+                    ))
+                    .unwrap();
             }
         }
         let mut source = ThumbnailSource {

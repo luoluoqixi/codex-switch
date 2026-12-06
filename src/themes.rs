@@ -1,23 +1,23 @@
 //! Theme library and the lifetime of the optional, in-process CDP worker.
 //! Import reads theme metadata to locate and name the extracted theme.
 mod cdp;
+mod editor;
 mod identity;
 mod image_import;
-mod payload;
-mod editor;
-mod preview;
 mod image_wallpaper;
-mod video_wallpaper;
-mod video_transfer;
-mod video_apply;
+mod payload;
 mod playback;
+mod preview;
+mod video_apply;
+mod video_transfer;
+mod video_wallpaper;
 mod web_wallpaper;
 pub(crate) const WEB_SELECTION_PREFIX: &str = "wallpaper-engine-live-web:";
+pub(crate) use editor::ThemeDocument;
 pub(crate) use playback::{VideoPlayback, VideoSeek};
+pub(crate) use preview::ThemePreview;
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
-pub(crate) use editor::ThemeDocument;
-pub(crate) use preview::ThemePreview;
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
 
@@ -200,7 +200,10 @@ impl ThemeSnapshot {
     /// The library item may be a Wallpaper Engine project, while video holds
     /// the actual media file needed by the shared video player.
     pub(crate) fn media_path(&self) -> Option<&Path> {
-        if let Some(project) = self.selected.as_deref().and_then(|id| id.strip_prefix("wallpaper-engine:").or_else(|| id.strip_prefix(WEB_SELECTION_PREFIX))) {
+        if let Some(project) = self.selected.as_deref().and_then(|id| {
+            id.strip_prefix("wallpaper-engine:")
+                .or_else(|| id.strip_prefix(WEB_SELECTION_PREFIX))
+        }) {
             Some(Path::new(project))
         } else {
             self.image.as_deref().or(self.video.as_deref())
@@ -208,7 +211,9 @@ impl ThemeSnapshot {
     }
 
     pub(crate) fn web_active(&self) -> bool {
-        self.selected.as_deref().is_some_and(web_wallpaper::is_selection)
+        self.selected
+            .as_deref()
+            .is_some_and(web_wallpaper::is_selection)
     }
 }
 
@@ -300,9 +305,17 @@ struct Library {
     status: Arc<Mutex<ThemeStatus>>,
 }
 enum WorkerCommand {
-    Update(String, mpsc::Sender<Result<ThemeStatus>>, Option<VideoApply>),
+    Update(
+        String,
+        mpsc::Sender<Result<ThemeStatus>>,
+        Option<VideoApply>,
+    ),
     Effects(Effects, mpsc::Sender<Result<Option<ThemeStatus>>>),
-    Playback(String, Option<VideoSeek>, mpsc::Sender<Result<Option<VideoPlayback>>>),
+    Playback(
+        String,
+        Option<VideoSeek>,
+        mpsc::Sender<Result<Option<VideoPlayback>>>,
+    ),
     Stop,
     Detach,
 }
@@ -386,11 +399,18 @@ impl ThemeService {
         let themes = match scan_result {
             Ok(themes) => themes,
             Err(error) => {
-                let mut has_web_selection = library.selected.as_deref().is_some_and(web_wallpaper::is_selection);
-                if !library.restored && let Ok(saved) = library.load_saved() {
+                let mut has_web_selection = library
+                    .selected
+                    .as_deref()
+                    .is_some_and(web_wallpaper::is_selection);
+                if !library.restored
+                    && let Ok(saved) = library.load_saved()
+                {
                     library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
                     library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
-                    has_web_selection = saved["selected"].as_str().is_some_and(web_wallpaper::is_selection);
+                    has_web_selection = saved["selected"]
+                        .as_str()
+                        .is_some_and(web_wallpaper::is_selection);
                 }
                 if library.image.is_some() || library.video.is_some() || has_web_selection {
                     library_error = Some(format!("{error:#}"));
@@ -411,11 +431,12 @@ impl ThemeService {
             }
         }
         // A changed theme directory must never silently keep using the old library.
-        if library
-            .selected
-            .as_ref()
-            .is_some_and(|id| library.image.is_none() && library.video.is_none() && !web_wallpaper::is_selection(id) && !themes.iter().any(|theme| &theme.id == id))
-        {
+        if library.selected.as_ref().is_some_and(|id| {
+            library.image.is_none()
+                && library.video.is_none()
+                && !web_wallpaper::is_selection(id)
+                && !themes.iter().any(|theme| &theme.id == id)
+        }) {
             library.disable()?;
             library.save()?;
         }
@@ -469,7 +490,12 @@ impl ThemeService {
             let previous = library.image.take();
             let previous_video = library.video.take();
             let result = library.activate(id, script);
-            if result.is_err() { library.image = previous; library.video = previous_video; library.selected = previous_id; library.save()?; }
+            if result.is_err() {
+                library.image = previous;
+                library.video = previous_video;
+                library.selected = previous_id;
+                library.save()?;
+            }
             let status = result?;
             Ok(status.message())
         } else {
@@ -547,13 +573,18 @@ impl ThemeService {
     }
 
     pub(crate) fn set_video_speed(&self, tenths: u8) -> Result<String> {
-        ensure!(VIDEO_SPEED_TENTHS.contains(&tenths), crate::tr!("media.video_speed_range"));
+        ensure!(
+            VIDEO_SPEED_TENTHS.contains(&tenths),
+            crate::tr!("media.video_speed_range")
+        );
         self.update_video_preferences(|effects| effects.video_speed_tenths = tenths)?;
         Ok(crate::tr!("media.video_speed_saved"; value = format!("{:.1}", f64::from(tenths) / 10.)))
     }
 
     fn update_video_preferences(&self, update: impl FnOnce(&mut Effects)) -> Result<()> {
-        let mut library = self.inner.lock()
+        let mut library = self
+            .inner
+            .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
         if !library.restored {
             let saved = library.load_saved()?;
@@ -564,14 +595,30 @@ impl ThemeService {
         }
         let mut effects = library.effects;
         update(&mut effects);
-        let script = if library.video.is_some() || library.selected.as_deref().is_some_and(web_wallpaper::is_selection) {
-            library.selected.as_deref().map(|id| library.build_active(id, effects)).transpose()?
-        } else { None };
+        let script = if library.video.is_some()
+            || library
+                .selected
+                .as_deref()
+                .is_some_and(web_wallpaper::is_selection)
+        {
+            library
+                .selected
+                .as_deref()
+                .map(|id| library.build_active(id, effects))
+                .transpose()?
+        } else {
+            None
+        };
         let previous = std::mem::replace(&mut library.effects, effects);
         let result = if let Some(script) = script {
-            let id = library.selected.clone().context(crate::tr!("themes.enable_a_theme_first"))?;
+            let id = library
+                .selected
+                .clone()
+                .context(crate::tr!("themes.enable_a_theme_first"))?;
             library.activate(id, script).map(|_| ())
-        } else { library.save() };
+        } else {
+            library.save()
+        };
         if let Err(error) = result {
             library.effects = previous;
             library.save()?;
@@ -655,13 +702,21 @@ impl Library {
         self.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
         self.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         if let Some(id) = saved["selected"].as_str() {
-            if self.image.is_none() && self.video.is_none() && !web_wallpaper::is_selection(id) && !themes.iter().any(|theme| theme.id == id) {
+            if self.image.is_none()
+                && self.video.is_none()
+                && !web_wallpaper::is_selection(id)
+                && !themes.iter().any(|theme| theme.id == id)
+            {
                 self.save()?;
                 return Ok(());
             }
             let script = match self.build_active(id, self.effects) {
                 Ok(script) => script,
-                Err(error) => { self.image = None; self.video = None; return Err(error); }
+                Err(error) => {
+                    self.image = None;
+                    self.video = None;
+                    return Err(error);
+                }
             };
             self.activate(id.into(), script)?;
         }
@@ -707,8 +762,15 @@ impl Library {
     fn activate(&mut self, id: String, script: String) -> Result<ThemeStatus> {
         self.activate_controlled(id, script, None)
     }
-    fn activate_controlled(&mut self, id: String, script: String, control: Option<VideoApply>) -> Result<ThemeStatus> {
-        if let Some(control) = &control { control.check()?; }
+    fn activate_controlled(
+        &mut self,
+        id: String,
+        script: String,
+        control: Option<VideoApply>,
+    ) -> Result<ThemeStatus> {
+        if let Some(control) = &control {
+            control.check()?;
+        }
         let previous = self.selected.clone();
         // Persist first so a disk failure cannot leave an unrecorded new theme.
         self.selected = Some(id);
@@ -769,9 +831,12 @@ fn run_worker(
             .map(|status| status.clone())
             .unwrap_or(ThemeStatus::Off);
         let delay = next_refresh.saturating_duration_since(std::time::Instant::now());
-        let delay = if connection.has_live_wallpaper() { delay.min(Duration::from_millis(33)) } else { delay };
-        let (reply, previous_script, control) = match receiver.recv_timeout(delay)
-        {
+        let delay = if connection.has_live_wallpaper() {
+            delay.min(Duration::from_millis(33))
+        } else {
+            delay
+        };
+        let (reply, previous_script, control) = match receiver.recv_timeout(delay) {
             Ok(WorkerCommand::Update(source, reply, control)) => {
                 let previous = script.replace(source);
                 (Some(reply), previous, control)
@@ -826,7 +891,8 @@ fn run_worker(
             }
             Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < next_refresh => {
                 if let Err(error) = connection.pump_web_wallpaper()
-                    && let Ok(mut slot) = errors.lock() {
+                    && let Ok(mut slot) = errors.lock()
+                {
                     *slot = Some(format!("{error:#}"));
                 }
                 continue;
@@ -952,12 +1018,19 @@ fn scan(root: &Path) -> Result<Vec<ThemeEntry>> {
             themes.push(ThemeEntry {
                 id: std::path::absolute(&path)?.to_string_lossy().into_owned(),
                 name: payload::theme_name(&path),
-                version: raw.as_ref()
+                version: raw
+                    .as_ref()
                     .and_then(|raw| raw["version"].as_str().map(str::to_owned))
                     .unwrap_or_default(),
-                modified: crate::library_order::timestamp(fs::metadata(path.join("theme.json")).and_then(|metadata| metadata.modified())),
-                created: crate::library_order::timestamp(fs::metadata(&path).and_then(|metadata| metadata.created())),
-                preview: raw.as_ref().and_then(|raw| ThemePreview::from_theme(&path, raw)),
+                modified: crate::library_order::timestamp(
+                    fs::metadata(path.join("theme.json")).and_then(|metadata| metadata.modified()),
+                ),
+                created: crate::library_order::timestamp(
+                    fs::metadata(&path).and_then(|metadata| metadata.created()),
+                ),
+                preview: raw
+                    .as_ref()
+                    .and_then(|raw| ThemePreview::from_theme(&path, raw)),
             });
         }
         for entry in

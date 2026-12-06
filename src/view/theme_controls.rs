@@ -147,18 +147,16 @@ impl Switcher {
             .detach();
         });
     }
-
 }
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use crate::view::theme_list::ThemePanel;
     use crate::store::{Profile, Snapshot, Store};
     use crate::themes::{ThemeService, ThemeSnapshot};
+    use crate::view::theme_list::ThemePanel;
     use crate::view::{MainPanel, ProfileOrder, Switcher};
     use gpui_kit::{
-        AppContext, Bounds,
-        UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
+        AppContext, Bounds, UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
     };
     use std::collections::BTreeSet;
 
@@ -342,5 +340,4 @@ mod tests {
                 });
             });
     }
-
 }

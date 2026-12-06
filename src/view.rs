@@ -4,21 +4,20 @@ mod config_editor;
 mod desktop_controls;
 mod dialogs;
 mod history_window;
+mod media_panel;
 mod new_backup_window;
 mod settings_window;
 mod theme_controls;
-mod theme_list;
 mod theme_editor;
-mod media_panel;
-mod video_playback;
+mod theme_list;
 mod update_controls;
+mod video_playback;
 
 use crate::desktop::{self, AppAction, AppStatus, DesktopApp};
 use crate::store::{Profile, Settings, Snapshot, StartupPage as MainPanel, Store};
 use crate::themes::{ThemeService, ThemeSnapshot};
 use auxiliary_window::WindowKind;
 use gpui_kit::assets::IconName;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
@@ -27,6 +26,7 @@ use gpui_kit::component::{
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     scroll::Scrollbar,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 use theme_list::ThemePanel;
@@ -85,15 +85,43 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", DeleteThemes, Some("Themes")),
         KeyBinding::new("space", ToggleThemeSelection, Some("Themes")),
         KeyBinding::new("f2", EditSelectedTheme, Some("Themes")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, SelectAllThemes, Some("Themes")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveTheme, Some("ThemeEditor")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            SelectAllThemes,
+            Some("Themes"),
+        ),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
+            SaveTheme,
+            Some("ThemeEditor"),
+        ),
         KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
         KeyBinding::new("enter", SaveTheme, Some("ImageAdjustment")),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" }, SaveTheme, Some("ImageAdjustment")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
+            SaveTheme,
+            Some("ImageAdjustment"),
+        ),
         KeyBinding::new("escape", CloseAuxiliary, Some("ImageAdjustment")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
         KeyBinding::new(
-            if cfg!(target_os = "macos") { "cmd-s" } else { "ctrl-s" },
+            if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            },
             SaveSettings,
             Some("SettingsWindow"),
         ),
@@ -351,7 +379,9 @@ impl Switcher {
     fn cancel_video_apply(&mut self, cx: &mut Context<Self>) {
         if let Some(control) = &self.video_apply {
             control.cancel();
-            if control.cancelled() { self.message = crate::tr!("media.video_cancelling").into(); }
+            if control.cancelled() {
+                self.message = crate::tr!("media.video_cancelling").into();
+            }
             cx.notify();
             cx.refresh_windows();
         }
@@ -377,17 +407,34 @@ impl Switcher {
     }
 
     fn run_approved_operation(
-        &mut self, operation: Operation, origin: Option<AnyWindowHandle>, cx: &mut Context<Self>,
+        &mut self,
+        operation: Operation,
+        origin: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
     ) {
-        if self.operation_pending() { return; }
+        if self.operation_pending() {
+            return;
+        }
         self.video_apply = matches!(operation, Operation::ApplyVideo(_, _, _))
             .then(crate::themes::VideoApply::default);
         let video_apply = self.video_apply.clone();
-        if matches!(operation, Operation::Refresh | Operation::DeleteMedia(_, _)) { self.invalidate_media(); }
+        if matches!(operation, Operation::Refresh | Operation::DeleteMedia(_, _)) {
+            self.invalidate_media();
+        }
         // A quick switch/off/delete must not discard a just-adjusted slider value.
-        let pending_effects = if matches!(operation, Operation::SelectTheme(_) | Operation::DeleteThemes(_) | Operation::DeleteMedia(_, _) | Operation::ApplyImage(_, _) | Operation::ApplyVideo(_, _, _) | Operation::ApplyWeb(..)) {
+        let pending_effects = if matches!(
+            operation,
+            Operation::SelectTheme(_)
+                | Operation::DeleteThemes(_)
+                | Operation::DeleteMedia(_, _)
+                | Operation::ApplyImage(_, _)
+                | Operation::ApplyVideo(_, _, _)
+                | Operation::ApplyWeb(..)
+        ) {
             self.take_pending_theme_effects(cx)
-        } else { None };
+        } else {
+            None
+        };
         self.busy = true;
         if matches!(
             operation,
@@ -441,7 +488,9 @@ impl Switcher {
             Operation::ApplyWeb(..) => crate::tr!("media.applying_web").into(),
             Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
-            Operation::VideoMuted(_) | Operation::VideoVolume(_) => crate::tr!("media.video_sound_saving").into(),
+            Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
+                crate::tr!("media.video_sound_saving").into()
+            }
             Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
             Operation::ThemeEffects(_, _, _) => {
@@ -458,7 +507,10 @@ impl Switcher {
         let image_directory = self.snapshot.settings.theme_image_directory.clone();
         let video_directory = self.snapshot.settings.theme_video_directory.clone();
         let applied_image = match &operation {
-            Operation::ApplyImage(path, framing) | Operation::ApplyVideo(path, framing, _) | Operation::ApplyWeb(path, framing) | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
+            Operation::ApplyImage(path, framing)
+            | Operation::ApplyVideo(path, framing, _)
+            | Operation::ApplyWeb(path, framing)
+            | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
             _ => None,
         };
         let image_editor = applied_image.is_some() && crate::native_modal::active(cx).is_some();
@@ -489,162 +541,210 @@ impl Switcher {
                 return (Err(error), store.load(), false);
             }
             let mut image_framing_saved = false;
-            let result =
-                match operation {
-                    Operation::Refresh => Ok(Outcome::default()),
-                    Operation::Backup(name) => store.backup(&name).map(|message| Outcome {
-                        message,
-                        selected: Some(name),
-                        ..Default::default()
-                    }),
-                    Operation::Create(name) => store.create_profile(&name).map(|message| Outcome {
-                        message,
-                        selected: Some(name.trim().into()),
-                        ..Default::default()
-                    }),
-                    Operation::Switch(name) => store.switch(&name).map(|message| Outcome {
-                        message,
-                        selected: Some(name),
-                        ..Default::default()
-                    }),
-                    Operation::Open(name) => store.profile_directory(&name).map(|path| Outcome {
+            let result = match operation {
+                Operation::Refresh => Ok(Outcome::default()),
+                Operation::Backup(name) => store.backup(&name).map(|message| Outcome {
+                    message,
+                    selected: Some(name),
+                    ..Default::default()
+                }),
+                Operation::Create(name) => store.create_profile(&name).map(|message| Outcome {
+                    message,
+                    selected: Some(name.trim().into()),
+                    ..Default::default()
+                }),
+                Operation::Switch(name) => store.switch(&name).map(|message| Outcome {
+                    message,
+                    selected: Some(name),
+                    ..Default::default()
+                }),
+                Operation::Open(name) => store.profile_directory(&name).map(|path| Outcome {
+                    open_path: Some(path),
+                    ..Default::default()
+                }),
+                Operation::OpenVersion(name, id) => {
+                    store.version_directory(&name, &id).map(|path| Outcome {
                         open_path: Some(path),
                         ..Default::default()
+                    })
+                }
+                Operation::Settings(settings) => {
+                    store.save_settings(&settings).map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::SwitchVersion(name, id) => {
+                    store.switch_version(&name, &id).map(|message| Outcome {
+                        message,
+                        selected: Some(name),
+                        ..Default::default()
+                    })
+                }
+                Operation::DeleteVersion(name, id) => {
+                    store.delete_version(&name, &id).map(|message| Outcome {
+                        message,
+                        selected: Some(name),
+                        ..Default::default()
+                    })
+                }
+                Operation::DeleteProfiles(names) => {
+                    store.delete_profiles(&names).map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::Desktop(app, action) => {
+                    desktop::perform(app, action, &app_paths).map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::OpenInstallation(app) => desktop::installation_path(app, &app_paths)
+                    .map(|path| Outcome {
+                        reveal: Some(path),
+                        ..Default::default()
                     }),
-                    Operation::OpenVersion(name, id) => {
-                        store.version_directory(&name, &id).map(|path| Outcome {
+                Operation::ReadConfig => store.read_config().map(|config| Outcome {
+                    config: Some(config),
+                    ..Default::default()
+                }),
+                Operation::SaveConfig(original, edited) => store
+                    .save_config(&original, &edited)
+                    .map(|message| Outcome {
+                        message,
+                        saved_config: Some(edited),
+                        ..Default::default()
+                    }),
+                Operation::SelectTheme(id) => {
+                    theme_service
+                        .select(&theme_directory, id)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
+                Operation::ApplyImage(path, framing) => crate::media_library::MediaLibrary::new(
+                    store.root().join("backups/media-library.json"),
+                )
+                .save_framing(&path, framing)
+                .and_then(|_| {
+                    image_framing_saved = true;
+                    theme_service.apply_image(path, framing)
+                })
+                .map(|message| Outcome {
+                    message,
+                    ..Default::default()
+                }),
+                Operation::SaveFraming(path, framing) => crate::media_library::MediaLibrary::new(
+                    store.root().join("backups/media-library.json"),
+                )
+                .save_framing(&path, framing)
+                .map(|_| {
+                    image_framing_saved = true;
+                    Outcome {
+                        message: crate::tr!("media.framing_saved").into(),
+                        ..Default::default()
+                    }
+                }),
+                Operation::DeleteMedia(mode, paths) => {
+                    let media = crate::media_library::MediaLibrary::new(
+                        store.root().join("backups/media-library.json"),
+                    );
+                    let configured = if mode == crate::media_library::MediaMode::Images {
+                        &image_directory
+                    } else {
+                        &video_directory
+                    };
+                    theme_service
+                        .delete_media(&media, mode, configured, &paths)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
+                Operation::ApplyVideo(path, framing, project) => {
+                    crate::media_library::MediaLibrary::new(
+                        store.root().join("backups/media-library.json"),
+                    )
+                    .save_framing(&path, framing)
+                    .and_then(|_| {
+                        image_framing_saved = true;
+                        theme_service.apply_video_controlled(path, framing, project, video_apply)
+                    })
+                    .map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::ApplyWeb(project, framing) => crate::media_library::MediaLibrary::new(
+                    store.root().join("backups/media-library.json"),
+                )
+                .save_framing(&project, framing)
+                .and_then(|_| {
+                    image_framing_saved = true;
+                    theme_service.apply_web(project, framing)
+                })
+                .map(|message| Outcome {
+                    message,
+                    ..Default::default()
+                }),
+                Operation::ImportThemes(paths) => theme_service
+                    .import_files(&theme_directory, &paths)
+                    .map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    }),
+                Operation::ThemeEffects(value, wallpaper_reveal, full_ui) => theme_service
+                    .set_effects(value, wallpaper_reveal, full_ui)
+                    .map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    }),
+                Operation::VideoMuted(muted) => {
+                    theme_service.set_video_muted(muted).map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::VideoVolume(volume) => {
+                    theme_service
+                        .set_video_volume(volume)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
+                Operation::VideoSpeed(speed) => {
+                    theme_service.set_video_speed(speed).map(|message| Outcome {
+                        message,
+                        ..Default::default()
+                    })
+                }
+                Operation::OpenThemes => {
+                    theme_service.directory(&theme_directory).and_then(|path| {
+                        std::fs::create_dir_all(&path)?;
+                        Ok(Outcome {
                             open_path: Some(path),
                             ..Default::default()
                         })
-                    }
-                    Operation::Settings(settings) => {
-                        store.save_settings(&settings).map(|message| Outcome {
-                            message,
-                            ..Default::default()
-                        })
-                    }
-                    Operation::SwitchVersion(name, id) => {
-                        store.switch_version(&name, &id).map(|message| Outcome {
-                            message,
-                            selected: Some(name),
-                            ..Default::default()
-                        })
-                    }
-                    Operation::DeleteVersion(name, id) => {
-                        store.delete_version(&name, &id).map(|message| Outcome {
-                            message,
-                            selected: Some(name),
-                            ..Default::default()
-                        })
-                    }
-                    Operation::DeleteProfiles(names) => {
-                        store.delete_profiles(&names).map(|message| Outcome {
-                            message,
-                            ..Default::default()
-                        })
-                    }
-                    Operation::Desktop(app, action) => desktop::perform(app, action, &app_paths)
-                        .map(|message| Outcome {
-                            message,
-                            ..Default::default()
-                        }),
-                    Operation::OpenInstallation(app) => desktop::installation_path(app, &app_paths)
+                    })
+                }
+                Operation::OpenTheme(id) => {
+                    theme_service
+                        .theme_path(&theme_directory, &id)
                         .map(|path| Outcome {
-                            reveal: Some(path),
+                            open_path: Some(path),
                             ..Default::default()
-                        }),
-                    Operation::ReadConfig => store.read_config().map(|config| Outcome {
-                        config: Some(config),
+                        })
+                }
+                Operation::DeleteThemes(ids) => theme_service
+                    .delete_themes(&theme_directory, &ids)
+                    .map(|message| Outcome {
+                        message,
                         ..Default::default()
                     }),
-                    Operation::SaveConfig(original, edited) => store
-                        .save_config(&original, &edited)
-                        .map(|message| Outcome {
-                            message,
-                            saved_config: Some(edited),
-                            ..Default::default()
-                        }),
-                    Operation::SelectTheme(id) => {
-                        theme_service
-                            .select(&theme_directory, id)
-                            .map(|message| Outcome {
-                                message,
-                                ..Default::default()
-                            })
-                    }
-                    Operation::ApplyImage(path, framing) => {
-                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
-                            .save_framing(&path, framing)
-                            .and_then(|_| {
-                                image_framing_saved = true;
-                                theme_service.apply_image(path, framing)
-                            })
-                            .map(|message| Outcome { message, ..Default::default() })
-                    }
-                    Operation::SaveFraming(path, framing) => {
-                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
-                            .save_framing(&path, framing)
-                            .map(|_| {
-                                image_framing_saved = true;
-                                Outcome { message: crate::tr!("media.framing_saved").into(), ..Default::default() }
-                            })
-                    }
-                    Operation::DeleteMedia(mode, paths) => {
-                        let media = crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"));
-                        let configured = if mode == crate::media_library::MediaMode::Images { &image_directory } else { &video_directory };
-                        theme_service.delete_media(&media, mode, configured, &paths)
-                            .map(|message| Outcome { message, ..Default::default() })
-                    }
-                    Operation::ApplyVideo(path, framing, project) => {
-                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
-                            .save_framing(&path, framing)
-                            .and_then(|_| {
-                                image_framing_saved = true;
-                                theme_service.apply_video_controlled(path, framing, project, video_apply)
-                            })
-                            .map(|message| Outcome { message, ..Default::default() })
-                    }
-                    Operation::ApplyWeb(project, framing) => {
-                        crate::media_library::MediaLibrary::new(store.root().join("backups/media-library.json"))
-                            .save_framing(&project, framing)
-                            .and_then(|_| {
-                                image_framing_saved = true;
-                                theme_service.apply_web(project, framing)
-                            })
-                            .map(|message| Outcome { message, ..Default::default() })
-                    }
-                    Operation::ImportThemes(paths) => theme_service
-                        .import_files(&theme_directory, &paths)
-                        .map(|message| Outcome {
-                            message,
-                            ..Default::default()
-                        }),
-                    Operation::ThemeEffects(value, wallpaper_reveal, full_ui) => theme_service
-                        .set_effects(value, wallpaper_reveal, full_ui)
-                        .map(|message| Outcome {
-                            message,
-                            ..Default::default()
-                        }),
-                    Operation::VideoMuted(muted) => theme_service.set_video_muted(muted)
-                        .map(|message| Outcome { message, ..Default::default() }),
-                    Operation::VideoVolume(volume) => theme_service.set_video_volume(volume)
-                        .map(|message| Outcome { message, ..Default::default() }),
-                    Operation::VideoSpeed(speed) => theme_service.set_video_speed(speed)
-                        .map(|message| Outcome { message, ..Default::default() }),
-                    Operation::OpenThemes => {
-                        theme_service.directory(&theme_directory).and_then(|path| {
-                            std::fs::create_dir_all(&path)?;
-                            Ok(Outcome {
-                                open_path: Some(path),
-                                ..Default::default()
-                            })
-                        })
-                    }
-                    Operation::OpenTheme(id) => theme_service.theme_path(&theme_directory, &id)
-                        .map(|path| Outcome { open_path: Some(path), ..Default::default() }),
-                    Operation::DeleteThemes(ids) => theme_service.delete_themes(&theme_directory, &ids)
-                        .map(|message| Outcome { message, ..Default::default() }),
-                };
+            };
             (result, store.load(), image_framing_saved)
         });
         // Tray actions can outlive all windows. Complete against the retained
@@ -1527,7 +1627,8 @@ impl Render for Switcher {
                     .child(div().flex_1().min_w_0().child(self.message.clone()))
                     .children(self.video_apply.as_ref().map(|control| {
                         Button::new("cancel-video-apply")
-                            .outline().small()
+                            .outline()
+                            .small()
                             .label(crate::tr!("media.cancel_apply"))
                             .disabled(control.cancelled())
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_video_apply(cx)))

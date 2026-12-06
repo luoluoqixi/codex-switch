@@ -207,7 +207,8 @@ impl Switcher {
             self.select_applied_theme();
         } else if let Some(path) = self.themes.media_path() {
             let media = &mut self.theme_ui.media;
-            media.selected
+            media
+                .selected
                 .insert(mode as u8, path.to_string_lossy().into_owned());
             if media.selected().is_none() {
                 match mode {
@@ -661,11 +662,7 @@ impl Switcher {
             None if direction == isize::MAX => count - 1,
             None => 0,
         };
-        let id = media
-            .entries()
-            .nth(next)
-            .expect("visible media index")
-            .id();
+        let id = media.entries().nth(next).expect("visible media index").id();
         media.selected.insert(media.mode as u8, id);
         self.scroll_to_selected_media();
         cx.notify();
@@ -683,11 +680,15 @@ impl Switcher {
         let mode = self.theme_ui.media.mode;
         let is_workshop_gif = mode == MediaMode::WallpaperEngine
             && entry.preview.as_ref().is_some_and(|preview| {
-                preview.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+                preview
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
             });
         let hover_only = self.snapshot.settings.wallpaper_preview_hover_only;
         let animate_gif = is_workshop_gif
-            && (!hover_only || self.theme_ui.media.hovered_workshop_preview.as_ref() == Some(&path));
+            && (!hover_only
+                || self.theme_ui.media.hovered_workshop_preview.as_ref() == Some(&path));
         let hover_path = (is_workshop_gif && hover_only).then(|| path.clone());
         let row_id = SharedString::from(format!("media-row:{}", path.display()));
         let active = MediaMode::from_selection(self.themes.selected.as_deref()) == mode
@@ -1007,11 +1008,13 @@ impl Switcher {
         let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
         let can_adjust = media.selected().is_some_and(|entry| entry.can_adjust(mode));
         let selected_web = media.selected().is_some_and(|entry| entry.is_web(mode));
-        let web_controls = mode == MediaMode::WallpaperEngine && (self.themes.web_active()
-            || (self.themes.video.is_none() && selected_web));
-        let video_controls = mode == MediaMode::Videos || (mode == MediaMode::WallpaperEngine
-            && !self.themes.web_active() && (self.themes.video.is_some()
-                || media.selected().is_some_and(|entry| entry.kind == "video")));
+        let web_controls = mode == MediaMode::WallpaperEngine
+            && (self.themes.web_active() || (self.themes.video.is_none() && selected_web));
+        let video_controls = mode == MediaMode::Videos
+            || (mode == MediaMode::WallpaperEngine
+                && !self.themes.web_active()
+                && (self.themes.video.is_some()
+                    || media.selected().is_some_and(|entry| entry.kind == "video")));
         let error = if !media.error.is_empty() {
             media.error.clone()
         } else {
@@ -1050,14 +1053,20 @@ impl Switcher {
                         matches!(mode, MediaMode::Images | MediaMode::Videos)
                             .then(|| self.render_media_selection(disabled, cx)),
                     )
-                    .children((mode == MediaMode::WallpaperEngine)
-                        .then(|| self.render_workshop_filter(disabled, cx)))
-                    .children(matches!(mode, MediaMode::Images | MediaMode::Videos)
-                        .then(|| self.render_source_filter(mode, disabled, cx)))
+                    .children(
+                        (mode == MediaMode::WallpaperEngine)
+                            .then(|| self.render_workshop_filter(disabled, cx)),
+                    )
+                    .children(
+                        matches!(mode, MediaMode::Images | MediaMode::Videos)
+                            .then(|| self.render_source_filter(mode, disabled, cx)),
+                    )
                     .child(self.render_theme_sort(cx))
                     .child(self.render_source_button(disabled, cx))
-                    .children((mode != MediaMode::WallpaperEngine)
-                        .then(|| self.render_thumbnail_cache_button(cx))),
+                    .children(
+                        (mode != MediaMode::WallpaperEngine)
+                            .then(|| self.render_thumbnail_cache_button(cx)),
+                    ),
             )
             .children((!error.is_empty()).then(|| {
                 let detail = error.clone();
@@ -1169,7 +1178,9 @@ impl Switcher {
                                                     list_height + 0.5
                                                 }))
                                                 .children(
-                                                    this.theme_ui.media.entries()
+                                                    this.theme_ui
+                                                        .media
+                                                        .entries()
                                                         .skip(row * columns)
                                                         .take(columns)
                                                         .map(|entry| {
@@ -1228,7 +1239,9 @@ impl Switcher {
                                             .primary()
                                             .label(if mode == MediaMode::Images {
                                                 crate::tr!("media.apply_image")
-                                            } else if mode == MediaMode::Videos || (can_adjust && !selected_web) {
+                                            } else if mode == MediaMode::Videos
+                                                || (can_adjust && !selected_web)
+                                            {
                                                 crate::tr!("media.apply_video")
                                             } else {
                                                 crate::tr!("media.apply_wallpaper")
@@ -1282,56 +1295,70 @@ impl Switcher {
                                                 },
                                         )
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm_delete_media(this.media_targets(), window, cx);
+                                            this.confirm_delete_media(
+                                                this.media_targets(),
+                                                window,
+                                                cx,
+                                            );
                                         }))
                                 },
                             )),
                     )
-                    .children((video_controls || web_controls).then(
-                        || {
-                            let disabled = disabled || !self.theme_ui.synced;
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .min_w_0()
-                                .gap_2()
-                                .children(video_controls.then(|| self.render_video_progress(disabled, cx)))
-                                .children(video_controls.then(|| self.render_video_speed(disabled, cx)))
-                                .child(
-                                    Checkbox::new("video-muted")
-                                        .label(crate::tr!("media.video_muted"))
-                                        .checked(self.themes.video_muted)
-                                        .disabled(disabled)
-                                        .on_click(cx.listener(|this, checked, window, cx| {
-                                            this.run(Operation::VideoMuted(*checked), window, cx);
-                                        })),
-                                )
-                                .children((!self.themes.video_muted).then(|| {
-                                    self.render_video_volume(disabled, cx)
-                                }))
-                        },
-                    ))
-                    .children((mode != MediaMode::WallpaperEngine || can_apply || self.themes.web_active()).then(|| {
+                    .children((video_controls || web_controls).then(|| {
+                        let disabled = disabled || !self.theme_ui.synced;
                         div()
                             .flex()
                             .items_center()
-                            .gap_4()
-                            .child(self.render_effect_slider(
-                                false,
-                                disabled
-                                    || (self.themes.image.is_none() && self.themes.video.is_none() && !self.themes.web_active())
-                                    || !self.theme_ui.synced,
-                                cx,
-                            ))
-                            .child(self.render_effect_slider(
-                                true,
-                                disabled
-                                    || (self.themes.image.is_none() && self.themes.video.is_none() && !self.themes.web_active())
-                                    || !self.theme_ui.synced,
-                                cx,
-                            ))
-                    })),
+                            .flex_wrap()
+                            .min_w_0()
+                            .gap_2()
+                            .children(
+                                video_controls.then(|| self.render_video_progress(disabled, cx)),
+                            )
+                            .children(video_controls.then(|| self.render_video_speed(disabled, cx)))
+                            .child(
+                                Checkbox::new("video-muted")
+                                    .label(crate::tr!("media.video_muted"))
+                                    .checked(self.themes.video_muted)
+                                    .disabled(disabled)
+                                    .on_click(cx.listener(|this, checked, window, cx| {
+                                        this.run(Operation::VideoMuted(*checked), window, cx);
+                                    })),
+                            )
+                            .children(
+                                (!self.themes.video_muted)
+                                    .then(|| self.render_video_volume(disabled, cx)),
+                            )
+                    }))
+                    .children(
+                        (mode != MediaMode::WallpaperEngine
+                            || can_apply
+                            || self.themes.web_active())
+                        .then(|| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .child(self.render_effect_slider(
+                                    false,
+                                    disabled
+                                        || (self.themes.image.is_none()
+                                            && self.themes.video.is_none()
+                                            && !self.themes.web_active())
+                                        || !self.theme_ui.synced,
+                                    cx,
+                                ))
+                                .child(self.render_effect_slider(
+                                    true,
+                                    disabled
+                                        || (self.themes.image.is_none()
+                                            && self.themes.video.is_none()
+                                            && !self.themes.web_active())
+                                        || !self.theme_ui.synced,
+                                    cx,
+                                ))
+                        }),
+                    ),
             )
     }
 }

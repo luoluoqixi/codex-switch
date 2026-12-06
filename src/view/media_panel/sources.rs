@@ -20,18 +20,25 @@ impl FolderFilter {
             self.selected = None;
             return;
         }
-        self.matches.extend(snapshot.entries(mode).iter().enumerate().filter_map(
-            |(index, entry)| entry.path.starts_with(root).then_some(index),
-        ));
+        self.matches.extend(
+            snapshot
+                .entries(mode)
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| entry.path.starts_with(root).then_some(index)),
+        );
     }
 }
 
 fn folder_labels(paths: &[PathBuf]) -> Vec<String> {
     let names: Vec<_> = paths
         .iter()
-        .map(|path| path.file_name().map_or_else(|| display_path(path), |name| {
-            name.to_string_lossy().into_owned()
-        }))
+        .map(|path| {
+            path.file_name().map_or_else(
+                || display_path(path),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
         .collect();
     let mut counts = BTreeMap::new();
     for name in &names {
@@ -39,20 +46,23 @@ fn folder_labels(paths: &[PathBuf]) -> Vec<String> {
     }
     let mut used: BTreeSet<_> = counts.keys().cloned().collect();
     let mut numbers = BTreeMap::new();
-    names.into_iter().map(|name| {
-        let key = name.to_lowercase();
-        if counts[&key] == 1 {
-            return name;
-        }
-        let number = numbers.entry(key).or_insert(0);
-        loop {
-            *number += 1;
-            let label = format!("{name} ({number})");
-            if used.insert(label.to_lowercase()) {
-                return label;
+    names
+        .into_iter()
+        .map(|name| {
+            let key = name.to_lowercase();
+            if counts[&key] == 1 {
+                return name;
             }
-        }
-    }).collect()
+            let number = numbers.entry(key).or_insert(0);
+            loop {
+                *number += 1;
+                let label = format!("{name} ({number})");
+                if used.insert(label.to_lowercase()) {
+                    return label;
+                }
+            }
+        })
+        .collect()
 }
 
 impl MediaPanel {
@@ -101,7 +111,9 @@ impl Switcher {
         let labels = folder_labels(paths);
         let selected = media.source_filter(mode);
         let all = crate::tr!("media.source_filter_all");
-        let folder = paths.iter().position(|path| Some(path.as_path()) == selected)
+        let folder = paths
+            .iter()
+            .position(|path| Some(path.as_path()) == selected)
             .map_or(all, |index| labels[index].as_str());
         let label = crate::tr!("media.source_filter"; folder = folder);
         let tooltip = selected.map_or_else(|| label.clone(), display_path);
@@ -133,7 +145,8 @@ impl Switcher {
                                 .max_w(rems(15.))
                                 .truncate()
                                 .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+                                    gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                        .build(window, cx)
                                 })
                                 .child(text.clone())
                         })
@@ -148,7 +161,8 @@ impl Switcher {
                                 return;
                             }
                             let media = &mut this.theme_ui.media;
-                            if media.mode == mode && media.source_filter(mode) != source.as_deref() {
+                            if media.mode == mode && media.source_filter(mode) != source.as_deref()
+                            {
                                 media.set_source_filter(mode, source.clone());
                                 this.media_filter_changed(cx);
                             }
@@ -463,4 +477,3 @@ impl Render for SourceManager {
             )
     }
 }
-

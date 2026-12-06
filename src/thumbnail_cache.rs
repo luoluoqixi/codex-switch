@@ -47,30 +47,46 @@ pub(crate) fn revision(mode: MediaMode) -> u64 {
 pub(crate) fn clear_all() -> Result<()> {
     let result = clear_all_at(&directory()?);
     // Even partial deletion must invalidate in-memory preview keys.
-    for revision in &REVISIONS { revision.fetch_add(1, Ordering::AcqRel); }
+    for revision in &REVISIONS {
+        revision.fetch_add(1, Ordering::AcqRel);
+    }
     result
 }
 
 fn clear_all_at(root: &Path) -> Result<()> {
-    let _guards = LOCKS.iter().map(|lock| lock.lock()
-        .map_err(|_| anyhow::anyhow!("Thumbnail cache is busy")))
+    let _guards = LOCKS
+        .iter()
+        .map(|lock| {
+            lock.lock()
+                .map_err(|_| anyhow::anyhow!("Thumbnail cache is busy"))
+        })
         .collect::<Result<Vec<_>>>()?;
-    if !cache_directory(root)? { return Ok(()); }
+    if !cache_directory(root)? {
+        return Ok(());
+    }
     let mut failure = None;
     for mode in MediaMode::ALL {
         let dir = root.join(namespace(mode));
         let result = cache_directory(&dir).and_then(|exists| {
-            if exists { fs::remove_dir_all(&dir)?; }
+            if exists {
+                fs::remove_dir_all(&dir)?;
+            }
             Ok(())
         });
-        if let Err(error) = result { failure.get_or_insert(error); }
+        if let Err(error) = result {
+            failure.get_or_insert(error);
+        }
     }
     failure.map_or(Ok(()), Err)
 }
 
 pub(crate) fn usage() -> Result<u64> {
-    let _guards = LOCKS.iter().map(|lock| lock.lock()
-        .map_err(|_| anyhow::anyhow!("Thumbnail cache is busy")))
+    let _guards = LOCKS
+        .iter()
+        .map(|lock| {
+            lock.lock()
+                .map_err(|_| anyhow::anyhow!("Thumbnail cache is busy"))
+        })
         .collect::<Result<Vec<_>>>()?;
     usage_at(&directory()?)
 }
@@ -82,13 +98,19 @@ fn linked(metadata: &fs::Metadata) -> bool {
         metadata.file_attributes() & 0x400 != 0
     }
     #[cfg(not(target_os = "windows"))]
-    { metadata.file_type().is_symlink() }
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 fn cache_directory(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
-            ensure!(!linked(&metadata) && metadata.is_dir(), "Invalid thumbnail cache directory: {}", path.display());
+            ensure!(
+                !linked(&metadata) && metadata.is_dir(),
+                "Invalid thumbnail cache directory: {}",
+                path.display()
+            );
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -97,17 +119,24 @@ fn cache_directory(path: &Path) -> Result<bool> {
 }
 
 fn usage_at(root: &Path) -> Result<u64> {
-    if !cache_directory(root)? { return Ok(0); }
+    if !cache_directory(root)? {
+        return Ok(0);
+    }
     let mut pending = vec![root.to_owned()];
     let mut size = 0_u64;
     while let Some(path) = pending.pop() {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let metadata = fs::symlink_metadata(entry.path())?;
-            if linked(&metadata) { continue; }
-            if metadata.is_dir() { pending.push(entry.path()); }
-            else if metadata.is_file() {
-                size = size.checked_add(metadata.len()).context("Thumbnail cache size overflow")?;
+            if linked(&metadata) {
+                continue;
+            }
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else if metadata.is_file() {
+                size = size
+                    .checked_add(metadata.len())
+                    .context("Thumbnail cache size overflow")?;
             }
         }
     }
@@ -122,7 +151,10 @@ pub(crate) fn read(preview: &ThemePreview) -> Result<Vec<u8>> {
 }
 
 fn cached(root: &Path, preview: &ThemePreview) -> Result<Vec<u8>> {
-    ensure!(preview.library() != MediaMode::WallpaperEngine, "Wallpaper Engine uses original previews");
+    ensure!(
+        preview.library() != MediaMode::WallpaperEngine,
+        "Wallpaper Engine uses original previews"
+    );
     // Keys include path, metadata, embedded/video source kind, and a format version.
     let key = format!(
         "{:x}",
@@ -206,7 +238,10 @@ fn rebuild_at(root: &Path, mode: MediaMode, previews: &[ThemePreview]) -> Result
     }
     let mut generated = 0;
     let mut failed = 0;
-    for preview in previews.iter().filter(|p| mode != MediaMode::WallpaperEngine && p.library() == mode) {
+    for preview in previews
+        .iter()
+        .filter(|p| mode != MediaMode::WallpaperEngine && p.library() == mode)
+    {
         if cached(root, preview).is_ok() {
             generated += 1;
         } else {
@@ -368,14 +403,20 @@ mod tests {
         image::RgbImage::new(20, 10).save(&original).unwrap();
         let preview = ThemePreview::from_file(original.clone());
         let first = cached(&root, &preview).unwrap();
-        for mode in [MediaMode::Themes, MediaMode::Videos, MediaMode::WallpaperEngine] {
+        for mode in [
+            MediaMode::Themes,
+            MediaMode::Videos,
+            MediaMode::WallpaperEngine,
+        ] {
             fs::create_dir_all(root.join(namespace(mode))).unwrap();
             fs::write(root.join(namespace(mode)).join("old.png"), b"old").unwrap();
         }
         assert_eq!(usage_at(&root).unwrap(), first.len() as u64 + 9);
         clear_all_at(&root).unwrap();
         assert_eq!(usage_at(&root).unwrap(), 0);
-        for mode in MediaMode::ALL { assert!(!root.join(namespace(mode)).exists()); }
+        for mode in MediaMode::ALL {
+            assert!(!root.join(namespace(mode)).exists());
+        }
         assert!(original.is_file());
         assert_eq!(cached(&root, &preview).unwrap(), first);
         clear_all_at(&root).unwrap();

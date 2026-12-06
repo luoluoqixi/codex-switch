@@ -21,7 +21,13 @@ enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [Self; 5] = [Self::General, Self::Startup, Self::Profiles, Self::Media, Self::Cache];
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Startup,
+        Self::Profiles,
+        Self::Media,
+        Self::Cache,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -86,9 +92,15 @@ impl SettingsForm {
             resetting_window_size: false,
             cache_busy: false,
             cache_usage: None,
-            image_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_image_directory)),
-            video_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_video_directory)),
-            wallpaper_directory: cx.new(|cx| InputState::new(window, cx).default_value(settings.wallpaper_engine_directory)),
+            image_directory: cx.new(|cx| {
+                InputState::new(window, cx).default_value(settings.theme_image_directory)
+            }),
+            video_directory: cx.new(|cx| {
+                InputState::new(window, cx).default_value(settings.theme_video_directory)
+            }),
+            wallpaper_directory: cx.new(|cx| {
+                InputState::new(window, cx).default_value(settings.wallpaper_engine_directory)
+            }),
             wallpaper_preview_hover_only: settings.wallpaper_preview_hover_only,
             version_limit: cx.new(|cx| {
                 InputState::new(window, cx).default_value(settings.max_versions.to_string())
@@ -106,43 +118,76 @@ impl SettingsForm {
 }
 
 impl AuxiliaryWindow {
-    fn choose_media_directory(&mut self, mode: crate::media_library::MediaMode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.owner.read(cx).operation_pending() { return; }
-        self.owner.update(cx, |owner, cx| { owner.prompt_open = true; cx.notify(); });
+    fn choose_media_directory(
+        &mut self,
+        mode: crate::media_library::MediaMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.owner.read(cx).operation_pending() {
+            return;
+        }
+        self.owner.update(cx, |owner, cx| {
+            owner.prompt_open = true;
+            cx.notify();
+        });
         let owner = self.owner.clone();
         let child = cx.entity().downgrade();
         let origin = window.window_handle();
         cx.defer(move |cx| {
-            let receiver = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true,
-                multiple: false, prompt: Some(crate::tr!("media.choose_directory").into()) });
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(crate::tr!("media.choose_directory").into()),
+            });
             cx.spawn(async move |cx| {
                 let result = receiver.await;
                 cx.update(|cx| {
-                    owner.update(cx, |owner, cx| { owner.prompt_open = false; cx.notify(); });
+                    owner.update(cx, |owner, cx| {
+                        owner.prompt_open = false;
+                        cx.notify();
+                    });
                     let _ = cx.update_window(origin, |_, window, cx| {
                         let _ = child.update(cx, |child, cx| {
                             match result {
-                                Ok(Ok(Some(paths))) => if let Some(path) = paths.first()
-                                    && let WindowContent::Settings(form) = &child.content {
-                                    let input = match mode {
-                                        crate::media_library::MediaMode::Videos => &form.video_directory,
-                                        crate::media_library::MediaMode::WallpaperEngine => &form.wallpaper_directory,
-                                        _ => &form.image_directory,
-                                    };
-                                    input.update(cx, |input, cx| input.set_value(path.to_string_lossy().into_owned(), window, cx));
-                                },
-                                Ok(Ok(None)) => {},
+                                Ok(Ok(Some(paths))) => {
+                                    if let Some(path) = paths.first()
+                                        && let WindowContent::Settings(form) = &child.content
+                                    {
+                                        let input = match mode {
+                                            crate::media_library::MediaMode::Videos => {
+                                                &form.video_directory
+                                            }
+                                            crate::media_library::MediaMode::WallpaperEngine => {
+                                                &form.wallpaper_directory
+                                            }
+                                            _ => &form.image_directory,
+                                        };
+                                        input.update(cx, |input, cx| {
+                                            input.set_value(
+                                                path.to_string_lossy().into_owned(),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                }
+                                Ok(Ok(None)) => {}
                                 _ => child.error = crate::tr!("media.picker_failed").into(),
                             }
                             cx.notify();
                         });
                     });
                 });
-            }).detach();
+            })
+            .detach();
         });
     }
     fn reset_main_window_size(&mut self, cx: &mut Context<Self>) {
-        let WindowContent::Settings(form) = &mut self.content else { return };
+        let WindowContent::Settings(form) = &mut self.content else {
+            return;
+        };
         if form.resetting_window_size || self.owner.read(cx).operation_pending() {
             return;
         }
@@ -153,10 +198,14 @@ impl AuxiliaryWindow {
         // Resizing the parent may synchronously render it. Release the settings
         // view lease first, while keeping native parent modality in place.
         cx.defer(move |cx| {
-            let request = crate::shell::reset_main_window_size(cx).map_err(|error| format!("{error:#}"));
+            let request =
+                crate::shell::reset_main_window_size(cx).map_err(|error| format!("{error:#}"));
             cx.spawn(async move |cx| {
                 let result = match request {
-                    Ok(reply) => reply.recv().await.unwrap_or_else(|error| Err(error.to_string())),
+                    Ok(reply) => reply
+                        .recv()
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string())),
                     Err(error) => Err(error),
                 };
                 let _ = view.update(cx, |this, cx| {
@@ -164,12 +213,18 @@ impl AuxiliaryWindow {
                         form.resetting_window_size = false;
                     }
                     match result {
-                        Ok(()) => this.message = crate::tr!("settings_window.window_size_reset").into(),
-                        Err(error) => this.error = crate::tr!("settings_window.window_size_save_failed"; error = error),
+                        Ok(()) => {
+                            this.message = crate::tr!("settings_window.window_size_reset").into()
+                        }
+                        Err(error) => {
+                            this.error =
+                                crate::tr!("settings_window.window_size_save_failed"; error = error)
+                        }
                     }
                     cx.notify();
                 });
-            }).detach();
+            })
+            .detach();
         });
         cx.notify();
     }
@@ -189,7 +244,9 @@ impl AuxiliaryWindow {
             .and_then(Settings::parse_video_progress_interval)
         else {
             form.tab = SettingsTab::Media;
-            form.video_progress_interval.focus_handle(cx).focus(window, cx);
+            form.video_progress_interval
+                .focus_handle(cx)
+                .focus(window, cx);
             self.error = crate::tr!("settings_window.video_progress_interval_invalid").into();
             cx.notify();
             return;
@@ -211,9 +268,27 @@ impl AuxiliaryWindow {
                     video_progress_interval,
                     startup_page: form.startup_page,
                     max_versions,
-                    theme_image_directory: form.image_directory.read(cx).value().trim().trim_matches('"').to_string(),
-                    theme_video_directory: form.video_directory.read(cx).value().trim().trim_matches('"').to_string(),
-                    wallpaper_engine_directory: form.wallpaper_directory.read(cx).value().trim().trim_matches('"').to_string(),
+                    theme_image_directory: form
+                        .image_directory
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
+                    theme_video_directory: form
+                        .video_directory
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
+                    wallpaper_engine_directory: form
+                        .wallpaper_directory
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
                     wallpaper_preview_hover_only: form.wallpaper_preview_hover_only,
                     chatgpt_app_path,
                     theme_directory: form
@@ -382,7 +457,9 @@ impl AuxiliaryWindow {
                     .min_w_0()
                     .flex_shrink_0()
                     .selected_index(form.tab as usize)
-                    .children(SettingsTab::ALL.map(|tab| Tab::new().label(tab.label()).disabled(busy)))
+                    .children(
+                        SettingsTab::ALL.map(|tab| Tab::new().label(tab.label()).disabled(busy)),
+                    )
                     .on_click(cx.listener(|this, index, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content
                             && let Some(&tab) = SettingsTab::ALL.get(*index)
@@ -413,10 +490,23 @@ impl AuxiliaryWindow {
     }
 
     fn render_general_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
-        div().flex().flex_col().gap_2()
-                .child(div().font_semibold().child(crate::tr!("settings_window.language")))
-                .child(RadioGroup::new("language").layout(Axis::Horizontal)
-                    .selected_index(Some(if form.language == Language::English { 0 } else { 1 }))
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_semibold()
+                    .child(crate::tr!("settings_window.language")),
+            )
+            .child(
+                RadioGroup::new("language")
+                    .layout(Axis::Horizontal)
+                    .selected_index(Some(if form.language == Language::English {
+                        0
+                    } else {
+                        1
+                    }))
                     .children([
                         Radio::new("language-en").label("English"),
                         Radio::new("language-zh-cn").label("简体中文"),
@@ -424,24 +514,43 @@ impl AuxiliaryWindow {
                     .disabled(busy)
                     .on_change(cx.listener(|this, index, _, cx| {
                         if let WindowContent::Settings(form) = &mut this.content {
-                            form.language = if *index == 0 { Language::English } else { Language::SimplifiedChinese };
+                            form.language = if *index == 0 {
+                                Language::English
+                            } else {
+                                Language::SimplifiedChinese
+                            };
                         }
                         this.error.clear();
                         cx.notify();
-                    })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("settings_window.language_help")))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.appearance")))
-                .child(RadioGroup::new("appearance").layout(Axis::Horizontal)
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.language_help")),
+            )
+            .child(
+                div()
+                    .font_semibold()
+                    .mt_2()
+                    .child(crate::tr!("settings_window.appearance")),
+            )
+            .child(
+                RadioGroup::new("appearance")
+                    .layout(Axis::Horizontal)
                     .selected_index(Some(match form.appearance {
                         Appearance::System => 0,
                         Appearance::Light => 1,
                         Appearance::Dark => 2,
                     }))
                     .children([
-                        Radio::new("appearance-system").label(crate::tr!("settings_window.appearance_system")),
-                        Radio::new("appearance-light").label(crate::tr!("settings_window.appearance_light")),
-                        Radio::new("appearance-dark").label(crate::tr!("settings_window.appearance_dark")),
+                        Radio::new("appearance-system")
+                            .label(crate::tr!("settings_window.appearance_system")),
+                        Radio::new("appearance-light")
+                            .label(crate::tr!("settings_window.appearance_light")),
+                        Radio::new("appearance-dark")
+                            .label(crate::tr!("settings_window.appearance_dark")),
                     ])
                     .disabled(busy)
                     .on_change(cx.listener(|this, index, _, cx| {
@@ -454,18 +563,29 @@ impl AuxiliaryWindow {
                         }
                         this.error.clear();
                         cx.notify();
-                    })))
-                .child(div().font_semibold().mt_2().child(crate::tr!("settings_window.animation_effects")))
-                .child(RadioGroup::new("animation-effects").layout(Axis::Horizontal)
+                    })),
+            )
+            .child(
+                div()
+                    .font_semibold()
+                    .mt_2()
+                    .child(crate::tr!("settings_window.animation_effects")),
+            )
+            .child(
+                RadioGroup::new("animation-effects")
+                    .layout(Axis::Horizontal)
                     .selected_index(Some(match form.animation_effects {
                         AnimationEffects::System => 0,
                         AnimationEffects::Enabled => 1,
                         AnimationEffects::Disabled => 2,
                     }))
                     .children([
-                        Radio::new("animation-system").label(crate::tr!("settings_window.animation_system")),
-                        Radio::new("animation-enabled").label(crate::tr!("settings_window.animation_enabled")),
-                        Radio::new("animation-disabled").label(crate::tr!("settings_window.animation_disabled")),
+                        Radio::new("animation-system")
+                            .label(crate::tr!("settings_window.animation_system")),
+                        Radio::new("animation-enabled")
+                            .label(crate::tr!("settings_window.animation_enabled")),
+                        Radio::new("animation-disabled")
+                            .label(crate::tr!("settings_window.animation_disabled")),
                     ])
                     .disabled(busy)
                     .on_change(cx.listener(|this, index, _, cx| {
@@ -478,51 +598,136 @@ impl AuxiliaryWindow {
                         }
                         this.error.clear();
                         cx.notify();
-                    })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("settings_window.animation_help")))
-                .child(div().flex().items_center().gap_3().mt_2()
-                    .child(div().text_sm().child(crate::tr!("settings_window.window_size")))
-                    .child(Button::new("reset-main-window-size").outline()
-                        .label(crate::tr!("settings_window.reset_window_size"))
-                        .disabled(busy || form.resetting_window_size)
-                        .on_click(cx.listener(|this, _, _, cx| this.reset_main_window_size(cx)))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("settings_window.window_size_help")))
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.animation_help")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .mt_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(crate::tr!("settings_window.window_size")),
+                    )
+                    .child(
+                        Button::new("reset-main-window-size")
+                            .outline()
+                            .label(crate::tr!("settings_window.reset_window_size"))
+                            .disabled(busy || form.resetting_window_size)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.reset_main_window_size(cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("settings_window.window_size_help")),
+            )
     }
 
-    fn render_startup_settings(&self, form: &SettingsForm, busy: bool, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().gap_2()
-                .child(div().font_semibold().child(crate::tr!("settings_window.startup_and_closing")))
-                .child(div().flex().items_center().gap_3()
-                    .child(div().text_sm().child(crate::tr!("settings_window.startup_page")))
-                    .child(self.render_startup_page(form.startup_page, busy, cx)))
-                .child(Switch::new("launch-at-login").label(crate::tr!("settings_window.launch_codex_switch_at_login"))
-                    .checked(form.launch_at_login).disabled(busy)
+    fn render_startup_settings(
+        &self,
+        form: &SettingsForm,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_semibold()
+                    .child(crate::tr!("settings_window.startup_and_closing")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(crate::tr!("settings_window.startup_page")),
+                    )
+                    .child(self.render_startup_page(form.startup_page, busy, cx)),
+            )
+            .child(
+                Switch::new("launch-at-login")
+                    .label(crate::tr!("settings_window.launch_codex_switch_at_login"))
+                    .checked(form.launch_at_login)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content { form.launch_at_login = *checked; }
-                        this.error.clear(); cx.notify();
-                    })))
-                .children(form.launch_at_login.then(|| Switch::new("launch-hidden-to-tray").label(crate::tr!("settings_window.launch_hidden_to_tray"))
-                    .checked(form.launch_hidden_to_tray).disabled(busy || !cfg!(any(target_os = "windows", target_os = "macos")))
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.launch_at_login = *checked;
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })),
+            )
+            .children(form.launch_at_login.then(|| {
+                Switch::new("launch-hidden-to-tray")
+                    .label(crate::tr!("settings_window.launch_hidden_to_tray"))
+                    .checked(form.launch_hidden_to_tray)
+                    .disabled(busy || !cfg!(any(target_os = "windows", target_os = "macos")))
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content { form.launch_hidden_to_tray = *checked; }
-                        this.error.clear(); cx.notify();
-                    }))))
-                .child(Switch::new("exit-on-close").label(crate::tr!("settings_window.quit_when_the_main_window_closes"))
-                    .checked(form.exit_on_close).disabled(busy)
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.launch_hidden_to_tray = *checked;
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                Switch::new("exit-on-close")
+                    .label(crate::tr!(
+                        "settings_window.quit_when_the_main_window_closes"
+                    ))
+                    .checked(form.exit_on_close)
+                    .disabled(busy)
                     .on_click(cx.listener(|this, checked, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content { form.exit_on_close = *checked; }
-                        this.error.clear(); cx.notify();
-                    })))
-                .child(div().font_semibold().mt_2().child(crate::tr!("update.settings_heading")))
-                .child(Switch::new("auto-check-updates").label(crate::tr!("update.auto_check_updates"))
-                    .checked(form.auto_check_updates).disabled(busy)
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.exit_on_close = *checked;
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .font_semibold()
+                    .mt_2()
+                    .child(crate::tr!("update.settings_heading")),
+            )
+            .child(
+                Switch::new("auto-check-updates")
+                    .label(crate::tr!("update.auto_check_updates"))
+                    .checked(form.auto_check_updates)
+                    .disabled(busy)
                     .on_change(cx.listener(|this, checked, _, cx| {
-                        if let WindowContent::Settings(form) = &mut this.content { form.auto_check_updates = *checked; }
-                        this.error.clear(); cx.notify();
-                    })))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::tr!("update.auto_check_help")))
+                        if let WindowContent::Settings(form) = &mut this.content {
+                            form.auto_check_updates = *checked;
+                        }
+                        this.error.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("update.auto_check_help")),
+            )
     }
 
     fn render_profile_settings(&self, form: &SettingsForm, busy: bool, cx: &Context<Self>) -> Div {
@@ -591,16 +796,36 @@ impl AuxiliaryWindow {
                     })))
     }
 
-    fn render_cache_settings(&self, form: &SettingsForm, busy: bool, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().gap_2()
-                .child(div().font_semibold().child(crate::tr!("settings_window.thumbnail_cache")))
-                .child(Button::new("open-thumbnail-cache").outline()
-                    .icon(IconName::FolderOpen).label(crate::tr!("media.cache_open"))
+    fn render_cache_settings(
+        &self,
+        form: &SettingsForm,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_semibold()
+                    .child(crate::tr!("settings_window.thumbnail_cache")),
+            )
+            .child(
+                Button::new("open-thumbnail-cache")
+                    .outline()
+                    .icon(IconName::FolderOpen)
+                    .label(crate::tr!("media.cache_open"))
                     .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_thumbnail_cache(cx))))
-                .child(self.render_thumbnail_cache_actions(form, busy, cx))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                    .child(crate::tr!("media.cache_help")))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_thumbnail_cache(cx))),
+            )
+            .child(self.render_thumbnail_cache_actions(form, busy, cx))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("media.cache_help")),
+            )
     }
 
     fn open_thumbnail_cache(&mut self, cx: &mut Context<Self>) {
@@ -609,15 +834,16 @@ impl AuxiliaryWindow {
             std::fs::create_dir_all(&path)?;
             anyhow::Ok(path)
         });
-        cx.spawn(async move |this, cx| {
-            match job.await {
-                Ok(path) => cx.update(|cx| cx.open_with_system(&path)),
-                Err(error) => { let _ = this.update(cx, |this, cx| {
+        cx.spawn(async move |this, cx| match job.await {
+            Ok(path) => cx.update(|cx| cx.open_with_system(&path)),
+            Err(error) => {
+                let _ = this.update(cx, |this, cx| {
                     this.error = format!("{error:#}");
                     cx.notify();
-                }); }
+                });
             }
-        }).detach();
+        })
+        .detach();
     }
 }
 

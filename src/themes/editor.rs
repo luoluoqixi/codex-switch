@@ -44,10 +44,22 @@ fn optional_css(path: &Path) -> Result<Option<String>> {
 }
 
 impl ThemeService {
-    pub(crate) fn delete_media(&self, media: &crate::media_library::MediaLibrary, mode: crate::media_library::MediaMode, configured: &str, paths: &[PathBuf]) -> Result<String> {
+    pub(crate) fn delete_media(
+        &self,
+        media: &crate::media_library::MediaLibrary,
+        mode: crate::media_library::MediaMode,
+        configured: &str,
+        paths: &[PathBuf],
+    ) -> Result<String> {
         let paths = media.deletion_paths(mode, configured, paths)?;
-        let mut library = self.inner.lock().map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
-        let active = library.image.as_ref().map(|image| &image.path)
+        let mut library = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
+        let active = library
+            .image
+            .as_ref()
+            .map(|image| &image.path)
             .or_else(|| library.video.as_ref().map(|video| &video.path))
             .and_then(|path| fs::canonicalize(path).ok());
         if active.is_some_and(|active| paths.contains(&active)) {
@@ -55,7 +67,8 @@ impl ThemeService {
             library.save()?;
         }
         for path in &paths {
-            fs::remove_file(path).with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
+            fs::remove_file(path)
+                .with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
         }
         Ok(crate::tr!("media.deleted"; count = paths.len()))
     }

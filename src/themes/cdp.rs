@@ -287,7 +287,9 @@ impl Session {
                 match playback {
                     VideoPlayback::DirectFile => self.stage_video_file(video)?,
                     VideoPlayback::ChunkedCdp => video
-                        .transfer_chunks(control.as_ref(), |expression| self.evaluate(expression))?,
+                        .transfer_chunks(control.as_ref(), |expression| {
+                            self.evaluate(expression)
+                        })?,
                 }
             }
             control.as_ref().map_or(Ok(()), super::VideoApply::check)
@@ -330,7 +332,10 @@ impl Session {
             video.check_unchanged()
         })();
         // Also release the input when cancellation hid its object ID from us.
-        let _ = self.call("Runtime.releaseObjectGroup", json!({"objectGroup": OBJECT_GROUP}));
+        let _ = self.call(
+            "Runtime.releaseObjectGroup",
+            json!({"objectGroup": OBJECT_GROUP}),
+        );
         result
     }
 
@@ -442,7 +447,9 @@ impl Session {
             );
             self.applied = true;
             #[cfg(windows)]
-            { self.web_frame = 0; }
+            {
+                self.web_frame = 0;
+            }
         }
         Ok(true)
     }
@@ -527,21 +534,31 @@ impl Runtime {
         control: Option<&super::VideoApply>,
     ) -> Result<ThemeStatus> {
         #[cfg(windows)]
-        let web = script.lines().next()
+        let web = script
+            .lines()
+            .next()
             .and_then(|line| line.strip_prefix(super::web_wallpaper::SCRIPT_PREFIX))
             .map(|header| -> Result<_> {
                 let header: Value = serde_json::from_str(header)?;
-                let project = serde_json::from_value::<std::path::PathBuf>(header["project"].clone())?;
+                let project =
+                    serde_json::from_value::<std::path::PathBuf>(header["project"].clone())?;
                 let audio = super::web_wallpaper::Audio {
                     muted: header["muted"].as_bool().unwrap_or(true),
                     volume: header["volume"].as_u64().unwrap_or(100).min(100) as u8,
                 };
                 Ok((project, audio))
-            }).transpose()?;
+            })
+            .transpose()?;
         #[cfg(windows)]
-        let next_capture = web.as_ref()
-            .filter(|(path, _)| self.web_capture.as_ref().is_none_or(|active| active.project != *path))
-            .map(|(path, _)| super::web_wallpaper::Capture::start(path.clone(), Default::default())).transpose()?;
+        let next_capture = web
+            .as_ref()
+            .filter(|(path, _)| {
+                self.web_capture
+                    .as_ref()
+                    .is_none_or(|active| active.project != *path)
+            })
+            .map(|(path, _)| super::web_wallpaper::Capture::start(path.clone(), Default::default()))
+            .transpose()?;
         self.effects_patch = None;
         self.revision += 1;
         let result = self.refresh_controlled(script, control);
@@ -556,13 +573,21 @@ impl Runtime {
                 return Err(super::VideoApplyCancelled.into());
             }
             result
-        } else { result };
+        } else {
+            result
+        };
         #[cfg(windows)]
         if result.is_ok() {
             if let Some((_, audio)) = web {
-                if next_capture.is_some() { self.web_capture = next_capture; }
-                if let Some(capture) = &self.web_capture { capture.set_audio(audio); }
-            } else { self.web_capture = None; }
+                if next_capture.is_some() {
+                    self.web_capture = next_capture;
+                }
+                if let Some(capture) = &self.web_capture {
+                    capture.set_audio(audio);
+                }
+            } else {
+                self.web_capture = None;
+            }
         }
         result
     }
@@ -576,34 +601,62 @@ impl Runtime {
 
     pub(super) fn has_live_wallpaper(&self) -> bool {
         #[cfg(windows)]
-        { self.web_capture.is_some() }
+        {
+            self.web_capture.is_some()
+        }
         #[cfg(not(windows))]
-        { false }
+        {
+            false
+        }
     }
 
     pub(super) fn pump_web_wallpaper(&mut self) -> Result<()> {
         #[cfg(windows)]
         {
-            let Some(capture) = &mut self.web_capture else { return Ok(()) };
+            let Some(capture) = &mut self.web_capture else {
+                return Ok(());
+            };
             let frame = match capture.latest() {
                 Ok(frame) => frame,
-                Err(error) => { self.web_capture = None; return Err(error); }
+                Err(error) => {
+                    self.web_capture = None;
+                    return Err(error);
+                }
             };
-            let Some((version, jpeg)) = frame else { return Ok(()) };
+            let Some((version, jpeg)) = frame else {
+                return Ok(());
+            };
             let mut data = None;
-            for session in self.sessions.values_mut().filter(|session| session.applied && !session.broken) {
-                let arg = if session.web_frame == version { "null" } else {
+            for session in self
+                .sessions
+                .values_mut()
+                .filter(|session| session.applied && !session.broken)
+            {
+                let arg = if session.web_frame == version {
+                    "null"
+                } else {
                     // Frame data cannot become executable source.
-                    if data.is_none() { data = Some(serde_json::to_string(&*jpeg)?); }
+                    if data.is_none() {
+                        data = Some(serde_json::to_string(&*jpeg)?);
+                    }
                     data.as_deref().unwrap_or("null")
                 };
-                let expression = format!("window.__CODEX_DREAM_SKIN_STATE__?.exchangeWebWallpaper?.({arg}) ?? null");
+                let expression = format!(
+                    "window.__CODEX_DREAM_SKIN_STATE__?.exchangeWebWallpaper?.({arg}) ?? null"
+                );
                 match session.evaluate_with_timeout(&expression, Duration::from_millis(300)) {
                     Ok(mut value) => {
-                        if value["accepted"] == true { session.web_frame = version; }
-                        if let Some(input) = value.get_mut("input") { capture.input(input.take()); }
+                        if value["accepted"] == true {
+                            session.web_frame = version;
+                        }
+                        if let Some(input) = value.get_mut("input") {
+                            capture.input(input.take());
+                        }
                     }
-                    Err(_) => { session.applied = false; session.broken = true; }
+                    Err(_) => {
+                        session.applied = false;
+                        session.broken = true;
+                    }
                 }
             }
         }
@@ -785,7 +838,9 @@ impl Runtime {
     }
     pub(super) fn clear(&mut self) -> Result<()> {
         #[cfg(windows)]
-        { self.web_capture = None; }
+        {
+            self.web_capture = None;
+        }
         let mut failures = Vec::new();
         for session in self.sessions.values_mut() {
             if let Err(error) = session.clear() {
@@ -1469,7 +1524,9 @@ mod tests {
         let size = video.size();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
             let mut reply = |method: &str, result: Value, cancel: bool| -> Value {
                 let Message::Text(request) = socket.read().unwrap() else {
@@ -1482,14 +1539,21 @@ mod tests {
                 }
                 socket
                     .send(Message::Text(
-                        json!({"id": request["id"], "result": result}).to_string().into(),
+                        json!({"id": request["id"], "result": result})
+                            .to_string()
+                            .into(),
                     ))
                     .unwrap();
                 request["params"].clone()
             };
             for (mode, reuse, success, cancel) in cases {
                 let prep = reply("Runtime.evaluate", json!({"result":{"value":reuse}}), false);
-                assert!(prep["expression"].as_str().unwrap().contains("previousBlob"));
+                assert!(
+                    prep["expression"]
+                        .as_str()
+                        .unwrap()
+                        .contains("previousBlob")
+                );
                 if reuse {
                     continue;
                 }
@@ -1516,14 +1580,22 @@ mod tests {
                     }
                     VideoPlayback::ChunkedCdp => {
                         assert!(prep["expression"].as_str().unwrap().contains("chunks: []"));
-                        let chunk = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                        let chunk =
+                            reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
                         assert!(chunk["expression"].as_str().unwrap().contains("atob("));
-                        let assemble = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
-                        assert!(assemble["expression"].as_str().unwrap().contains("new Blob(transfer.chunks"));
+                        let assemble =
+                            reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                        assert!(
+                            assemble["expression"]
+                                .as_str()
+                                .unwrap()
+                                .contains("new Blob(transfer.chunks")
+                        );
                     }
                 }
                 if !success || cancel {
-                    let cleanup = reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
+                    let cleanup =
+                        reply("Runtime.evaluate", json!({"result":{"value":true}}), false);
                     assert_eq!(cleanup["expression"], video_transfer::CLEAR);
                 }
             }
@@ -1555,7 +1627,11 @@ mod tests {
             }
             let result = session.stage_video(&video, mode);
             if cancel {
-                assert!(result.unwrap_err().is::<super::super::VideoApplyCancelled>());
+                assert!(
+                    result
+                        .unwrap_err()
+                        .is::<super::super::VideoApplyCancelled>()
+                );
             } else {
                 assert_eq!(result.is_ok(), success);
             }

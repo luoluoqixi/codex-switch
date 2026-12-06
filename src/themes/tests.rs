@@ -7,7 +7,8 @@ fn theme_scan_refreshes_preview_when_only_the_background_changes() {
     fs::write(
         temp.path().join("theme.json"),
         r#"{"name":"Preview","image":"background.png"}"#,
-    ).unwrap();
+    )
+    .unwrap();
     fs::write(temp.path().join("background.png"), b"first").unwrap();
     let first = scan(temp.path()).unwrap().remove(0);
     assert!(first.preview.is_some());
@@ -573,7 +574,14 @@ fn cancelling_video_application_restores_saved_selection_and_wallpaper_state() {
         });
     }
     let before = fs::read(&state_path).unwrap();
-    let error = service.apply_video_controlled(movie, crate::media_library::Framing::default(), None, Some(VideoApply::default())).unwrap_err();
+    let error = service
+        .apply_video_controlled(
+            movie,
+            crate::media_library::Framing::default(),
+            None,
+            Some(VideoApply::default()),
+        )
+        .unwrap_err();
     assert!(error.is::<VideoApplyCancelled>());
     assert_eq!(fs::read(&state_path).unwrap(), before);
     let library = service.inner.lock().unwrap();
@@ -596,22 +604,37 @@ fn fake_worker(service: &ThemeService) -> (Arc<Mutex<Vec<String>>>, Arc<Mutex<bo
                     let result = if *fail.lock().unwrap() {
                         Err(anyhow::anyhow!("mock transport failure"))
                     } else {
-                        control.as_ref().map_or(Ok(()), VideoApply::finish).map(|_| ThemeStatus::Applied(1))
+                        control
+                            .as_ref()
+                            .map_or(Ok(()), VideoApply::finish)
+                            .map(|_| ThemeStatus::Applied(1))
                     };
-                    if result.is_ok() { active_script = Some(script); }
+                    if result.is_ok() {
+                        active_script = Some(script);
+                    }
                     let _ = reply.send(result);
                 }
                 WorkerCommand::Effects(effects, reply) => {
-                    let script = active_script.as_deref().and_then(|script| payload::update_effects(script, effects));
+                    let script = active_script
+                        .as_deref()
+                        .and_then(|script| payload::update_effects(script, effects));
                     let result = if let Some(script) = script {
                         recorded.lock().unwrap().push(script.clone());
-                        if *fail.lock().unwrap() { Err(anyhow::anyhow!("mock transport failure")) }
-                        else { active_script = Some(script); Ok(Some(ThemeStatus::Applied(1))) }
-                    } else { Ok(None) };
+                        if *fail.lock().unwrap() {
+                            Err(anyhow::anyhow!("mock transport failure"))
+                        } else {
+                            active_script = Some(script);
+                            Ok(Some(ThemeStatus::Applied(1)))
+                        }
+                    } else {
+                        Ok(None)
+                    };
                     let _ = reply.send(result);
                 }
                 WorkerCommand::Stop | WorkerCommand::Detach => break,
-                WorkerCommand::Playback(_, _, reply) => { let _ = reply.send(Ok(None)); }
+                WorkerCommand::Playback(_, _, reply) => {
+                    let _ = reply.send(Ok(None));
+                }
             }
         }
         Ok(())
@@ -747,19 +770,32 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     let root = temp.path().join("Themes");
     let themes = effects_themes(&root);
     let source = temp.path().join("独立图片.png");
-    image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255])).save(&source).unwrap();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255]))
+        .save(&source)
+        .unwrap();
     let source = fs::canonicalize(source).unwrap();
     let original = fs::read(&source).unwrap();
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, reject) = fake_worker(&service);
-    service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     service.set_effects(45, 80, true).unwrap();
-    let framing = Framing { flip_horizontal: true, zoom: 1.5, x: 0.25, y: 0.75, ..Framing::default() };
+    let framing = Framing {
+        flip_horizontal: true,
+        zoom: 1.5,
+        x: 0.25,
+        y: 0.75,
+        ..Framing::default()
+    };
     service.apply_image(source.clone(), framing).unwrap();
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.image.as_ref(), Some(&source));
-    assert!(snapshot.full_ui, "The user's full theme preference must survive image mode");
+    assert!(
+        snapshot.full_ui,
+        "The user's full theme preference must survive image mode"
+    );
     let script = scripts.lock().unwrap().last().unwrap().clone();
     assert!(script.contains(r#""ui":"wallpaper-only""#));
     assert!(script.contains(&format!("\"wallpaperFraming\":{}", framing.json())));
@@ -767,9 +803,17 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     assert!(script.contains(r#""opacity":0.8"#));
     let before = fs::read(&state).unwrap();
     *reject.lock().unwrap() = true;
-    assert!(service.select(root.to_str().unwrap(), Some(themes[1].id.clone())).is_err());
+    assert!(
+        service
+            .select(root.to_str().unwrap(), Some(themes[1].id.clone()))
+            .is_err()
+    );
     assert_eq!(fs::read(&state).unwrap(), before);
-    assert!(service.apply_image(source.clone(), Framing::default()).is_err());
+    assert!(
+        service
+            .apply_image(source.clone(), Framing::default())
+            .is_err()
+    );
     assert_eq!(fs::read(&state).unwrap(), before);
     service.shutdown().unwrap();
     drop(service);
@@ -782,16 +826,47 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     assert!(restored_scripts.lock().unwrap()[0].contains(r#""flipHorizontal":true"#));
     let invalid_library = temp.path().join("not-a-directory");
     fs::write(&invalid_library, b"file").unwrap();
-    let isolated = restored.snapshot(invalid_library.to_str().unwrap()).unwrap();
+    let isolated = restored
+        .snapshot(invalid_library.to_str().unwrap())
+        .unwrap();
     assert_eq!(isolated.image.as_ref(), Some(&source));
-    assert!(isolated.library_error.is_some(), "An invalid theme library must not disable an independent image");
+    assert!(
+        isolated.library_error.is_some(),
+        "An invalid theme library must not disable an independent image"
+    );
     restored.set_effects(55, 70, true).unwrap();
-    assert!(restored_scripts.lock().unwrap().last().unwrap().contains(r#""ui":"wallpaper-only""#));
-    restored.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
-    assert!(restored.snapshot(root.to_str().unwrap()).unwrap().image.is_none());
-    assert!(restored_scripts.lock().unwrap().last().unwrap().contains(r#""ui":"full""#));
+    assert!(
+        restored_scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""ui":"wallpaper-only""#)
+    );
+    restored
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    assert!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .image
+            .is_none()
+    );
+    assert!(
+        restored_scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""ui":"full""#)
+    );
     assert_eq!(fs::read(&source).unwrap(), original);
-    assert_eq!(scan(&root).unwrap().len(), 2, "Image backgrounds must not become saved theme packages");
+    assert_eq!(
+        scan(&root).unwrap().len(),
+        2,
+        "Image backgrounds must not become saved theme packages"
+    );
 }
 
 #[test]
@@ -800,9 +875,15 @@ fn invalid_image_cannot_change_the_current_background_or_saved_state() {
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
-    let invalid = temp.path().join("invalid.png"); fs::write(&invalid, b"not an image").unwrap();
-    assert!(service.apply_image(invalid, crate::media_library::Framing::default()).is_err());
-    assert!(!state.exists()); assert!(scripts.lock().unwrap().is_empty());
+    let invalid = temp.path().join("invalid.png");
+    fs::write(&invalid, b"not an image").unwrap();
+    assert!(
+        service
+            .apply_image(invalid, crate::media_library::Framing::default())
+            .is_err()
+    );
+    assert!(!state.exists());
+    assert!(scripts.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -813,24 +894,40 @@ fn video_wallpaper_restores_effects_and_switches_cleanly_with_images_and_themes(
     let themes = effects_themes(&root);
     let state_path = temp.path().join("state.json");
     let source = temp.path().join("视频.mp4");
-    fs::write(&source, b"video fixture; playback is verified by renderer preflight").unwrap();
+    fs::write(
+        &source,
+        b"video fixture; playback is verified by renderer preflight",
+    )
+    .unwrap();
     let source = fs::canonicalize(source).unwrap();
     let service = ThemeService::new(state_path.clone());
     let (scripts, _) = fake_worker(&service);
-    service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     service.set_effects(48, 65, true).unwrap();
-    let framing = Framing { x: 0.3, zoom: 1.5, ..Default::default() };
+    let framing = Framing {
+        x: 0.3,
+        zoom: 1.5,
+        ..Default::default()
+    };
     service.apply_video(source.clone(), framing).unwrap();
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.video.as_ref(), Some(&source));
     assert!(snapshot.image.is_none());
-    assert!(snapshot.full_ui, "Global full-theme preference must be preserved");
+    assert!(
+        snapshot.full_ui,
+        "Global full-theme preference must be preserved"
+    );
     let recorded = scripts.lock().unwrap();
     let script = recorded.last().unwrap();
     assert!(script.starts_with("// codex-switch-video:"));
     assert!(script.contains(r#""ui":"wallpaper-only""#));
     assert!(script.contains(r#""zoom":1.5"#));
-    assert!(!script.contains("video fixture; playback"), "Do not put video contents in payload or startup scripts");
+    assert!(
+        !script.contains("video fixture; playback"),
+        "Do not put video contents in payload or startup scripts"
+    );
     drop(recorded);
     service.shutdown().unwrap();
     let restored = ThemeService::new(state_path.clone());
@@ -841,16 +938,38 @@ fn video_wallpaper_restores_effects_and_switches_cleanly_with_images_and_themes(
     assert_eq!(snapshot.video, Some(source));
     assert!(snapshot.library_error.is_some());
     restored.set_effects(70, 40, true).unwrap();
-    assert!(restored_scripts.lock().unwrap().last().unwrap().contains(r#""opacity":0.4"#));
+    assert!(
+        restored_scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""opacity":0.4"#)
+    );
     let picture = temp.path().join("picture.png");
-    image::RgbImage::new(4,4).save(&picture).unwrap();
+    image::RgbImage::new(4, 4).save(&picture).unwrap();
     restored.apply_image(picture, Framing::default()).unwrap();
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
     assert!(snapshot.video.is_none());
     assert!(snapshot.image.is_some());
-    restored.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
-    assert!(restored.snapshot(root.to_str().unwrap()).unwrap().image.is_none());
-    assert!(restored_scripts.lock().unwrap().last().unwrap().contains(r#""ui":"full""#));
+    restored
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    assert!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .image
+            .is_none()
+    );
+    assert!(
+        restored_scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""ui":"full""#)
+    );
     restored.select(root.to_str().unwrap(), None).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
     assert!(saved["video"].is_null() && saved["image"].is_null() && saved["selected"].is_null());
@@ -866,7 +985,11 @@ fn video_sound_is_opt_in_shared_between_libraries_and_persistent() {
     let project = temp.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("movie.mp4"), b"fixture").unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"video","file":"movie.mp4"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"movie.mp4"}"#,
+    )
+    .unwrap();
     let project = fs::canonicalize(project).unwrap();
     let movie = fs::canonicalize(project.join("movie.mp4")).unwrap();
     let service = ThemeService::new(state.clone());
@@ -875,23 +998,63 @@ fn video_sound_is_opt_in_shared_between_libraries_and_persistent() {
     assert!(ThemeSnapshot::default().video_muted);
     assert!(Effects::from_saved(&json!({"effects":{"videoMuted":"false"}})).video_muted);
     service.set_video_muted(false).unwrap();
-    assert!(scripts.lock().unwrap().is_empty(), "A preference without an active video must only save");
-    service.apply_video(movie.clone(), Framing::default()).unwrap();
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""muted":false"#));
+    assert!(
+        scripts.lock().unwrap().is_empty(),
+        "A preference without an active video must only save"
+    );
+    service
+        .apply_video(movie.clone(), Framing::default())
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
     service.set_effects(65, 75, true).unwrap();
-    service.apply_video_source(movie, Framing::default(), Some(project.clone())).unwrap();
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""muted":false"#));
-    assert!(!service.snapshot(root.to_str().unwrap()).unwrap().video_muted);
+    service
+        .apply_video_source(movie, Framing::default(), Some(project.clone()))
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
+    assert!(
+        !service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .video_muted
+    );
     service.shutdown().unwrap();
     let restored = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&restored);
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
     assert!(!snapshot.video_muted);
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""muted":false"#));
-    restored.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""muted":false"#)
+    );
+    restored
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     restored.set_video_muted(true).unwrap();
-    assert!(restored.snapshot(root.to_str().unwrap()).unwrap().video_muted);
+    assert!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .video_muted
+    );
     let saved: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
     assert_eq!(saved["effects"]["videoMuted"], true);
 }
@@ -901,9 +1064,15 @@ fn video_volume_and_speed_persist_and_are_shared_between_libraries() {
     use crate::media_library::Framing;
     assert_eq!(Effects::default().video_volume, 100);
     assert_eq!(ThemeSnapshot::default().video_volume, 100);
-    assert_eq!(Effects::from_saved(&json!({"effects":{"videoSpeedTenths":31}})).video_speed_tenths, 10);
+    assert_eq!(
+        Effects::from_saved(&json!({"effects":{"videoSpeedTenths":31}})).video_speed_tenths,
+        10
+    );
     for invalid in [Value::Null, json!(-1), json!(101), json!("35"), json!(true)] {
-        assert_eq!(Effects::from_saved(&json!({"effects":{"videoVolume":invalid}})).video_volume, 100);
+        assert_eq!(
+            Effects::from_saved(&json!({"effects":{"videoVolume":invalid}})).video_volume,
+            100
+        );
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("Themes");
@@ -912,28 +1081,68 @@ fn video_volume_and_speed_persist_and_are_shared_between_libraries() {
     let project = temp.path().join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("movie.mp4"), b"fixture").unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"video","file":"movie.mp4"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"movie.mp4"}"#,
+    )
+    .unwrap();
     let project = fs::canonicalize(project).unwrap();
     let movie = fs::canonicalize(project.join("movie.mp4")).unwrap();
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
     service.set_video_volume(35).unwrap();
     service.set_video_speed(1).unwrap();
-    assert!(scripts.lock().unwrap().is_empty(), "Video preferences without an active video only save");
-    service.apply_video(movie.clone(), Framing::default()).unwrap();
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""volume":0.35"#));
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""playbackRate":0.1"#));
+    assert!(
+        scripts.lock().unwrap().is_empty(),
+        "Video preferences without an active video only save"
+    );
+    service
+        .apply_video(movie.clone(), Framing::default())
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""volume":0.35"#)
+    );
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""playbackRate":0.1"#)
+    );
     service.set_video_muted(false).unwrap();
     service.set_effects(65, 75, true).unwrap();
-    assert_eq!(service.snapshot(root.to_str().unwrap()).unwrap().video_volume, 35);
-    service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    assert_eq!(
+        service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .video_volume,
+        35
+    );
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     let count = scripts.lock().unwrap().len();
     service.set_video_volume(0).unwrap();
-    assert_eq!(scripts.lock().unwrap().len(), count, "A volume edit must not reapply an image theme");
+    assert_eq!(
+        scripts.lock().unwrap().len(),
+        count,
+        "A volume edit must not reapply an image theme"
+    );
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.video_volume, 0);
-    assert!(!snapshot.video_muted, "Zero volume and mute remain separate preferences");
-    service.apply_video_source(movie, Framing::default(), Some(project.clone())).unwrap();
+    assert!(
+        !snapshot.video_muted,
+        "Zero volume and mute remain separate preferences"
+    );
+    service
+        .apply_video_source(movie, Framing::default(), Some(project.clone()))
+        .unwrap();
     service.set_video_muted(true).unwrap();
     service.set_video_volume(60).unwrap();
     service.set_video_speed(30).unwrap();
@@ -946,10 +1155,30 @@ fn video_volume_and_speed_persist_and_are_shared_between_libraries() {
     assert_eq!(snapshot.video_speed_tenths, 30);
     assert!(!snapshot.video_muted);
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""volume":0.6"#));
-    assert!(scripts.lock().unwrap().last().unwrap().contains(r#""playbackRate":3.0"#));
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""volume":0.6"#)
+    );
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""playbackRate":3.0"#)
+    );
     restored.set_video_muted(true).unwrap();
-    assert_eq!(restored.snapshot(root.to_str().unwrap()).unwrap().video_volume, 60);
+    assert_eq!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .video_volume,
+        60
+    );
     let before = fs::read(&state).unwrap();
     assert!(restored.set_video_volume(101).is_err());
     assert!(restored.set_video_speed(0).is_err());
@@ -971,7 +1200,9 @@ fn failed_sound_changes_restore_preference_and_saved_video() {
     let service = ThemeService::new(state.clone());
     let (_, reject) = fake_worker(&service);
     service.set_video_volume(35).unwrap();
-    service.apply_video(path.clone(), crate::media_library::Framing::default()).unwrap();
+    service
+        .apply_video(path.clone(), crate::media_library::Framing::default())
+        .unwrap();
     let before = fs::read(&state).unwrap();
     *reject.lock().unwrap() = true;
     assert!(service.set_video_muted(false).is_err());
@@ -983,7 +1214,12 @@ fn failed_sound_changes_restore_preference_and_saved_video() {
     assert_eq!(snapshot.video.as_ref(), Some(&path));
     *reject.lock().unwrap() = false;
     service.set_video_muted(false).unwrap();
-    assert!(!service.snapshot(root.to_str().unwrap()).unwrap().video_muted);
+    assert!(
+        !service
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .video_muted
+    );
 }
 
 #[test]
@@ -995,23 +1231,33 @@ fn failed_video_switch_keeps_the_previous_background_and_saved_state() {
     let state_path = temp.path().join("state.json");
     let service = ThemeService::new(state_path.clone());
     let (_, reject) = fake_worker(&service);
-    service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     let before = fs::read(&state_path).unwrap();
     let movie = temp.path().join("video.webm");
     fs::write(&movie, b"fixture-video").unwrap();
     *reject.lock().unwrap() = true;
-    assert!(service.apply_video(movie.clone(), Framing::default()).is_err());
+    assert!(
+        service
+            .apply_video(movie.clone(), Framing::default())
+            .is_err()
+    );
     assert_eq!(fs::read(&state_path).unwrap(), before);
     assert!(service.inner.lock().unwrap().video.is_none());
     *reject.lock().unwrap() = false;
     service.apply_video(movie, Framing::default()).unwrap();
     let before = fs::read(&state_path).unwrap();
     *reject.lock().unwrap() = true;
-    assert!(service.select(root.to_str().unwrap(), Some(themes[1].id.clone())).is_err());
+    assert!(
+        service
+            .select(root.to_str().unwrap(), Some(themes[1].id.clone()))
+            .is_err()
+    );
     assert_eq!(fs::read(&state_path).unwrap(), before);
     assert!(service.inner.lock().unwrap().video.is_some());
     let picture = temp.path().join("picture.png");
-    image::RgbImage::new(4,4).save(&picture).unwrap();
+    image::RgbImage::new(4, 4).save(&picture).unwrap();
     assert!(service.apply_image(picture, Framing::default()).is_err());
     assert_eq!(fs::read(&state_path).unwrap(), before);
     assert!(service.inner.lock().unwrap().video.is_some());
@@ -1020,7 +1266,11 @@ fn failed_video_switch_keeps_the_previous_background_and_saved_state() {
     let reloaded = ThemeService::new(state_path.clone());
     let (_, reject) = fake_worker(&reloaded);
     *reject.lock().unwrap() = true;
-    assert!(reloaded.select(root.to_str().unwrap(), Some(themes[0].id.clone())).is_err());
+    assert!(
+        reloaded
+            .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+            .is_err()
+    );
     assert_eq!(fs::read(state_path).unwrap(), before);
     assert!(reloaded.inner.lock().unwrap().video.is_some());
 }
@@ -1034,19 +1284,41 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     let project = temp.path().join("431960/12345");
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("video.mp4"), b"video fixture").unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"video","file":"video.mp4"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"video.mp4"}"#,
+    )
+    .unwrap();
     let project = fs::canonicalize(project).unwrap();
     let video = fs::canonicalize(project.join("video.mp4")).unwrap();
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
-    let framing = Framing { contain: true, flip_horizontal: true, zoom: 2., x: 0.25, y: 0.75 };
-    service.apply_video_source(video.clone(), framing, Some(project.clone())).unwrap();
+    let framing = Framing {
+        contain: true,
+        flip_horizontal: true,
+        zoom: 2.,
+        x: 0.25,
+        y: 0.75,
+    };
+    service
+        .apply_video_source(video.clone(), framing, Some(project.clone()))
+        .unwrap();
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
-    assert_eq!(MediaMode::from_selection(snapshot.selected.as_deref()), MediaMode::WallpaperEngine);
+    assert_eq!(
+        MediaMode::from_selection(snapshot.selected.as_deref()),
+        MediaMode::WallpaperEngine
+    );
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
     assert_eq!(snapshot.video.as_ref(), Some(&video));
-    assert!(scripts.lock().unwrap().last().unwrap().contains(&format!("\"wallpaperFraming\":{}", framing.json())));
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(&format!("\"wallpaperFraming\":{}", framing.json()))
+    );
     service.shutdown().unwrap();
 
     let restored = ThemeService::new(state.clone());
@@ -1061,18 +1333,37 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     assert!(script.contains(r#""flipHorizontal":true"#));
     let before = fs::read(&state).unwrap();
     *reject.lock().unwrap() = true;
-    assert!(restored.apply_video(video.clone(), Framing::default()).is_err());
+    assert!(
+        restored
+            .apply_video(video.clone(), Framing::default())
+            .is_err()
+    );
     assert_eq!(fs::read(&state).unwrap(), before);
-    assert_eq!(restored.snapshot(root.to_str().unwrap()).unwrap().media_path(), Some(project.as_path()));
+    assert_eq!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .media_path(),
+        Some(project.as_path())
+    );
     *reject.lock().unwrap() = false;
     restored.apply_video(video.clone(), framing).unwrap();
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
-    assert_eq!(MediaMode::from_selection(snapshot.selected.as_deref()), MediaMode::Videos);
+    assert_eq!(
+        MediaMode::from_selection(snapshot.selected.as_deref()),
+        MediaMode::Videos
+    );
     assert_eq!(snapshot.media_path(), Some(video.as_path()));
     let saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     assert!(saved["video"]["project"].is_null());
     restored.select(root.to_str().unwrap(), None).unwrap();
-    assert!(restored.snapshot(root.to_str().unwrap()).unwrap().media_path().is_none());
+    assert!(
+        restored
+            .snapshot(root.to_str().unwrap())
+            .unwrap()
+            .media_path()
+            .is_none()
+    );
 }
 
 #[test]
@@ -1088,18 +1379,40 @@ fn invalid_wallpaper_engine_video_preserves_the_active_background() {
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, _) = fake_worker(&service);
-    service.select(root.to_str().unwrap(), Some(themes[0].id.clone())).unwrap();
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
     let before = fs::read(&state).unwrap();
-    for (kind, file) in [("scene", "video.mp4"), ("web", "video.mp4"), ("video", "../outside.mp4")] {
-        fs::write(project.join("project.json"), json!({"type":kind,"file":file}).to_string()).unwrap();
-        assert!(service.apply_video_source(video.clone(), Framing::default(), Some(project.clone())).is_err());
+    for (kind, file) in [
+        ("scene", "video.mp4"),
+        ("web", "video.mp4"),
+        ("video", "../outside.mp4"),
+    ] {
+        fs::write(
+            project.join("project.json"),
+            json!({"type":kind,"file":file}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            service
+                .apply_video_source(video.clone(), Framing::default(), Some(project.clone()))
+                .is_err()
+        );
         assert_eq!(fs::read(&state).unwrap(), before);
     }
     assert_eq!(scripts.lock().unwrap().len(), 1);
     // A stale library selection must not apply a different declared video.
     fs::write(project.join("other.mp4"), b"other").unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"video","file":"other.mp4"}"#).unwrap();
-    assert!(service.apply_video_source(video, Framing::default(), Some(project)).is_err());
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"other.mp4"}"#,
+    )
+    .unwrap();
+    assert!(
+        service
+            .apply_video_source(video, Framing::default(), Some(project))
+            .is_err()
+    );
     assert_eq!(fs::read(state).unwrap(), before);
 }
 
@@ -1137,7 +1450,9 @@ fn editor_preserves_unknown_metadata_css_and_copies_external_backgrounds() {
     raw["futureParameter"] = json!({"keep": [1, 2, 3]});
     raw["image"] = json!(external.to_str().unwrap());
     let css = "body { color: red; }";
-    service.save_document(directory, &original, &raw.to_string(), css).unwrap();
+    service
+        .save_document(directory, &original, &raw.to_string(), css)
+        .unwrap();
     let saved = service.read_document(directory, &themes[0].id).unwrap();
     let saved_raw: Value = serde_json::from_str(&saved.json).unwrap();
     assert_eq!(saved_raw["name"], "Renamed");
@@ -1148,9 +1463,16 @@ fn editor_preserves_unknown_metadata_css_and_copies_external_backgrounds() {
     assert_eq!(saved.css.as_deref(), Some(css));
     let copied = saved_raw["image"].as_str().unwrap();
     assert!(!Path::new(copied).is_absolute());
-    assert_eq!(fs::read(Path::new(&themes[0].id).join(copied)).unwrap(), b"new-background");
+    assert_eq!(
+        fs::read(Path::new(&themes[0].id).join(copied)).unwrap(),
+        b"new-background"
+    );
     assert_eq!(fs::read(&external).unwrap(), b"new-background");
-    let entry = scan(&root).unwrap().into_iter().find(|theme| theme.id == themes[0].id).unwrap();
+    let entry = scan(&root)
+        .unwrap()
+        .into_iter()
+        .find(|theme| theme.id == themes[0].id)
+        .unwrap();
     assert_eq!(entry.name, "Renamed");
     assert_eq!(entry.version, "2.1.0");
     assert!(service.inner.lock().unwrap().worker.is_none());
@@ -1168,21 +1490,42 @@ fn editor_continuous_saves_refresh_the_baseline_and_keep_external_conflict_check
     let external = temp.path().join("outside.png");
     fs::write(&external, b"new-background").unwrap();
     raw["image"] = json!(external.to_str().unwrap());
-    let (first, _) = service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    let (first, _) = service
+        .save_document(directory, &original, &raw.to_string(), "")
+        .unwrap();
     let path = Path::new(&first.id);
-    assert_eq!(first.json, fs::read_to_string(path.join("theme.json")).unwrap());
+    assert_eq!(
+        first.json,
+        fs::read_to_string(path.join("theme.json")).unwrap()
+    );
     assert!(first.css.is_none());
     raw = serde_json::from_str(&first.json).unwrap();
     assert!(!Path::new(raw["image"].as_str().unwrap()).is_absolute());
     fs::remove_file(&external).unwrap();
     raw["name"] = json!("Second autosave");
-    let (second, _) = service.save_document(directory, &first, &raw.to_string(), "body {}").unwrap();
-    assert_eq!(second.json, fs::read_to_string(path.join("theme.json")).unwrap());
+    let (second, _) = service
+        .save_document(directory, &first, &raw.to_string(), "body {}")
+        .unwrap();
+    assert_eq!(
+        second.json,
+        fs::read_to_string(path.join("theme.json")).unwrap()
+    );
     assert_eq!(second.css.as_deref(), Some("body {}"));
-    assert!(service.save_document(directory, &first, &first.json, "").is_err());
+    assert!(
+        service
+            .save_document(directory, &first, &first.json, "")
+            .is_err()
+    );
     fs::write(path.join("theme.css"), "/* external change */").unwrap();
-    assert!(service.save_document(directory, &second, &second.json, "body {}").is_err());
-    assert_eq!(fs::read_to_string(path.join("theme.css")).unwrap(), "/* external change */");
+    assert!(
+        service
+            .save_document(directory, &second, &second.json, "body {}")
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("theme.css")).unwrap(),
+        "/* external change */"
+    );
     assert!(service.inner.lock().unwrap().worker.is_none());
 }
 
@@ -1195,19 +1538,46 @@ fn editor_rejects_stale_or_invalid_files_without_partial_writes() {
     let directory = root.to_str().unwrap();
     let original = service.read_document(directory, &themes[0].id).unwrap();
     let path = Path::new(&themes[0].id);
-    for invalid in ["{", "[]", r#"{"name":"","image":"art.png"}"#, r#"{"name":"test","image":"missing.png"}"#] {
-        assert!(service.save_document(directory, &original, invalid, "body {}").is_err());
-        assert_eq!(fs::read_to_string(path.join("theme.json")).unwrap(), original.json);
+    for invalid in [
+        "{",
+        "[]",
+        r#"{"name":"","image":"art.png"}"#,
+        r#"{"name":"test","image":"missing.png"}"#,
+    ] {
+        assert!(
+            service
+                .save_document(directory, &original, invalid, "body {}")
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("theme.json")).unwrap(),
+            original.json
+        );
         assert!(!path.join("theme.css").exists());
     }
-    assert!(service.save_document(directory, &original, &original.json, "body {").is_err());
+    assert!(
+        service
+            .save_document(directory, &original, &original.json, "body {")
+            .is_err()
+    );
     assert!(!path.join("theme.css").exists());
     fs::write(path.join("theme.css"), "/* changed externally */").unwrap();
-    assert!(service.save_document(directory, &original, &original.json, "body {}").is_err());
-    assert_eq!(fs::read_to_string(path.join("theme.css")).unwrap(), "/* changed externally */");
+    assert!(
+        service
+            .save_document(directory, &original, &original.json, "body {}")
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("theme.css")).unwrap(),
+        "/* changed externally */"
+    );
     fs::remove_file(path.join("theme.css")).unwrap();
     fs::write(path.join("theme.json"), "{}").unwrap();
-    assert!(service.save_document(directory, &original, &original.json, "body {}").is_err());
+    assert!(
+        service
+            .save_document(directory, &original, &original.json, "body {}")
+            .is_err()
+    );
     assert_eq!(fs::read_to_string(path.join("theme.json")).unwrap(), "{}");
 }
 
@@ -1219,20 +1589,37 @@ fn editor_reapplies_active_theme_and_keeps_saved_files_on_transport_failure() {
     let service = ThemeService::new(temp.path().join("state.json"));
     let directory = root.to_str().unwrap();
     let (scripts, reject) = fake_worker(&service);
-    service.select(directory, Some(themes[0].id.clone())).unwrap();
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
     let original = service.read_document(directory, &themes[0].id).unwrap();
     let mut raw: Value = serde_json::from_str(&original.json).unwrap();
     raw["name"] = json!("Edited live");
-    service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    service
+        .save_document(directory, &original, &raw.to_string(), "")
+        .unwrap();
     assert_eq!(scripts.lock().unwrap().len(), 2);
     assert!(scripts.lock().unwrap()[1].contains("Edited live"));
     let original = service.read_document(directory, &themes[0].id).unwrap();
     *reject.lock().unwrap() = true;
     raw["version"] = json!("3.0");
-    let result = service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    let result = service
+        .save_document(directory, &original, &raw.to_string(), "")
+        .unwrap();
     assert!(result.1.contains("mock transport failure"));
-    assert!(service.take_error().unwrap().contains("mock transport failure"));
-    let saved: Value = serde_json::from_str(&service.read_document(directory, &themes[0].id).unwrap().json).unwrap();
+    assert!(
+        service
+            .take_error()
+            .unwrap()
+            .contains("mock transport failure")
+    );
+    let saved: Value = serde_json::from_str(
+        &service
+            .read_document(directory, &themes[0].id)
+            .unwrap()
+            .json,
+    )
+    .unwrap();
     assert_eq!(saved["version"], "3.0");
     assert!(!Path::new(&themes[0].id).join("theme.css").exists());
 }
@@ -1246,17 +1633,24 @@ fn editing_an_inactive_theme_only_saves_its_files() {
     let service = ThemeService::new(state.clone());
     let directory = root.to_str().unwrap();
     let (scripts, _) = fake_worker(&service);
-    service.select(directory, Some(themes[0].id.clone())).unwrap();
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
     let before = fs::read(&state).unwrap();
     let original = service.read_document(directory, &themes[1].id).unwrap();
     let mut raw: Value = serde_json::from_str(&original.json).unwrap();
     raw["name"] = json!("Edited without switching");
     raw["focusX"] = json!(0.25);
-    service.save_document(directory, &original, &raw.to_string(), "").unwrap();
+    service
+        .save_document(directory, &original, &raw.to_string(), "")
+        .unwrap();
     assert_eq!(scripts.lock().unwrap().len(), 1);
     assert_eq!(fs::read(&state).unwrap(), before);
     let saved = service.read_document(directory, &themes[1].id).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&saved.json).unwrap()["focusX"], 0.25);
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved.json).unwrap()["focusX"],
+        0.25
+    );
 }
 
 #[test]
@@ -1266,32 +1660,68 @@ fn media_deletion_preserves_unselected_background_and_disables_the_deleted_activ
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("media");
         fs::create_dir(&root).unwrap();
-        let extension = if mode == MediaMode::Images { "png" } else { "mp4" };
+        let extension = if mode == MediaMode::Images {
+            "png"
+        } else {
+            "mp4"
+        };
         let active = root.join(format!("active.{extension}"));
         let other = root.join(format!("other.{extension}"));
         if mode == MediaMode::Images {
-            image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 255])).save(&active).unwrap();
-        } else { fs::write(&active, b"video").unwrap(); }
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 255]))
+                .save(&active)
+                .unwrap();
+        } else {
+            fs::write(&active, b"video").unwrap();
+        }
         fs::write(&other, b"other").unwrap();
         let state = temp.path().join("theme-state.json");
         let service = ThemeService::new(state.clone());
         let (scripts, _) = fake_worker(&service);
-        if mode == MediaMode::Images { service.apply_image(active.clone(), Framing::default()).unwrap(); }
-        else { service.apply_video(active.clone(), Framing::default()).unwrap(); }
+        if mode == MediaMode::Images {
+            service
+                .apply_image(active.clone(), Framing::default())
+                .unwrap();
+        } else {
+            service
+                .apply_video(active.clone(), Framing::default())
+                .unwrap();
+        }
         let before = fs::read(&state).unwrap();
         let media = MediaLibrary::new(temp.path().join("media-library.json"));
-        let framing = Framing { zoom: 1.5, ..Default::default() };
+        let framing = Framing {
+            zoom: 1.5,
+            ..Default::default()
+        };
         media.save_framing(&active, framing).unwrap();
         // A failed batch must not remove the valid first file.
         let outside = temp.path().join(format!("outside.{extension}"));
         fs::write(&outside, b"outside").unwrap();
-        assert!(service.delete_media(&media, mode, root.to_str().unwrap(), &[other.clone(), outside]).is_err());
+        assert!(
+            service
+                .delete_media(
+                    &media,
+                    mode,
+                    root.to_str().unwrap(),
+                    &[other.clone(), outside]
+                )
+                .is_err()
+        );
         assert!(other.is_file());
-        service.delete_media(&media, mode, root.to_str().unwrap(), &[other]).unwrap();
+        service
+            .delete_media(&media, mode, root.to_str().unwrap(), &[other])
+            .unwrap();
         assert_eq!(fs::read(&state).unwrap(), before);
         assert_eq!(scripts.lock().unwrap().len(), 1);
         assert!(active.is_file());
-        service.delete_media(&media, mode, root.to_str().unwrap(), std::slice::from_ref(&active)).unwrap();
+        service
+            .delete_media(
+                &media,
+                mode,
+                root.to_str().unwrap(),
+                std::slice::from_ref(&active),
+            )
+            .unwrap();
         assert!(!active.exists());
         let library = service.inner.lock().unwrap();
         assert!(library.worker.is_none());
@@ -1299,7 +1729,9 @@ fn media_deletion_preserves_unselected_background_and_disables_the_deleted_activ
         let saved: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
         assert!(saved["selected"].is_null());
         // Keep path-bound framing for a future replacement at the same path.
-        let preferences: Value = serde_json::from_slice(&fs::read(temp.path().join("media-library.json")).unwrap()).unwrap();
+        let preferences: Value =
+            serde_json::from_slice(&fs::read(temp.path().join("media-library.json")).unwrap())
+                .unwrap();
         assert_eq!(preferences["framing"].as_object().unwrap().len(), 1);
     }
 }
@@ -1314,20 +1746,44 @@ fn theme_deletion_validates_the_entire_batch_and_protects_library_root() {
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("theme.json"), "{}").unwrap();
-    assert!(service.read_document(directory, outside.to_str().unwrap()).is_err());
-    assert!(service.delete_themes(directory, &[themes[0].id.clone(), outside.to_string_lossy().into_owned()]).is_err());
+    assert!(
+        service
+            .read_document(directory, outside.to_str().unwrap())
+            .is_err()
+    );
+    assert!(
+        service
+            .delete_themes(
+                directory,
+                &[themes[0].id.clone(), outside.to_string_lossy().into_owned()]
+            )
+            .is_err()
+    );
     assert!(Path::new(&themes[0].id).is_dir());
     assert!(outside.join("theme.json").is_file());
     fs::write(root.join("theme.json"), "{}").unwrap();
-    assert!(service.delete_themes(directory, &[directory.into()]).is_err());
+    assert!(
+        service
+            .delete_themes(directory, &[directory.into()])
+            .is_err()
+    );
     assert!(root.join("theme.json").is_file());
     fs::remove_file(root.join("theme.json")).unwrap();
     let nested = Path::new(&themes[0].id).join("nested");
     fs::create_dir(&nested).unwrap();
     fs::write(nested.join("theme.json"), "{}").unwrap();
-    assert!(service.delete_themes(directory, &[themes[0].id.clone()]).is_err());
+    assert!(
+        service
+            .delete_themes(directory, &[themes[0].id.clone()])
+            .is_err()
+    );
     assert!(nested.join("theme.json").is_file());
-    service.delete_themes(directory, &[themes[0].id.clone(), nested.to_string_lossy().into_owned()]).unwrap();
+    service
+        .delete_themes(
+            directory,
+            &[themes[0].id.clone(), nested.to_string_lossy().into_owned()],
+        )
+        .unwrap();
     assert!(!Path::new(&themes[0].id).exists());
     assert!(Path::new(&themes[1].id).is_dir());
 }
@@ -1340,13 +1796,26 @@ fn deleting_a_shared_video_file_also_stops_its_wallpaper_engine_background() {
     fs::create_dir(&project).unwrap();
     let video = project.join("movie.mp4");
     fs::write(&video, b"video").unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"video","file":"movie.mp4"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"movie.mp4"}"#,
+    )
+    .unwrap();
     let service = ThemeService::new(temp.path().join("state.json"));
     fake_worker(&service);
-    service.apply_video_source(video.clone(), Framing::default(), Some(project.clone())).unwrap();
+    service
+        .apply_video_source(video.clone(), Framing::default(), Some(project.clone()))
+        .unwrap();
     let media = MediaLibrary::new(temp.path().join("preferences.json"));
     // The file was explicitly added as a video library source as well.
-    service.delete_media(&media, MediaMode::Videos, project.to_str().unwrap(), std::slice::from_ref(&video)).unwrap();
+    service
+        .delete_media(
+            &media,
+            MediaMode::Videos,
+            project.to_str().unwrap(),
+            std::slice::from_ref(&video),
+        )
+        .unwrap();
     assert!(!video.exists());
     assert!(project.join("project.json").is_file());
     let library = service.inner.lock().unwrap();
@@ -1362,16 +1831,28 @@ fn deleting_the_active_theme_stops_worker_and_preserves_global_effects() {
     let service = ThemeService::new(temp.path().join("state.json"));
     let directory = root.to_str().unwrap();
     fake_worker(&service);
-    service.select(directory, Some(themes[0].id.clone())).unwrap();
+    service
+        .select(directory, Some(themes[0].id.clone()))
+        .unwrap();
     service.set_effects(64, 82, true).unwrap();
-    service.delete_themes(directory, &[themes[0].id.clone()]).unwrap();
+    service
+        .delete_themes(directory, &[themes[0].id.clone()])
+        .unwrap();
     let snapshot = service.snapshot(directory).unwrap();
     assert!(snapshot.selected.is_none());
     assert_eq!(snapshot.status, ThemeStatus::Off);
-    assert_eq!((snapshot.transparency, snapshot.wallpaper_reveal, snapshot.full_ui), (64, 82, true));
+    assert_eq!(
+        (
+            snapshot.transparency,
+            snapshot.wallpaper_reveal,
+            snapshot.full_ui
+        ),
+        (64, 82, true)
+    );
     assert_eq!(snapshot.themes.len(), 1);
     assert!(service.inner.lock().unwrap().worker.is_none());
-    let saved: Value = serde_json::from_slice(&fs::read(temp.path().join("state.json")).unwrap()).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("state.json")).unwrap()).unwrap();
     assert!(saved["selected"].is_null());
     assert_eq!(saved["effects"]["panelTransparency"], 64);
 }
@@ -1413,26 +1894,58 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     let project = temp.path().join("Workshop");
     fs::create_dir(&themes).unwrap();
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("project.json"), r#"{"type":"web","file":"index.html"}"#).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"web","file":"index.html"}"#,
+    )
+    .unwrap();
     fs::write(project.join("index.html"), "<!doctype html>").unwrap();
     let project = fs::canonicalize(project).unwrap();
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
     let (scripts, reject) = fake_worker(&service);
-    let framing = crate::media_library::Framing { contain: true, zoom: 1.5, ..Default::default() };
+    let framing = crate::media_library::Framing {
+        contain: true,
+        zoom: 1.5,
+        ..Default::default()
+    };
     service.apply_web(project.clone(), framing).unwrap();
     service.set_video_volume(34).unwrap();
     service.set_video_muted(false).unwrap();
-    assert!(scripts.lock().unwrap().last().unwrap().lines().next().unwrap().contains(r#""volume":34"#));
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .contains(r#""volume":34"#)
+    );
     service.set_effects(45, 72, false).unwrap();
-    assert!(scripts.lock().unwrap().last().unwrap().contains("\"opacity\":0.72"));
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("\"opacity\":0.72")
+    );
     let snapshot = service.snapshot(themes.to_str().unwrap()).unwrap();
     assert!(snapshot.web_active());
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
     assert!(snapshot.video.is_none());
     *reject.lock().unwrap() = true;
-    assert!(service.apply_web(project.clone(), Default::default()).is_err());
-    assert_eq!(service.snapshot(themes.to_str().unwrap()).unwrap().selected, snapshot.selected);
+    assert!(
+        service
+            .apply_web(project.clone(), Default::default())
+            .is_err()
+    );
+    assert_eq!(
+        service.snapshot(themes.to_str().unwrap()).unwrap().selected,
+        snapshot.selected
+    );
     drop(service);
     let service = ThemeService::new(state);
     fake_worker(&service);
@@ -1445,7 +1958,12 @@ fn web_wallpaper_selection_transparency_and_restore_use_the_project_path() {
     assert!(!restored.video_muted);
     assert_eq!(restored.video_volume, 34);
     service.select(themes.to_str().unwrap(), None).unwrap();
-    assert!(!service.snapshot(themes.to_str().unwrap()).unwrap().web_active());
+    assert!(
+        !service
+            .snapshot(themes.to_str().unwrap())
+            .unwrap()
+            .web_active()
+    );
 }
 
 #[test]

@@ -18,7 +18,10 @@ const CHUNK_BYTES: usize = 1024 * 1024;
 pub(super) const CLEAR: &str = "(() => { const staged = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (staged?.url) URL.revokeObjectURL(staged.url); delete window.__CODEX_SWITCH_VIDEO_TRANSFER__; return true; })()";
 
 #[derive(Clone, Copy)]
-#[allow(dead_code, reason = "The alternate transport is selected through VIDEO_PLAYBACK")]
+#[allow(
+    dead_code,
+    reason = "The alternate transport is selected through VIDEO_PLAYBACK"
+)]
 pub(super) enum VideoPlayback {
     DirectFile,
     ChunkedCdp,
@@ -141,7 +144,9 @@ impl VideoSource {
 
     pub fn prepare_script(&self, method: VideoPlayback) -> String {
         let initialize = match method {
-            VideoPlayback::DirectFile => "delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;".to_owned(),
+            VideoPlayback::DirectFile => {
+                "delete window.__CODEX_SWITCH_VIDEO_TRANSFER__;".to_owned()
+            }
             VideoPlayback::ChunkedCdp => format!(
                 "window.__CODEX_SWITCH_VIDEO_TRANSFER__ = {{chunks: [], received: 0, size: {}}};",
                 self.size
@@ -149,7 +154,8 @@ impl VideoSource {
         };
         // The identity is a hex digest, independent of the chosen transport.
         let identity = &self.identity;
-        format!(r#"(() => {{
+        format!(
+            r#"(() => {{
           const old = window.__CODEX_SWITCH_VIDEO_TRANSFER__; if (old?.url) URL.revokeObjectURL(old.url);
           const active = window.__CODEX_DREAM_SKIN_STATE__;
           const rollback = window.__CODEX_SWITCH_VIDEO_APPLY__;
@@ -161,7 +167,8 @@ impl VideoSource {
           }}
           {initialize}
           return false;
-        }})()"#)
+        }})()"#
+        )
     }
 
     pub fn transfer_chunks(
@@ -172,20 +179,19 @@ impl VideoSource {
         let started = Instant::now();
         // Larger, explicitly approved files keep bounded chunks and receive a
         // proportionate transfer budget instead of hitting the old size cap.
-        let timeout = Duration::from_secs(180_u64.saturating_mul(
-            1 + self.size / CHUNKED_VIDEO_CONFIRM_BYTES,
-        ));
+        let timeout = Duration::from_secs(
+            180_u64.saturating_mul(1 + self.size / CHUNKED_VIDEO_CONFIRM_BYTES),
+        );
         let mut file = File::open(&self.path)?;
         let metadata = file.metadata()?;
         ensure!(metadata.len() == self.size, "Video changed before transfer");
         let mut buffer = vec![0; CHUNK_BYTES];
         let mut remaining = self.size;
         while remaining > 0 {
-            if let Some(control) = control { control.check()?; }
-            ensure!(
-                started.elapsed() < timeout,
-                "Video transfer timed out"
-            );
+            if let Some(control) = control {
+                control.check()?;
+            }
+            ensure!(started.elapsed() < timeout, "Video transfer timed out");
             let size = remaining.min(CHUNK_BYTES as u64) as usize;
             file.read_exact(&mut buffer[..size])
                 .context("Video ended during transfer")?;
@@ -206,7 +212,9 @@ impl VideoSource {
             remaining -= size as u64;
         }
         let after = file.metadata()?;
-        if let Some(control) = control { control.check()?; }
+        if let Some(control) = control {
+            control.check()?;
+        }
         ensure!(
             after.len() == metadata.len() && after.modified()? == metadata.modified()?,
             "Video changed during transfer"
@@ -282,7 +290,10 @@ mod tests {
             .unwrap()
             .set_len(CHUNKED_VIDEO_CONFIRM_BYTES + 1)
             .unwrap();
-        assert!(VideoSource::new(&path).is_ok(), "The legacy confirmation threshold is not a transport limit");
+        assert!(
+            VideoSource::new(&path).is_ok(),
+            "The legacy confirmation threshold is not a transport limit"
+        );
     }
 
     #[test]
@@ -293,12 +304,14 @@ mod tests {
         let source = VideoSource::new(&path).unwrap();
         let control = super::super::VideoApply::default();
         let mut chunks = 0;
-        let error = source.transfer_chunks(Some(&control), |script| {
-            assert!(script.contains("const binary = atob"));
-            chunks += 1;
-            control.cancel();
-            Ok(json!(true))
-        }).unwrap_err();
+        let error = source
+            .transfer_chunks(Some(&control), |script| {
+                assert!(script.contains("const binary = atob"));
+                chunks += 1;
+                control.cancel();
+                Ok(json!(true))
+            })
+            .unwrap_err();
         assert!(error.is::<super::super::VideoApplyCancelled>());
         assert_eq!(chunks, 1);
     }

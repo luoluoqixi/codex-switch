@@ -8,16 +8,35 @@ enum ConfirmAction {
 }
 
 impl Switcher {
-    pub(super) fn confirm_delete_media(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_delete_media(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mode = self.theme_ui.media.mode;
-        if paths.is_empty() || !self.loaded || self.operation_pending()
-            || !matches!(mode, crate::media_library::MediaMode::Images | crate::media_library::MediaMode::Videos) { return; }
-        let names = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
+        if paths.is_empty()
+            || !self.loaded
+            || self.operation_pending()
+            || !matches!(
+                mode,
+                crate::media_library::MediaMode::Images | crate::media_library::MediaMode::Videos
+            )
+        {
+            return;
+        }
+        let names = paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         self.confirm(
             crate::tr!("media.delete_title"; count = paths.len()),
             crate::tr!("media.delete_detail"; paths = names),
             crate::tr!("view.delete_2"),
-            ConfirmAction::Operation(Operation::DeleteMedia(mode, paths)), window, cx,
+            ConfirmAction::Operation(Operation::DeleteMedia(mode, paths)),
+            window,
+            cx,
         );
     }
 
@@ -28,7 +47,9 @@ impl Switcher {
         origin: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
-        let Operation::ApplyVideo(path, _, _) = &operation else { return; };
+        let Operation::ApplyVideo(path, _, _) = &operation else {
+            return;
+        };
         let path = path.clone();
         self.prompt_open = true;
         let job = cx.background_spawn(async move {
@@ -63,17 +84,32 @@ impl Switcher {
     }
 
     pub(super) fn confirm_delete_themes(
-        &mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        if ids.is_empty() || !self.loaded || self.operation_pending() { return; }
-        let names = ids.iter().filter_map(|id| self.themes.themes.iter()
-            .find(|theme| &theme.id == id).map(|theme| theme.name.clone()))
-            .collect::<Vec<_>>().join("、");
+        if ids.is_empty() || !self.loaded || self.operation_pending() {
+            return;
+        }
+        let names = ids
+            .iter()
+            .filter_map(|id| {
+                self.themes
+                    .themes
+                    .iter()
+                    .find(|theme| &theme.id == id)
+                    .map(|theme| theme.name.clone())
+            })
+            .collect::<Vec<_>>()
+            .join("、");
         self.confirm(
             crate::tr!("theme_panel.delete_title"; count = ids.len()),
             crate::tr!("theme_panel.delete_detail"; names = names),
             crate::tr!("view.delete_2"),
-            ConfirmAction::Operation(Operation::DeleteThemes(ids)), window, cx,
+            ConfirmAction::Operation(Operation::DeleteThemes(ids)),
+            window,
+            cx,
         );
     }
     pub(super) fn confirm_close_chatgpt_from_tray(&mut self, cx: &mut Context<Self>) {
@@ -85,12 +121,17 @@ impl Switcher {
                 .unwrap_or(false)
         });
         self.confirm_with_origin(
-            format!("{} {}？", AppAction::Close.label(), DesktopApp::ChatGpt.name()),
+            format!(
+                "{} {}？",
+                AppAction::Close.label(),
+                DesktopApp::ChatGpt.name()
+            ),
             if cfg!(target_os = "windows") {
                 crate::tr!("dialogs.this_will_force_stop_chatgpt_and_its_child_processes")
             } else {
                 crate::tr!("dialogs.this_will_quit_all_chatgpt_windows_save_any_unsaved")
-            }.into(),
+            }
+            .into(),
             AppAction::Close.label(),
             ConfirmAction::CloseChatGpt,
             origin,

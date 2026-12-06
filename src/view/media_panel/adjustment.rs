@@ -25,13 +25,26 @@ enum AdjustmentSource {
     Web,
 }
 
-fn is_active(snapshot: &crate::themes::ThemeSnapshot, path: &Path, video: bool, project: Option<&Path>) -> bool {
-    let mode = if project.is_some() { MediaMode::WallpaperEngine }
-        else if video { MediaMode::Videos } else { MediaMode::Images };
+fn is_active(
+    snapshot: &crate::themes::ThemeSnapshot,
+    path: &Path,
+    video: bool,
+    project: Option<&Path>,
+) -> bool {
+    let mode = if project.is_some() {
+        MediaMode::WallpaperEngine
+    } else if video {
+        MediaMode::Videos
+    } else {
+        MediaMode::Images
+    };
     MediaMode::from_selection(snapshot.selected.as_deref()) == mode
         && snapshot.media_path() == Some(project.unwrap_or(path))
-        && if video { snapshot.video.as_deref() == Some(path) }
-            else { snapshot.image.as_deref() == Some(path) }
+        && if video {
+            snapshot.video.as_deref() == Some(path)
+        } else {
+            snapshot.image.as_deref() == Some(path)
+        }
 }
 
 impl Switcher {
@@ -43,15 +56,25 @@ impl Switcher {
             return;
         };
         let mode = self.theme_ui.media.mode;
-        if !entry.can_adjust(mode) { return; }
+        if !entry.can_adjust(mode) {
+            return;
+        }
         let path = match entry.playback_path(mode) {
             Ok(path) => path,
-            Err(error) => { self.report_shell_error(format!("{error:#}"), cx); return; }
+            Err(error) => {
+                self.report_shell_error(format!("{error:#}"), cx);
+                return;
+            }
         };
-        let source = if entry.is_web(mode) { AdjustmentSource::Web }
-            else if mode != MediaMode::Images {
-                AdjustmentSource::Video((mode == MediaMode::WallpaperEngine).then(|| entry.path.clone()))
-            } else { AdjustmentSource::Image };
+        let source = if entry.is_web(mode) {
+            AdjustmentSource::Web
+        } else if mode != MediaMode::Images {
+            AdjustmentSource::Video(
+                (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone()),
+            )
+        } else {
+            AdjustmentSource::Image
+        };
         let framing = self.theme_ui.media.snapshot.framing(&path);
         let parent = window.window_handle();
         let owner = cx.entity();
@@ -132,8 +155,11 @@ fn open_adjustment(
                     &child_owner,
                     window,
                     |this, _, event: &OperationFinished, window, cx| {
-                        if event.success { this.flush_pending(window, cx); }
-                        else { this.pending = None; }
+                        if event.success {
+                            this.flush_pending(window, cx);
+                        } else {
+                            this.pending = None;
+                        }
                         cx.notify();
                     },
                 ));
@@ -195,9 +221,13 @@ impl ImageAdjustment {
     fn active(&self, owner: &Switcher) -> bool {
         let snapshot = &owner.themes;
         match &self.source {
-            AdjustmentSource::Web => snapshot.web_active() && snapshot.media_path() == Some(&self.path),
+            AdjustmentSource::Web => {
+                snapshot.web_active() && snapshot.media_path() == Some(&self.path)
+            }
             AdjustmentSource::Image => is_active(snapshot, &self.path, false, None),
-            AdjustmentSource::Video(project) => is_active(snapshot, &self.path, true, project.as_deref()),
+            AdjustmentSource::Video(project) => {
+                is_active(snapshot, &self.path, true, project.as_deref())
+            }
         }
     }
 
@@ -221,12 +251,17 @@ impl ImageAdjustment {
         };
         let path = self.path.clone();
         let active = self.active(self.owner.read(cx));
-        let operation = if !active { Operation::SaveFraming(path, framing) }
-            else { match &self.source {
+        let operation = if !active {
+            Operation::SaveFraming(path, framing)
+        } else {
+            match &self.source {
                 AdjustmentSource::Image => Operation::ApplyImage(path, framing),
-                AdjustmentSource::Video(project) => Operation::ApplyVideo(path, framing, project.clone()),
+                AdjustmentSource::Video(project) => {
+                    Operation::ApplyVideo(path, framing, project.clone())
+                }
                 AdjustmentSource::Web => Operation::ApplyWeb(path, framing),
-            } };
+            }
+        };
         self.owner.update(cx, |owner, cx| {
             owner.run(operation, window, cx);
         });
@@ -258,7 +293,10 @@ impl Render for ImageAdjustment {
         let active = self.active(owner);
         let message = owner.message.clone();
         let error = owner.is_error;
-        let cancelling = owner.video_apply.as_ref().map(crate::themes::VideoApply::cancelled);
+        let cancelling = owner
+            .video_apply
+            .as_ref()
+            .map(crate::themes::VideoApply::cancelled);
         div()
             .size_full()
             .flex()
@@ -274,10 +312,11 @@ impl Render for ImageAdjustment {
                 cx.listener(|this, _: &SaveTheme, window, cx| this.save_and_apply(window, cx)),
             )
             .child(
-                crate::window_chrome::title_bar(crate::tr!("media.adjust"))
-                    .on_close_window(cx.listener(|this, _, window, cx| {
+                crate::window_chrome::title_bar(crate::tr!("media.adjust")).on_close_window(
+                    cx.listener(|this, _, window, cx| {
                         this.request_close(window, cx);
-                    })),
+                    }),
+                ),
             )
             .child(
                 div().flex_1().min_h_0().overflow_y_scrollbar().child(
@@ -370,9 +409,12 @@ impl Render for ImageAdjustment {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(crate::tr!("media.adjust_help")),
                         )
-                        .children((!active).then(|| div().text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::tr!("media.adjust_inactive"))))
+                        .children((!active).then(|| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(crate::tr!("media.adjust_inactive"))
+                        }))
                         .child(
                             div()
                                 .text_xs()
@@ -410,7 +452,8 @@ impl Render for ImageAdjustment {
                             .disabled(cancelling)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pending = None;
-                                this.owner.update(cx, |owner, cx| owner.cancel_video_apply(cx));
+                                this.owner
+                                    .update(cx, |owner, cx| owner.cancel_video_apply(cx));
                             }))
                     }))
                     .child(
@@ -425,7 +468,11 @@ impl Render for ImageAdjustment {
                     .children(error.then(|| {
                         Button::new("apply-framing")
                             .outline()
-                            .label(if active { crate::tr!("media.retry_apply") } else { crate::tr!("media.retry_save") })
+                            .label(if active {
+                                crate::tr!("media.retry_apply")
+                            } else {
+                                crate::tr!("media.retry_save")
+                            })
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_and_apply(window, cx);
@@ -446,20 +493,42 @@ mod tests {
         let video = PathBuf::from("movie.mp4");
         let project = PathBuf::from("12345");
         let image_snapshot = crate::themes::ThemeSnapshot {
-            selected: Some("image:art.png".into()), image: Some(image.clone()), ..Default::default()
+            selected: Some("image:art.png".into()),
+            image: Some(image.clone()),
+            ..Default::default()
         };
         assert!(is_active(&image_snapshot, &image, false, None));
-        assert!(!is_active(&image_snapshot, Path::new("other.png"), false, None));
+        assert!(!is_active(
+            &image_snapshot,
+            Path::new("other.png"),
+            false,
+            None
+        ));
         assert!(!is_active(&image_snapshot, &video, true, None));
         let video_snapshot = crate::themes::ThemeSnapshot {
-            selected: Some("video:movie.mp4".into()), video: Some(video.clone()), ..Default::default()
+            selected: Some("video:movie.mp4".into()),
+            video: Some(video.clone()),
+            ..Default::default()
         };
         assert!(is_active(&video_snapshot, &video, true, None));
         assert!(!is_active(&video_snapshot, &video, true, Some(&project)));
-        let wallpaper = crate::themes::ThemeSnapshot { selected: Some("wallpaper-engine:12345".into()), ..video_snapshot };
+        let wallpaper = crate::themes::ThemeSnapshot {
+            selected: Some("wallpaper-engine:12345".into()),
+            ..video_snapshot
+        };
         assert!(is_active(&wallpaper, &video, true, Some(&project)));
         assert!(!is_active(&wallpaper, &video, true, None));
-        assert!(!is_active(&wallpaper, &video, true, Some(Path::new("67890"))));
-        assert!(!is_active(&crate::themes::ThemeSnapshot::default(), &image, false, None));
+        assert!(!is_active(
+            &wallpaper,
+            &video,
+            true,
+            Some(Path::new("67890"))
+        ));
+        assert!(!is_active(
+            &crate::themes::ThemeSnapshot::default(),
+            &image,
+            false,
+            None
+        ));
     }
 }

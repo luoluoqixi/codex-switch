@@ -34,8 +34,10 @@ impl VideoWallpaper {
     }
     pub(super) fn build(&self, effects: Effects) -> Result<String> {
         if let Some(project) = &self.project {
-            ensure!(crate::media_library::wallpaper_video(project)? == self.path,
-                "Wallpaper Engine project video has changed; select the project again");
+            ensure!(
+                crate::media_library::wallpaper_video(project)? == self.path,
+                "Wallpaper Engine project video has changed; select the project again"
+            );
         }
         ensure!(
             crate::media_library::video_extension(&self.path),
@@ -51,12 +53,25 @@ impl ThemeService {
     }
 
     #[cfg(test)]
-    pub(crate) fn apply_video_source(&self, path: PathBuf, framing: Framing, project: Option<PathBuf>) -> Result<String> {
+    pub(crate) fn apply_video_source(
+        &self,
+        path: PathBuf,
+        framing: Framing,
+        project: Option<PathBuf>,
+    ) -> Result<String> {
         self.apply_video_controlled(path, framing, project, None)
     }
 
-    pub(crate) fn apply_video_controlled(&self, path: PathBuf, framing: Framing, project: Option<PathBuf>, control: Option<VideoApply>) -> Result<String> {
-        if let Some(control) = &control { control.check()?; }
+    pub(crate) fn apply_video_controlled(
+        &self,
+        path: PathBuf,
+        framing: Framing,
+        project: Option<PathBuf>,
+        control: Option<VideoApply>,
+    ) -> Result<String> {
+        if let Some(control) = &control {
+            control.check()?;
+        }
         ensure!(
             crate::media_library::video_extension(&path),
             "Unsupported video format"
@@ -72,7 +87,11 @@ impl ThemeService {
         } else {
             Value::Null
         };
-        let video = VideoWallpaper { path, project, framing };
+        let video = VideoWallpaper {
+            path,
+            project,
+            framing,
+        };
         let script = video.build(library.effects)?;
         let id = video.id();
         let previous_id = library

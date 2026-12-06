@@ -65,7 +65,10 @@ mod tests {
 
     #[test]
     fn locate_icon_is_bundled() {
-        let bytes = AppAssets.load(IconName::LocateFixed.path().as_ref()).unwrap().unwrap();
+        let bytes = AppAssets
+            .load(IconName::LocateFixed.path().as_ref())
+            .unwrap()
+            .unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
     }
 }

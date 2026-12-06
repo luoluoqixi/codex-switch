@@ -1,7 +1,7 @@
+use crate::library_order::LibraryOrder;
 use gpui_kit::{AppContext, Context, Task};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use crate::library_order::LibraryOrder;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ThemeLayout {
@@ -39,9 +39,13 @@ impl Default for ThemeView {
 }
 
 impl ThemeView {
-    pub(super) fn order(self) -> LibraryOrder { self.order }
+    pub(super) fn order(self) -> LibraryOrder {
+        self.order
+    }
 
-    pub(super) fn set_order(&mut self, order: LibraryOrder) { self.order = order; }
+    pub(super) fn set_order(&mut self, order: LibraryOrder) {
+        self.order = order;
+    }
 
     pub(super) fn layout(self) -> ThemeLayout {
         self.layout
@@ -206,7 +210,10 @@ mod tests {
         view.save(&path).unwrap();
         let restored = ThemeView::load(&path);
         assert_eq!(restored.layout(), ThemeLayout::Grid);
-        assert_eq!(restored.order(), crate::library_order::LibraryOrder::CreatedDesc);
+        assert_eq!(
+            restored.order(),
+            crate::library_order::LibraryOrder::CreatedDesc
+        );
         assert_eq!(restored.size(ThemeLayout::List), 38);
     }
 

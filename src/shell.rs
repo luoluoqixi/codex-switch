@@ -37,12 +37,18 @@ enum Command {
     Quit,
 }
 
-pub(crate) fn start(store: Store, launched_at_login: bool, startup_page: StartupPage, cx: &mut App) {
+pub(crate) fn start(
+    store: Store,
+    launched_at_login: bool,
+    startup_page: StartupPage,
+    cx: &mut App,
+) {
     let launch_hidden = cfg!(any(target_os = "windows", target_os = "macos"))
         && store
             .start_hidden_to_tray(launched_at_login)
             .unwrap_or(false);
-    let window_state = cx.new(|cx| MainWindowState::new(store.root().join("backups/window-state.json"), cx));
+    let window_state =
+        cx.new(|cx| MainWindowState::new(store.root().join("backups/window-state.json"), cx));
     let options = main_options(cx, !launch_hidden, window_state.read(cx));
     let (main_window, owner) = open_window(options, cx, |window, cx| {
         cx.new(|cx| Switcher::new(store, startup_page, window, cx))
@@ -51,10 +57,17 @@ pub(crate) fn start(store: Store, launched_at_login: bool, startup_page: Startup
     attach_main_close(main_window, &owner, cx);
     attach_main_state(main_window, &window_state, cx);
     let error_owner = owner.downgrade();
-    let window_state_errors = cx.subscribe(&window_state, move |_, event: &crate::window_state::SaveError, cx| {
-        let _ = error_owner.update(cx, |owner, cx| owner.report_shell_error(
-            crate::tr!("settings_window.window_size_save_failed"; error = event.0), cx));
-    });
+    let window_state_errors = cx.subscribe(
+        &window_state,
+        move |_, event: &crate::window_state::SaveError, cx| {
+            let _ = error_owner.update(cx, |owner, cx| {
+                owner.report_shell_error(
+                    crate::tr!("settings_window.window_size_save_failed"; error = event.0),
+                    cx,
+                )
+            });
+        },
+    );
     cx.set_global(AppShell {
         owner,
         main_window,
@@ -102,11 +115,15 @@ fn attach_main_state(handle: AnyWindowHandle, state: &Entity<MainWindowState>, c
     });
 }
 
-pub(crate) fn reset_main_window_size(cx: &mut App) -> Result<async_channel::Receiver<crate::window_state::SaveResult>> {
+pub(crate) fn reset_main_window_size(
+    cx: &mut App,
+) -> Result<async_channel::Receiver<crate::window_state::SaveResult>> {
     let shell = cx.global::<AppShell>();
     let handle = shell.main_window;
     let state = shell.window_state.clone();
-    cx.update_window(handle, |_, window, cx| state.update(cx, |state, _| state.reset(window)))
+    cx.update_window(handle, |_, window, cx| {
+        state.update(cx, |state, _| state.reset(window))
+    })
 }
 
 fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut App) {
@@ -427,12 +444,7 @@ fn tray_menu(
         ),
         &PredefinedMenuItem::separator(),
         &theme_menu,
-        &MenuItem::with_id(
-            "import-theme",
-            crate::tr!("shell.import_theme"),
-            true,
-            None,
-        ),
+        &MenuItem::with_id("import-theme", crate::tr!("shell.import_theme"), true, None),
         &MenuItem::with_id(
             "open-theme-gallery",
             crate::tr!("shell.open_theme_gallery"),

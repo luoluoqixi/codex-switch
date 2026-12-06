@@ -146,10 +146,22 @@ impl Settings {
         );
         object.insert("chatgptAppPath".into(), json!(self.chatgpt_app_path));
         object.insert("themeDirectory".into(), json!(self.theme_directory));
-        object.insert("themeImageDirectory".into(), json!(self.theme_image_directory));
-        object.insert("themeVideoDirectory".into(), json!(self.theme_video_directory));
-        object.insert("wallpaperEngineDirectory".into(), json!(self.wallpaper_engine_directory));
-        object.insert("wallpaperPreviewHoverOnly".into(), json!(self.wallpaper_preview_hover_only));
+        object.insert(
+            "themeImageDirectory".into(),
+            json!(self.theme_image_directory),
+        );
+        object.insert(
+            "themeVideoDirectory".into(),
+            json!(self.theme_video_directory),
+        );
+        object.insert(
+            "wallpaperEngineDirectory".into(),
+            json!(self.wallpaper_engine_directory),
+        );
+        object.insert(
+            "wallpaperPreviewHoverOnly".into(),
+            json!(self.wallpaper_preview_hover_only),
+        );
         object.insert("launchAtLogin".into(), json!(self.launch_at_login));
         object.insert(
             "launchHiddenToTray".into(),
@@ -687,10 +699,21 @@ impl Store {
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
-            theme_image_directory: value["themeImageDirectory"].as_str().unwrap_or_default().into(),
-            theme_video_directory: value["themeVideoDirectory"].as_str().unwrap_or_default().into(),
-            wallpaper_engine_directory: value["wallpaperEngineDirectory"].as_str().unwrap_or_default().into(),
-            wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"].as_bool().unwrap_or(false),
+            theme_image_directory: value["themeImageDirectory"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            theme_video_directory: value["themeVideoDirectory"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            wallpaper_engine_directory: value["wallpaperEngineDirectory"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"]
+                .as_bool()
+                .unwrap_or(false),
             launch_at_login: value["launchAtLogin"].as_bool().unwrap_or(false),
             launch_hidden_to_tray: value["launchHiddenToTray"].as_bool().unwrap_or(false),
             exit_on_close: value["exitOnClose"].as_bool().unwrap_or(false),
@@ -1432,18 +1455,48 @@ mod tests {
     #[test]
     fn video_progress_interval_defaults_and_rejects_invalid_values() {
         let (_directory, store) = fixture();
-        assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
+        assert_eq!(
+            store.settings().unwrap().video_progress_interval,
+            Duration::from_secs(1)
+        );
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
-        assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
-        for invalid in [Value::Null, json!(false), json!("0.5"), json!(-1), json!(0), json!(0.499), json!(1e100)] {
-            fs::write(&path, serde_json::to_vec(&json!({
-                "maxVersions": 10, "videoProgressIntervalSeconds": invalid,
-            })).unwrap()).unwrap();
-            assert_eq!(store.settings().unwrap().video_progress_interval, Duration::from_secs(1));
+        assert_eq!(
+            store.settings().unwrap().video_progress_interval,
+            Duration::from_secs(1)
+        );
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!("0.5"),
+            json!(-1),
+            json!(0),
+            json!(0.499),
+            json!(1e100),
+        ] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "maxVersions": 10, "videoProgressIntervalSeconds": invalid,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                store.settings().unwrap().video_progress_interval,
+                Duration::from_secs(1)
+            );
         }
-        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1., 0., 0.499, 1e100] {
+        for invalid in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.,
+            0.,
+            0.499,
+            1e100,
+        ] {
             assert!(Settings::parse_video_progress_interval(invalid).is_none());
         }
         let invalid = Settings {
@@ -1474,7 +1527,8 @@ mod tests {
             replace_all(
                 vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
                 |_| Ok(()),
-            ).unwrap();
+            )
+            .unwrap();
             let loaded = Store::new(store.root().to_path_buf()).settings().unwrap();
             assert_eq!(loaded.video_progress_interval, interval);
             assert_eq!(loaded.max_versions, 25);
@@ -1551,14 +1605,20 @@ mod tests {
             assert_eq!(reopened.appearance().unwrap(), appearance);
             let loaded = reopened.settings().unwrap();
             assert_eq!(loaded.startup_page, settings.startup_page);
-            assert_eq!(loaded.video_progress_interval, settings.video_progress_interval);
+            assert_eq!(
+                loaded.video_progress_interval,
+                settings.video_progress_interval
+            );
             assert_eq!(loaded.max_versions, settings.max_versions);
             assert_eq!(loaded.language, settings.language);
             assert_eq!(loaded.chatgpt_app_path, settings.chatgpt_app_path);
             assert_eq!(loaded.theme_directory, settings.theme_directory);
             assert_eq!(loaded.theme_image_directory, settings.theme_image_directory);
             assert_eq!(loaded.theme_video_directory, settings.theme_video_directory);
-            assert_eq!(loaded.wallpaper_engine_directory, settings.wallpaper_engine_directory);
+            assert_eq!(
+                loaded.wallpaper_engine_directory,
+                settings.wallpaper_engine_directory
+            );
             assert!(loaded.wallpaper_preview_hover_only);
             assert!(loaded.launch_at_login);
             assert!(loaded.launch_hidden_to_tray);

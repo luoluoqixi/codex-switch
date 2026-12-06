@@ -38,7 +38,13 @@ impl MediaMode {
         match selected {
             Some(id) if id.starts_with("image:") => Self::Images,
             Some(id) if id.starts_with("video:") => Self::Videos,
-            Some(id) if id.starts_with("wallpaper-engine:") || id.starts_with(crate::themes::WEB_SELECTION_PREFIX) || id.starts_with("wallpaper:") => Self::WallpaperEngine,
+            Some(id)
+                if id.starts_with("wallpaper-engine:")
+                    || id.starts_with(crate::themes::WEB_SELECTION_PREFIX)
+                    || id.starts_with("wallpaper:") =>
+            {
+                Self::WallpaperEngine
+            }
             _ => Self::Themes,
         }
     }
@@ -119,10 +125,14 @@ impl MediaEntry {
     }
     pub(crate) fn can_adjust(&self, mode: MediaMode) -> bool {
         matches!(mode, MediaMode::Images | MediaMode::Videos)
-            || (mode == MediaMode::WallpaperEngine && self.kind == "video") || self.is_web(mode)
+            || (mode == MediaMode::WallpaperEngine && self.kind == "video")
+            || self.is_web(mode)
     }
     pub(crate) fn playback_path(&self, mode: MediaMode) -> Result<PathBuf> {
-        ensure!(self.can_adjust(mode), "This wallpaper has no adjustable image or video file");
+        ensure!(
+            self.can_adjust(mode),
+            "This wallpaper has no adjustable image or video file"
+        );
         if self.is_web(mode) {
             Ok(self.path.clone())
         } else if mode == MediaMode::WallpaperEngine {
@@ -282,23 +292,53 @@ impl MediaLibrary {
         self.save(&raw)
     }
     /// Validate the whole batch against the configured library before deleting anything.
-    pub(crate) fn deletion_paths(&self, mode: MediaMode, configured: &str, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-        ensure!(matches!(mode, MediaMode::Images | MediaMode::Videos), crate::tr!("media.delete_unmanaged"));
+    pub(crate) fn deletion_paths(
+        &self,
+        mode: MediaMode,
+        configured: &str,
+        paths: &[PathBuf],
+    ) -> Result<Vec<PathBuf>> {
+        ensure!(
+            matches!(mode, MediaMode::Images | MediaMode::Videos),
+            crate::tr!("media.delete_unmanaged")
+        );
         ensure!(!paths.is_empty(), crate::tr!("media.select_first"));
         let raw = self.read()?;
         let mut roots = vec![default_directory(mode, configured)?];
-        roots.extend(raw[mode.key()].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from));
-        let roots: Vec<_> = roots.into_iter().filter_map(|path| fs::canonicalize(path).ok()).collect();
+        roots.extend(
+            raw[mode.key()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from),
+        );
+        let roots: Vec<_> = roots
+            .into_iter()
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .collect();
         let mut validated = Vec::new();
         let mut seen = BTreeSet::new();
         for path in paths {
-            let meta = fs::symlink_metadata(path).with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
-            ensure!(meta.is_file() && !is_link(&meta), crate::tr!("media.delete_invalid"; path = path.display()));
+            let meta = fs::symlink_metadata(path)
+                .with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
+            ensure!(
+                meta.is_file() && !is_link(&meta),
+                crate::tr!("media.delete_invalid"; path = path.display())
+            );
             let path = fs::canonicalize(path)?;
-            ensure!(roots.iter().any(|root| path.starts_with(root))
-                && if mode == MediaMode::Images { image_extension(&path) } else { video_extension(&path) },
-                crate::tr!("media.delete_invalid"; path = path.display()));
-            if seen.insert(path_key(&path)) { validated.push(path); }
+            ensure!(
+                roots.iter().any(|root| path.starts_with(root))
+                    && if mode == MediaMode::Images {
+                        image_extension(&path)
+                    } else {
+                        video_extension(&path)
+                    },
+                crate::tr!("media.delete_invalid"; path = path.display())
+            );
+            if seen.insert(path_key(&path)) {
+                validated.push(path);
+            }
         }
         Ok(validated)
     }
@@ -395,7 +435,9 @@ impl MediaLibrary {
                         .push(format!("{}: {error:#}", root.display()));
                 }
             }
-            snapshot.file_sources.insert(mode.key().into(), file_sources);
+            snapshot
+                .file_sources
+                .insert(mode.key().into(), file_sources);
             sort_entries(&mut entries);
             if mode == MediaMode::Images {
                 snapshot.images = entries;
@@ -483,7 +525,10 @@ pub(crate) fn image_extension(path: &Path) -> bool {
     )
 }
 pub(crate) fn video_extension(path: &Path) -> bool {
-    matches!(extension(path).as_str(), "mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi")
+    matches!(
+        extension(path).as_str(),
+        "mp4" | "webm" | "mkv" | "mov" | "m4v" | "avi"
+    )
 }
 fn extension(path: &Path) -> String {
     path.extension()
@@ -566,7 +611,9 @@ fn scan_files(
                 bytes: (mode == MediaMode::Videos).then_some(meta.len()),
                 modified: crate::library_order::timestamp(meta.modified()),
                 created: crate::library_order::timestamp(meta.created()),
-                dimensions: (mode == MediaMode::Videos).then(|| video_metadata::dimensions(&path)).flatten(),
+                dimensions: (mode == MediaMode::Videos)
+                    .then(|| video_metadata::dimensions(&path))
+                    .flatten(),
                 name: path
                     .file_stem()
                     .unwrap_or_default()
@@ -677,16 +724,18 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
                     return Ok(None);
                 }
                 // One project is one wallpaper; never list the scene's embedded loop videos.
-                let declared_file = raw["file"]
-                    .as_str()
-                    .unwrap_or(if kind == "scene" { "scene.pkg" } else { "" });
+                let declared_file =
+                    raw["file"]
+                        .as_str()
+                        .unwrap_or(if kind == "scene" { "scene.pkg" } else { "" });
                 let media = match safe_child(&path, declared_file) {
                     // Published scenes can retain their unpacked entry in project.json.
                     Err(error)
                         if kind == "scene"
                             && declared_file != "scene.pkg"
-                            && error.downcast_ref::<std::io::Error>()
-                                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                            && error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                                error.kind() == std::io::ErrorKind::NotFound
+                            }) =>
                     {
                         safe_child(&path, "scene.pkg")?
                     }
@@ -705,14 +754,24 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
                             .filter_map(|name| safe_child(&path, name).ok())
                             .find(|p| p.is_file())
                     })
-                    .map(|path| ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine));
+                    .map(|path| {
+                        ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine)
+                    });
                 let path = fs::canonicalize(&path)?;
                 let metadata = fs::metadata(path.join("project.json"))?;
                 Ok(Some(MediaEntry {
-                    bytes: if kind == "video" { fs::metadata(&media).ok().map(|meta| meta.len()) } else { None },
+                    bytes: if kind == "video" {
+                        fs::metadata(&media).ok().map(|meta| meta.len())
+                    } else {
+                        None
+                    },
                     modified: crate::library_order::timestamp(metadata.modified()),
-                    created: crate::library_order::timestamp(fs::metadata(&path).and_then(|meta| meta.created())),
-                    dimensions: (kind == "video").then(|| video_metadata::dimensions(&media)).flatten(),
+                    created: crate::library_order::timestamp(
+                        fs::metadata(&path).and_then(|meta| meta.created()),
+                    ),
+                    dimensions: (kind == "video")
+                        .then(|| video_metadata::dimensions(&media))
+                        .flatten(),
                     name: raw["title"]
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
@@ -757,16 +816,24 @@ pub(crate) fn wallpaper_video(project: &Path) -> Result<PathBuf> {
 #[cfg(windows)]
 pub(crate) fn wallpaper_web(project: &Path) -> Result<PathBuf> {
     let path = wallpaper_entry(project, "web")?;
-    ensure!(path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")),
-        "The Web wallpaper must declare a local HTML file");
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")),
+        "The Web wallpaper must declare a local HTML file"
+    );
     Ok(path)
 }
 
 fn wallpaper_entry(project: &Path, kind: &str) -> Result<PathBuf> {
     let bytes = read_bounded(&project.join("project.json"), 1024 * 1024)?;
-    let raw: Value = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
-    ensure!(raw["type"].as_str().is_some_and(|value| value.eq_ignore_ascii_case(kind)),
-        "Wallpaper Engine project is not of type {kind}");
+    let raw: Value =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))?;
+    ensure!(
+        raw["type"]
+            .as_str()
+            .is_some_and(|value| value.eq_ignore_ascii_case(kind)),
+        "Wallpaper Engine project is not of type {kind}"
+    );
     let path = safe_child(project, raw["file"].as_str().unwrap_or_default())?;
     ensure!(path.is_file(), "Wallpaper Engine entry is not a file");
     Ok(path)

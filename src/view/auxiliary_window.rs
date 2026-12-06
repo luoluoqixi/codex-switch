@@ -526,7 +526,11 @@ impl AuxiliaryWindow {
                         .primary()
                         .icon(IconName::Save)
                         .label(crate::tr!("auxiliary_window.save_settings"))
-                        .tooltip(if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" })
+                        .tooltip(if cfg!(target_os = "macos") {
+                            "⌘S"
+                        } else {
+                            "Ctrl+S"
+                        })
                         .disabled(busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.save_settings(window, cx)),
@@ -561,17 +565,18 @@ impl Render for AuxiliaryWindow {
             } else {
                 "AuxiliaryWindow"
             })
-            .on_action(cx.listener(|this, _: &SaveSettings, window, cx| {
-                this.save_settings(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &SaveSettings, window, cx| this.save_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseAuxiliary, window, cx| {
                 this.request_close(false, window, cx)
             }))
             .children((!self.kind.is_dialog()).then(|| {
-                crate::window_chrome::title_bar(self.kind.title())
-                    .on_close_window(cx.listener(|this, _, window, cx| {
+                crate::window_chrome::title_bar(self.kind.title()).on_close_window(cx.listener(
+                    |this, _, window, cx| {
                         this.request_close(false, window, cx);
-                    }))
+                    },
+                ))
             }))
             .child(body)
             .children((!self.error.is_empty()).then(|| {
