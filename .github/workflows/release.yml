@@ -68,7 +68,7 @@ jobs:
           mkdir -p target/release
           lipo -create target/aarch64-apple-darwin/release/codex-switch \
             target/x86_64-apple-darwin/release/codex-switch -output target/release/codex-switch
-          lipo -verify_arch arm64 x86_64 target/release/codex-switch
+          lipo target/release/codex-switch -verify_arch arm64 x86_64
           codesign --force --sign - target/release/codex-switch
           cargo "+$RUST_TOOLCHAIN" bundle --release --format dmg --binary-path target/release/codex-switch
           cp 'target/release/bundle/dmg/Codex Switch.dmg' codex-switch-macos.dmg
