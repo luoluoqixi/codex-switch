@@ -195,6 +195,10 @@ impl Switcher {
 }
 
 #[cfg(all(test, target_os = "windows"))]
+#[path = "readme_capture.rs"]
+mod readme_capture;
+
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use crate::store::{Profile, Snapshot, Store};
     use crate::themes::{ThemeService, ThemeSnapshot};
@@ -243,7 +247,9 @@ mod tests {
                     println!("Animation overrides and restoring the system preference passed (system reduce_motion={system}).");
                 }
                 let narrow = std::env::var("CODEX_SWITCH_PREVIEW_NARROW").is_ok();
-                let showcase = std::env::var_os("CODEX_SWITCH_PREVIEW_THEMES_DIR").is_some()
+                let capture = std::env::var_os("CODEX_SWITCH_PREVIEW_PNG");
+                let showcase = capture.is_some()
+                    || std::env::var_os("CODEX_SWITCH_PREVIEW_THEMES_DIR").is_some()
                     || std::env::var_os("CODEX_SWITCH_PREVIEW_PROFILES").is_some();
                 let (handle, owner) = gpui_kit::open_window(
                     WindowOptions {
@@ -408,6 +414,10 @@ mod tests {
                         }
                         cx.notify();
                     });
+                    if let Some(path) = capture {
+                        super::readme_capture::save(owner, handle, path.into(), cx);
+                        return;
+                    }
                     // Use production auxiliary views with synthetic owner data.
                     // This never starts the app monitor or theme injection worker.
                     if let Ok(kind) = std::env::var("CODEX_SWITCH_PREVIEW_MODAL") {

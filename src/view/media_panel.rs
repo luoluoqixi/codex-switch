@@ -541,6 +541,14 @@ impl Switcher {
         }
     }
 
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) fn scroll_to_workshop_preview_row(&self, row: usize) {
+        self.theme_ui
+            .media
+            .scroll
+            .scroll_to_item_strict(row, ScrollStrategy::Top);
+    }
+
     fn media_filter_changed(&self, cx: &mut Context<Self>) {
         let media = &self.theme_ui.media;
         if media.selected().is_some() {
