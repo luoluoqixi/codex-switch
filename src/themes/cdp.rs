@@ -819,6 +819,17 @@ impl Runtime {
             {
                 continue;
             }
+            // "Move to new window" / "Focus chat" open a thread in a detached
+            // window (webview/detached-window.html). It has no app shell, so the
+            // theme is not designed for it; leave it alone instead of reporting
+            // a failure while the main windows are themed.
+            if url
+                .split(['?', '#'])
+                .next()
+                .is_some_and(|path| path.ends_with("/detached-window.html"))
+            {
+                continue;
+            }
             alive.insert(id.to_string());
             let attempt = (|| -> Result<bool> {
                 if !self.sessions.contains_key(id) {
@@ -2111,7 +2122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_detached_window_that_never_becomes_codex_is_a_partial_success() {
+    fn an_unknown_window_is_a_partial_success_while_popouts_are_skipped() {
         let (main_server, main_address) = mock_window(true);
         let (detached_server, detached_address) = mock_window(false);
         let mut runtime = Runtime::new();
@@ -2125,7 +2136,9 @@ mod tests {
         );
         let targets = json!([
             {"id": "main", "type": "page", "url": "app://-/index.html"},
-            {"id": "detached", "type": "page", "url": "app://-/detached-window.html"}
+            // A real pop-out window has no session: it is skipped entirely.
+            {"id": "popout", "type": "page", "url": "app://-/detached-window.html?initialRoute=%2Fdetached-window"},
+            {"id": "detached", "type": "page", "url": "app://-/other-surface.html"}
         ]);
         let targets = targets.as_array().unwrap();
         let status = runtime
@@ -2135,7 +2148,7 @@ mod tests {
             status,
             ThemeStatus::PartiallyApplied {
                 windows: 1,
-                failed: vec!["app://-/detached-window.html".into()],
+                failed: vec!["app://-/other-surface.html".into()],
             }
         );
         assert!(runtime.sessions["main"].applied);
