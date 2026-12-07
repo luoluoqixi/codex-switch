@@ -11,14 +11,14 @@ function showError(label = labels.failed) {
   status.hidden = false;
 }
 
-function bindFullscreen(autoHideControls = false) {
+function bindFullscreen() {
   const macHost = globalThis.webkit?.messageHandlers?.previewFullscreen;
   if (!windowsHost && !macHost) return;
   const button = document.getElementById('fullscreen');
   let fullscreen = false;
   function sync(enabled) {
     fullscreen = enabled;
-    document.body.classList.toggle('live-fullscreen', fullscreen && autoHideControls);
+    document.body.classList.toggle('live-fullscreen', fullscreen);
     button.title = fullscreen ? labels.exitFullscreen : labels.fullscreen;
     button.setAttribute('aria-label', button.title);
     document.getElementById('enter-fullscreen').toggleAttribute('hidden', fullscreen);
@@ -51,12 +51,6 @@ function showVideo(source) {
   video.autoplay = true;
   video.loop = true;
   video.disablePictureInPicture = true;
-  if (windowsHost) {
-    video.controlsList.add('nofullscreen');
-    bindFullscreen();
-    controls.classList.add('video-controls');
-    controls.hidden = false;
-  }
   video.addEventListener('loadeddata', () => { status.hidden = true; });
   video.addEventListener('error', () => showError(labels.videoFailed));
   video.src = source;
@@ -174,7 +168,7 @@ async function showLive() {
   volume.setAttribute('aria-label', labels.volume);
   volume.title = labels.volume;
   playback.hidden = sound.hidden = volume.hidden = false;
-  bindFullscreen(true);
+  bindFullscreen();
   controls.hidden = false;
   sync();
   await loadScript('./webwallgl.js');

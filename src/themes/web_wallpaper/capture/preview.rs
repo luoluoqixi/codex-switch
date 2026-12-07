@@ -49,6 +49,7 @@ fn run(
         directory: assets,
         url,
     };
+    let video = player.url.query_pairs().any(|(key, _)| key == "video");
     let profile = tempfile::tempdir()?;
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     struct Apartment;
@@ -59,8 +60,8 @@ fn run(
     }
     let _apartment = Apartment;
     let options: ICoreWebView2EnvironmentOptions = CoreWebView2EnvironmentOptions::default().into();
-    if live {
-        // A Scene's Web Audio graph starts before there is a click in its dedicated preview.
+    if live || video {
+        // A dedicated preview starts playback with sound before the first click.
         unsafe {
             options
                 .SetAdditionalBrowserArguments(w!("--autoplay-policy=no-user-gesture-required"))?
@@ -96,26 +97,26 @@ fn run(
     }
     let (status, controller) = wait(rx, stop)?;
     status?;
-    let controller = Controller::attach(&window, controller.context("Missing preview controller")?);
+    let controller = Controller::attach(
+        &window,
+        controller.context("Missing preview controller")?,
+        live,
+    );
     let core = unsafe { controller.data.controller.CoreWebView2()? };
     let root = project
         .as_deref()
         .unwrap_or_else(|| player.directory.path());
     configure(&env, &core, root, Some(&player), true)?;
-    let fullscreen = live || player.url.query_pairs().any(|(key, _)| key == "video");
     let initial_audio = Audio {
         muted: false,
         volume: 100,
     };
     let audio = Rc::new(Cell::new(initial_audio));
-    if fullscreen {
-        receive_controls(
-            &core,
-            player.url.as_str(),
-            window.0,
-            live.then(|| audio.clone()),
-        )?;
+    if live {
+        receive_controls(&core, player.url.as_str(), window.0, audio.clone())?;
         controller.bind_fullscreen_escape()?;
+    } else if video {
+        follow_video_fullscreen(&core, window.0)?;
     }
     let mut audio_output = if live {
         let mut output = AudioOutput::new(&env, &core)?;
@@ -161,7 +162,7 @@ fn receive_controls(
     core: &ICoreWebView2,
     url: &str,
     hwnd: HWND,
-    audio: Option<Rc<Cell<Audio>>>,
+    audio: Rc<Cell<Audio>>,
 ) -> Result<()> {
     let url = url.to_owned();
     unsafe {
@@ -187,15 +188,38 @@ fn receive_controls(
                         WPARAM(fullscreen as usize),
                         LPARAM(0),
                     )?;
-                } else if let Some(audio) = &audio
-                    && let (Some(muted), Some(volume)) =
-                        (data["muted"].as_bool(), data["volume"].as_u64())
+                } else if let (Some(muted), Some(volume)) =
+                    (data["muted"].as_bool(), data["volume"].as_u64())
                     && volume <= 100
                 {
                     audio.set(Audio {
                         muted,
                         volume: volume as u8,
                     });
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    Ok(())
+}
+
+fn follow_video_fullscreen(core: &ICoreWebView2, hwnd: HWND) -> Result<()> {
+    unsafe {
+        core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(sender) = sender
+                    && IsWindow(Some(hwnd)).as_bool()
+                {
+                    let mut fullscreen = BOOL::default();
+                    sender.ContainsFullScreenElement(&mut fullscreen)?;
+                    PostMessageW(
+                        Some(hwnd),
+                        PREVIEW_FULLSCREEN,
+                        WPARAM(fullscreen.as_bool() as usize),
+                        LPARAM(0),
+                    )?;
                 }
                 Ok(())
             })),
@@ -399,6 +423,7 @@ struct Controller<'a> {
 struct WindowData {
     controller: ICoreWebView2Controller,
     windowed: Cell<Option<WindowedFrame>>,
+    live: bool,
 }
 
 impl WindowData {
@@ -415,23 +440,27 @@ impl WindowData {
             }
             _ => {}
         }
-        unsafe {
-            self.controller
-                .CoreWebView2()?
-                .PostWebMessageAsJson(if self.windowed.get().is_some() {
-                    w!("true")
-                } else {
-                    w!("false")
-                })
+        if self.live {
+            unsafe {
+                self.controller.CoreWebView2()?.PostWebMessageAsJson(
+                    if self.windowed.get().is_some() {
+                        w!("true")
+                    } else {
+                        w!("false")
+                    },
+                )?;
+            }
         }
+        Ok(())
     }
 }
 
 impl<'a> Controller<'a> {
-    fn attach(window: &'a PreviewWindow, inner: ICoreWebView2Controller) -> Self {
+    fn attach(window: &'a PreviewWindow, inner: ICoreWebView2Controller, live: bool) -> Self {
         let data = Box::new(WindowData {
             controller: inner,
             windowed: Cell::new(None),
+            live,
         });
         // The window procedure borrows the boxed state until Drop clears the pointer.
         unsafe {
@@ -605,7 +634,8 @@ mod tests {
                 core,
                 stop,
                 "!document.querySelector('#exit-fullscreen').hasAttribute('hidden')",
-            )?;
+            )
+            .with_context(|| format!("Entering fullscreen from maximized={maximized}"))?;
             assert_eq!(bounds()?, monitor.rcMonitor);
             assert_eq!(
                 unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } & WS_OVERLAPPEDWINDOW.0 as isize,
@@ -672,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Requires WebView2 and CODEX_SWITCH_PREVIEW_TEST_VIDEO; optionally set CODEX_SWITCH_SCENE_TEST_PROJECT"]
+    #[ignore = "Requires WebView2 and CODEX_SWITCH_PREVIEW_TEST_VIDEO with audio; optionally set CODEX_SWITCH_SCENE_TEST_PROJECT"]
     fn visible_previews_display_media_and_control_playback() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let image = fixture.path().join("test.png");
@@ -738,16 +768,21 @@ mod tests {
                 )
             }),
         )?;
-        let video_check: Inspect = |hwnd, core, stop, _| {
+        let video_check: Inspect = |_, core, stop, _| {
             wait_for(
                 core,
                 stop,
                 r#"(() => {
                 const video = document.querySelector('video');
                 return video?.error?.message || !!(video?.videoWidth && !video.muted && video.controls
+                    && video.webkitAudioDecodedByteCount > 0 && document.querySelector('#preview-controls').hidden
+                    && !video.controlsList.contains('nofullscreen')
                     && Number.isFinite(video.duration) && !video.paused && video.currentTime > 0);
             })()"#,
             )?;
+            let mut muted = BOOL::default();
+            unsafe { core.cast::<ICoreWebView2_8>()?.IsMuted(&mut muted)? };
+            assert!(!muted.as_bool());
             evaluate(
                 core,
                 stop,
@@ -757,8 +792,7 @@ mod tests {
                 core,
                 stop,
                 "v.paused && !v.seeking && Math.abs(v.currentTime - v.duration / 2) < .1 && v.volume === .4 && !v.muted",
-            )?;
-            verify_fullscreen(hwnd, core, stop)
+            )
         };
         run(
             Source::Video(video.into()).prepare()?,
