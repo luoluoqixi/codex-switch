@@ -19,7 +19,12 @@ pub(crate) struct StartupChange {
     previous: Option<Vec<u8>>,
 }
 
-pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> {
+pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<Option<StartupChange>> {
+    // Development runs and tests must leave the installed app's startup entry alone.
+    if cfg!(any(debug_assertions, test)) {
+        return Ok(None);
+    }
+
     #[cfg(target_os = "windows")]
     {
         let key = windows_registry::CURRENT_USER
@@ -50,7 +55,7 @@ pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> 
             key.remove_value(RUN_NAME)
                 .context(crate::tr!("startup.could_not_disable_launch_at_startup"))?;
         }
-        Ok(StartupChange { previous })
+        Ok(Some(StartupChange { previous }))
     }
     #[cfg(target_os = "macos")]
     {
@@ -90,7 +95,7 @@ pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> 
             std::fs::remove_file(&path)
                 .context(crate::tr!("startup.could_not_disable_launch_at_login"))?;
         }
-        Ok(StartupChange { path, previous })
+        Ok(Some(StartupChange { path, previous }))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -99,7 +104,7 @@ pub(crate) fn apply(enabled: bool, config_root: &Path) -> Result<StartupChange> 
             !enabled,
             crate::tr!("startup.launch_at_login_is_supported_on_windows_and_macos")
         );
-        Ok(StartupChange {})
+        Ok(None)
     }
 }
 

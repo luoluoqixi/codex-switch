@@ -814,6 +814,9 @@ impl Store {
         let bytes = serde_json::to_vec_pretty(&value)?;
         let startup = crate::startup::apply(settings.launch_at_login, self.root())?;
         if let Err(error) = replace_all(vec![(path, bytes)], |_| Ok(())) {
+            let Some(startup) = startup else {
+                return Err(error);
+            };
             if let Err(rollback) = startup.rollback() {
                 bail!(
                     crate::tr!("store.could_not_save_settings_could_not_restore_startup_settings"; error = format!("{:#}", error), rollback = format!("{:#}", rollback))

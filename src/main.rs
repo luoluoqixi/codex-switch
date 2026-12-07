@@ -99,11 +99,15 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default()
     );
     i18n::set_language(i18n::Language::detect());
+    let options = StartupOptions::parse(std::env::args_os().skip(1))?;
+    // An older build may have registered this debug executable as a login item.
+    if cfg!(debug_assertions) && options.launched_at_login {
+        return Ok(());
+    }
     let Some(instance) = single_instance::SingleInstance::acquire()? else {
         return Ok(());
     };
     let activation_requests = instance.activation_requests();
-    let options = StartupOptions::parse(std::env::args_os().skip(1))?;
     let store = store::Store::new(config_directory(options.config_directory)?);
     i18n::set_language(store.initialize_language()?);
     let animation_effects = store.animation_effects().unwrap_or_default();
