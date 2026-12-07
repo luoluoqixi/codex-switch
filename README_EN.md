@@ -19,8 +19,6 @@ Get an installer from [GitHub Releases](https://github.com/luoluoqixi/codex-swit
 
 The current release workflow does not use Apple Developer ID signing or Apple notarization. macOS may block a downloaded app on first launch. If you see “Codex Switch.app is damaged and can’t be opened. You should move it to the Trash.” or a similar warning, follow the steps below. The warning alone does not establish whether the files are actually damaged.
 
-If the same DMG opens when built locally but fails after being uploaded to GitHub and downloaded through a browser, this is commonly related to the `com.apple.quarantine` attribute added during download, which triggers macOS security checks.
-
 1. Open the DMG, drag `Codex Switch.app` into Applications (`/Applications`), and launch it from there.
 2. If macOS cannot verify the developer or check for malicious software, try launching once, then go to **System Settings → Privacy & Security** and choose **Open Anyway** for this app, if available.
 3. If the “damaged” warning persists, **only if you downloaded the app from this repository’s GitHub Releases and trust it**, open Terminal and run:
