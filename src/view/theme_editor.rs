@@ -1056,7 +1056,7 @@ impl ThemeEditor {
                                     .accessibility_label(crate::tr!("media.video_muted"))
                                     .checked(self.effects.muted)
                                     .disabled(effects_disabled)
-                                    .on_click(cx.listener(|this, checked, window, cx| {
+                                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
                                         if this.effects.muted && !*checked {
                                             this.effects.global_muted = false;
                                         }
