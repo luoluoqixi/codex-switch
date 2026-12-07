@@ -9,6 +9,7 @@ mod appearance;
 mod desktop;
 mod i18n;
 mod library_order;
+mod logging;
 mod media_library;
 mod native_modal;
 mod native_prompt;
@@ -86,6 +87,16 @@ fn config_directory(directory: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
+    logging::init();
+    crate::log_info!(
+        "{} {} starting{}",
+        APP_NAME,
+        APP_VERSION,
+        std::env::current_exe()
+            .ok()
+            .map(|path| format!(" from {}", path.display()))
+            .unwrap_or_default()
+    );
     i18n::set_language(i18n::Language::detect());
     let Some(instance) = single_instance::SingleInstance::acquire()? else {
         return Ok(());

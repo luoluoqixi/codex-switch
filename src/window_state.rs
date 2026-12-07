@@ -127,7 +127,7 @@ impl MainWindowState {
             let reply = this.enqueue_save();
             async move {
                 if let Ok(Err(error)) = reply.recv().await {
-                    eprintln!("Could not save main window size: {error}");
+                    crate::log_warn!("Could not save main window size: {error}");
                 }
             }
         });

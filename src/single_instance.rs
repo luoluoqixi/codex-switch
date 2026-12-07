@@ -52,7 +52,7 @@ impl SingleInstance {
             Ok(()) => Self::listen(lock, directory).map(Some),
             Err(TryLockError::WouldBlock) => {
                 if let Err(error) = notify_existing(directory) {
-                    eprintln!(
+                    crate::log_error!(
                         "{}",
                         crate::tr!("single_instance.the_app_is_running_but_its_main_window_could"; error = format!("{:#}", error))
                     );
@@ -103,7 +103,7 @@ impl SingleInstance {
                                     | ErrorKind::ConnectionRefused
                             ) => {}
                         Err(error) => {
-                            eprintln!("{}", crate::tr!("single_instance.the_instance_activation_channel_stopped"; error = error));
+                            crate::log_error!("{}", crate::tr!("single_instance.the_instance_activation_channel_stopped"; error = error));
                             break;
                         }
                     }
@@ -192,7 +192,8 @@ fn send_activation(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-fn state_directory() -> Result<PathBuf> {
+/// Per-user application state, shared by the single-instance lock and the log files.
+pub(crate) fn state_directory() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let local_data = std::env::var_os("LOCALAPPDATA")

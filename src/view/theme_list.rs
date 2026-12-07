@@ -109,7 +109,7 @@ impl ThemePanel {
             let reply = this.theme_ui.preference_writer.save(this.theme_ui.view);
             async move {
                 if let Ok(Err(error)) = reply.recv().await {
-                    eprintln!("Could not save theme view preferences: {error}");
+                    crate::log_warn!("Could not save theme view preferences: {error}");
                 }
             }
         }));

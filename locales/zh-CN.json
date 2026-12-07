@@ -302,6 +302,7 @@
   "themes.theme_selected_waiting_for_the_codex_debugging_connection_open": "已选择主题，等待 Codex 调试通道；请使用本工具打开 Codex，已普通启动的会话需重新打开一次。",
   "themes.debugging_connected_waiting_for_the_main_codex_window": "调试通道已连接，正在等待 Codex 主窗口就绪…",
   "themes.theme_applied_to_codex_windows_without_restarting": "主题已应用到 {windows} 个 Codex 窗口，无需重启。",
+  "themes.theme_applied_to_n_codex_windows_but_n_others_failed": "主题已应用到 {windows} 个 Codex 窗口；检测到可能存在多个 Codex 窗口，其中 {failed} 个暂未应用成功（例如尚未就绪的独立/弹出窗口），就绪后会自动重试，无需重启。",
   "themes.could_not_apply_theme": "主题应用失败：{error}",
   "themes.the_theme_worker_exited": "主题后台任务已退出",
   "themes.the_theme_worker_returned_no_application_result": "主题后台任务未返回应用结果",
@@ -433,6 +434,9 @@
   "settings_window.window_size": "主窗口大小",
   "settings_window.reset_window_size": "重置窗口大小",
   "settings_window.window_size_help": "调整主窗口后自动记住大小。重置将立即恢复为默认的 800 × 480。",
+  "settings_window.log_files": "日志文件",
+  "settings_window.open_log_directory": "打开日志目录",
+  "settings_window.log_file_location": "日志文件：{path}。每天一个文件，保留最近 {days} 天。",
   "settings_window.window_size_reset": "主窗口大小已重置",
   "settings_window.window_size_save_failed": "无法保存主窗口大小：{error}",
   "settings_window.launch_codex_switch_at_login": "开机启动 Codex Switch",
@@ -806,3 +810,4 @@
   "media.drop_images": "将 PNG / JPG / JPEG / WebP / BMP 拖入列表，复制到默认图片库",
   "media.drop_videos": "将 MP4 / WebM / MKV / MOV / M4V / AVI 拖入列表，复制到默认视频库"
 }
+

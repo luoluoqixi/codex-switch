@@ -302,6 +302,7 @@
   "themes.theme_selected_waiting_for_the_codex_debugging_connection_open": "Theme selected. Waiting for the Codex debugging connection. Open Codex with this tool; an existing session opened normally needs to be reopened once.",
   "themes.debugging_connected_waiting_for_the_main_codex_window": "Debugging connected. Waiting for the main Codex window…",
   "themes.theme_applied_to_codex_windows_without_restarting": "Theme applied to {windows} Codex windows without restarting.",
+  "themes.theme_applied_to_n_codex_windows_but_n_others_failed": "Theme applied to {windows} Codex window(s). {failed} other Codex window(s) could not be themed yet, for example a detached window that is still loading or uses a different page. They retry automatically; no restart is needed.",
   "themes.could_not_apply_theme": "Could not apply theme: {error}",
   "themes.the_theme_worker_exited": "The theme worker exited",
   "themes.the_theme_worker_returned_no_application_result": "The theme worker returned no application result",
@@ -433,6 +434,9 @@
   "settings_window.window_size": "Main window size",
   "settings_window.reset_window_size": "Reset window size",
   "settings_window.window_size_help": "The main window remembers its size after resizing. Reset immediately restores the default 800 × 480 size.",
+  "settings_window.log_files": "Log files",
+  "settings_window.open_log_directory": "Open log folder",
+  "settings_window.log_file_location": "Log file: {path}. One file per day, the last {days} days are kept.",
   "settings_window.window_size_reset": "Main window size reset",
   "settings_window.window_size_save_failed": "Could not save main window size: {error}",
   "settings_window.launch_codex_switch_at_login": "Launch Codex Switch at login",
@@ -806,3 +810,4 @@
   "media.drop_images": "Drop PNG / JPG / JPEG / WebP / BMP files into the list to copy to the default image library",
   "media.drop_videos": "Drop MP4 / WebM / MKV / MOV / M4V / AVI files into the list to copy to the default video library"
 }
+

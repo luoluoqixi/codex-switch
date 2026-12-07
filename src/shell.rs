@@ -220,7 +220,7 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
             Some(handle)
         }
         Err(error) => {
-            eprintln!(
+            crate::log_error!(
                 "{}",
                 crate::tr!("shell.could_not_show_the_main_window"; error = format!("{:#}", error))
             );
@@ -631,7 +631,7 @@ fn refresh_tray_menu(cx: &mut App) {
                 shell.tray_media = media;
                 shell.tray_audio = audio;
             }
-            Err(error) => eprintln!(
+            Err(error) => crate::log_error!(
                 "{}",
                 crate::tr!("shell.could_not_update_the_tray_menu"; error = format!("{:#}", error))
             ),

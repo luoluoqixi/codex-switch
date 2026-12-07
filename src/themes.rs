@@ -141,10 +141,19 @@ pub(crate) enum ThemeStatus {
     WaitingForConnection,
     WaitingForWindow,
     Applied(usize),
+    /// At least one window took the theme, but other Codex windows (for example
+    /// a detached thread window) did not. They keep retrying in the background.
+    PartiallyApplied {
+        windows: usize,
+        failed: Vec<String>,
+    },
     Failed(String),
 }
 
 impl ThemeStatus {
+    pub(crate) fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied(_) | Self::PartiallyApplied { .. })
+    }
     pub(crate) fn message(&self) -> String {
         match self {
             Self::Off => crate::tr!("themes.theme_off_the_theme_worker_has_stopped").into(),
@@ -158,6 +167,11 @@ impl ThemeStatus {
             Self::Applied(windows) => {
                 crate::tr!("themes.theme_applied_to_codex_windows_without_restarting"; windows = windows)
             }
+            Self::PartiallyApplied { windows, failed } => crate::tr!(
+                "themes.theme_applied_to_n_codex_windows_but_n_others_failed";
+                windows = windows,
+                failed = failed.len()
+            ),
             Self::Failed(error) => crate::tr!("themes.could_not_apply_theme"; error = error),
         }
     }
@@ -580,7 +594,7 @@ impl ThemeService {
                 return Err(error);
             }
         };
-        Ok(if matches!(status, ThemeStatus::Applied(_)) {
+        Ok(if status.is_applied() {
             crate::tr!("themes.background_transparency_set_to"; value = value, wallpaper = wallpaper_reveal)
         } else {
             crate::tr!("themes.background_transparency_saved_as"; value = value, wallpaper = wallpaper_reveal, arg0 = status.message())
@@ -985,18 +999,32 @@ fn run_worker(
             Err(error) if error.is::<VideoApplyCancelled>() => previous_status,
             Err(error) => ThemeStatus::Failed(format!("{error:#}")),
         };
+        // A partial result is reported once so the user learns that some Codex
+        // windows were skipped, but it is not an error in the status line.
         let next_error = match &next_status {
-            ThemeStatus::Failed(error) => Some(error.clone()),
+            ThemeStatus::Failed(error) => Some(crate::tr!(
+                "themes.could_not_apply_theme";
+                error = error
+            )),
+            ThemeStatus::PartiallyApplied { .. } => Some(next_status.message()),
             _ => None,
         };
         if let Ok(mut slot) = errors.lock() {
             if next_error.is_none() || reply.is_some() {
                 *slot = None;
             } else if next_error != last_error {
-                *slot = next_error
-                    .as_ref()
-                    .map(|error| crate::tr!("themes.could_not_apply_theme"; error = error));
+                *slot = next_error.clone();
             }
+        }
+        if let Some(error) = &next_error {
+            if last_error.as_ref() != Some(error) {
+                match &next_status {
+                    ThemeStatus::PartiallyApplied { .. } => crate::log_warn!("{error}"),
+                    _ => crate::log_error!("{error}"),
+                }
+            }
+        } else if last_error.is_some() {
+            crate::log_info!("theme worker recovered: {}", next_status.message());
         }
         last_error = next_error;
         if let Ok(mut status) = status.lock() {

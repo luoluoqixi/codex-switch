@@ -669,8 +669,51 @@ impl AuxiliaryWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.window_size_help")),
             )
+            .child(self.render_log_settings(cx))
     }
 
+    /// Log file location, with a shortcut to the newest file in Explorer/Finder.
+    fn render_log_settings(&self, cx: &Context<Self>) -> Div {
+        div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .mt_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(crate::tr!("settings_window.log_files")),
+                    )
+                    .child(
+                        Button::new("open-log-directory")
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(crate::tr!("settings_window.open_log_directory"))
+                            .disabled(crate::logging::directory().is_none())
+                            .on_click(|_, _, cx| {
+                                if let Some(directory) = crate::logging::directory() {
+                                    let target = crate::logging::latest_file()
+                                        .unwrap_or_else(|| directory.to_path_buf());
+                                    cx.reveal_path(&target);
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!(
+                        "settings_window.log_file_location";
+                        path = crate::logging::directory()
+                            .map(|directory| directory.display().to_string())
+                            .unwrap_or_else(|| "-".into()),
+                        days = crate::logging::RETAINED_DAYS
+                    )),
+            )
+    }
     fn render_startup_settings(
         &self,
         form: &SettingsForm,

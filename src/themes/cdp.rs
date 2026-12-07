@@ -15,6 +15,9 @@ use tungstenite::{Message, WebSocket};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+/// A window that has not presented the Codex main surface for this long after
+/// its theme was (re)installed counts as a failed window instead of loading.
+const READINESS_GRACE: Duration = Duration::from_secs(15);
 pub(super) fn is_available() -> bool {
     discover(None).is_ok_and(|endpoint| endpoint.is_some())
 }
@@ -411,7 +414,7 @@ impl Session {
         }
         if probe["codex"] != true {
             ensure!(
-                self.first_seen.elapsed() < Duration::from_secs(15),
+                self.first_seen.elapsed() < READINESS_GRACE,
                 crate::tr!("cdp.the_debugging_connection_is_ready_but_the_main_codex")
             );
             return Ok(false);
@@ -482,6 +485,9 @@ pub(super) struct Runtime {
     sessions: HashMap<String, Session>,
     revision: u64,
     effects_patch: Option<String>,
+    /// Last (themed, failed) window counts and app:// target list that were
+    /// written to the log, so the 1.5 s recovery loop logs only changes.
+    report: Option<(usize, usize, String)>,
     #[cfg(any(windows, target_os = "macos"))]
     web_capture: Option<super::web_wallpaper::Capture>,
 }
@@ -521,6 +527,7 @@ impl Runtime {
             sessions: HashMap::new(),
             revision: 0,
             effects_patch: None,
+            report: None,
             #[cfg(any(windows, target_os = "macos"))]
             web_capture: None,
         }
@@ -585,6 +592,7 @@ impl Runtime {
             .transpose()?;
         self.effects_patch = None;
         self.revision += 1;
+        crate::log_info!("theme script replaced (revision {})", self.revision);
         let result = self.refresh_controlled(script, control);
         let result = if let Some(control) = control {
             let result = result.and_then(|status| control.finish().map(|_| status));
@@ -760,10 +768,42 @@ impl Runtime {
         let targets = targets
             .as_array()
             .context(crate::tr!("cdp.invalid_codex_window_list_format"))?;
+        self.apply_targets(targets, port, script, control)
+    }
+
+    /// Themes every `app://` page listed in `targets`; see `refresh_controlled`.
+    fn apply_targets(
+        &mut self,
+        targets: &[Value],
+        port: u16,
+        script: &str,
+        control: Option<&super::VideoApply>,
+    ) -> Result<ThemeStatus> {
+        // Only pages served from app:// can host the renderer; sandboxed webviews
+        // (visualizations, browser tabs) and other targets are ignored.
+        let signature = targets
+            .iter()
+            .filter(|target| {
+                target["type"] == "page"
+                    && target["url"]
+                        .as_str()
+                        .is_some_and(|url| url.starts_with("app://"))
+            })
+            .filter_map(|target| target["url"].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self
+            .report
+            .as_ref()
+            .is_none_or(|(_, _, previous)| previous != &signature)
+        {
+            crate::log_info!("Codex debug targets on port {port}: [{signature}]");
+        }
         let mut alive = HashSet::new();
-        let mut failure = None;
+        // (target url, error) for windows that did not take the theme.
+        let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
         let mut applied = 0;
-        for target in targets {
+        for target in targets.iter() {
             if let Some(control) = control {
                 control.check()?;
             }
@@ -790,6 +830,7 @@ impl Runtime {
                         crate::tr!("cdp.codex_window_debugging_ids_do_not_match")
                     );
                     let session = Session::connect(ws, port)?;
+                    crate::log_info!("theme session connected to {url}");
                     self.sessions.insert(id.to_string(), session);
                 }
                 let session = self.sessions.get_mut(id).unwrap();
@@ -817,6 +858,11 @@ impl Runtime {
                     || message.contains("Context")
                     || message.contains("navigation")
                     || message.contains(crate::tr!("cdp.the_main_window_is_not_ready"))
+                    // The probe text embeds "main Codex window is not ready", which the
+                    // shorter key above does not match in English.
+                    || message.contains(crate::tr!(
+                        "cdp.the_debugging_connection_is_ready_but_the_main_codex"
+                    ))
                     || message.contains(crate::tr!("cdp.not_confirmed"));
                 let transport = error.downcast_ref::<tungstenite::Error>().is_some()
                     || error.downcast_ref::<std::io::Error>().is_some();
@@ -826,12 +872,14 @@ impl Runtime {
                     if !transient && !transport {
                         session.failure = Some(format!("{error:#}"));
                     }
-                    if !transient || session.first_seen.elapsed() > Duration::from_secs(15) {
-                        failure = Some(error);
+                    if !transient || session.first_seen.elapsed() > READINESS_GRACE {
+                        crate::log_warn!("theme window {url} did not take the theme: {error:#}");
+                        failures.push((url.to_string(), error));
                     }
                     session.applied = false;
                 } else {
-                    failure = Some(error);
+                    crate::log_warn!("theme window {url} did not take the theme: {error:#}");
+                    failures.push((url.to_string(), error));
                 }
             }
         }
@@ -848,16 +896,46 @@ impl Runtime {
                     .any(|target| target["id"].as_str() == Some(&id))
                 && let Err(error) = session.clear()
             {
-                failure = Some(error);
+                crate::log_warn!("theme window {id} could not be cleaned up: {error:#}");
+                failures.push((id.clone(), error));
             }
         }
-        if let Some(error) = failure {
-            return Err(error);
+        if applied == 0 {
+            // Nobody took the theme: keep the previous behaviour of reporting the
+            // first window's error, or waiting while every window is still loading.
+            return match failures.into_iter().next() {
+                Some((_, error)) => Err(error),
+                None => Ok(ThemeStatus::WaitingForWindow),
+            };
         }
-        Ok(if applied > 0 {
-            ThemeStatus::Applied(applied)
-        } else {
-            ThemeStatus::WaitingForWindow
+        let failed = failures
+            .iter()
+            .map(|(url, _)| url.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self
+            .report
+            .as_ref()
+            .is_none_or(|(themed, count, _)| *themed != applied || *count != failures.len())
+        {
+            if failures.is_empty() {
+                crate::log_info!("theme applied to {applied} Codex window(s)");
+            } else {
+                crate::log_warn!(
+                    "theme applied to {applied} Codex window(s); {} other window(s) failed: [{failed}]",
+                    failures.len()
+                );
+            }
+            self.report = Some((applied, failures.len(), signature));
+        }
+        if failures.is_empty() {
+            return Ok(ThemeStatus::Applied(applied));
+        }
+        // Detached or secondary Codex windows do not share the main surface. A
+        // themed main window is still a success; the others keep retrying.
+        Ok(ThemeStatus::PartiallyApplied {
+            windows: applied,
+            failed: failures.iter().map(|(url, _)| url.clone()).collect(),
         })
     }
     pub(super) fn finish_video_operation(&mut self) {
@@ -1957,6 +2035,127 @@ mod tests {
         );
         Ok(())
     }
+    /// A mock Codex page: `ready` decides whether the probe reports the main surface.
+    fn mock_window(ready: bool) -> (std::thread::JoinHandle<()>, std::net::SocketAddr) {
+        use std::{net::TcpListener, thread};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let mut generation = None;
+            loop {
+                let message = match socket.read() {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                let Message::Text(message) = message else {
+                    continue;
+                };
+                let request: Value = serde_json::from_str(&message).unwrap();
+                let expression = request["params"]["expression"].as_str().unwrap_or("");
+                let result = match request["method"].as_str().unwrap() {
+                    "Page.addScriptToEvaluateOnNewDocument" => {
+                        json!({"identifier": "future-script"})
+                    }
+                    "Page.removeScriptToEvaluateOnNewDocument" => json!({}),
+                    "Runtime.evaluate" if expression == PROBE => json!({"result": {"value": {
+                        "codex": ready, "active": generation.is_some(), "revision": generation, "excluded": false
+                    }}}),
+                    "Runtime.evaluate" => {
+                        generation = Some("revision-1".to_owned());
+                        json!({"result": {"value": {"installed": true, "revision": "revision-1"}}})
+                    }
+                    _ => json!({}),
+                };
+                if socket
+                    .send(Message::Text(
+                        json!({"id": request["id"], "result": result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        (server, address)
+    }
+
+    fn connected_session(address: std::net::SocketAddr, id: &str, age: Duration) -> Session {
+        let stream = TcpStream::connect(address).unwrap();
+        let url = format!("ws://{address}/devtools/page/{id}");
+        let (socket, _) = tungstenite::client(&url, stream).unwrap();
+        Session {
+            port: address.port(),
+            socket,
+            next_id: 0,
+            script_id: None,
+            effects_script_id: None,
+            effects_source: None,
+            applied: false,
+            first_seen: Instant::now() - age,
+            url,
+            broken: false,
+            failure: None,
+            revision: 0,
+            generation: None,
+            control: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            web_frame: 0,
+        }
+    }
+
+    #[test]
+    fn a_detached_window_that_never_becomes_codex_is_a_partial_success() {
+        let (main_server, main_address) = mock_window(true);
+        let (detached_server, detached_address) = mock_window(false);
+        let mut runtime = Runtime::new();
+        runtime.sessions.insert(
+            "main".into(),
+            connected_session(main_address, "main", Duration::ZERO),
+        );
+        runtime.sessions.insert(
+            "detached".into(),
+            connected_session(detached_address, "detached", READINESS_GRACE * 2),
+        );
+        let targets = json!([
+            {"id": "main", "type": "page", "url": "app://-/index.html"},
+            {"id": "detached", "type": "page", "url": "app://-/detached-window.html"}
+        ]);
+        let targets = targets.as_array().unwrap();
+        let status = runtime
+            .apply_targets(targets, 0, "theme-script", None)
+            .unwrap();
+        assert_eq!(
+            status,
+            ThemeStatus::PartiallyApplied {
+                windows: 1,
+                failed: vec!["app://-/detached-window.html".into()],
+            }
+        );
+        assert!(runtime.sessions["main"].applied);
+        assert!(!runtime.sessions["detached"].applied);
+        // Without the themed main window the same detached page is an error.
+        runtime.sessions.remove("main");
+        let error = runtime
+            .apply_targets(targets, 0, "theme-script", None)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(crate::tr!(
+                "cdp.the_debugging_connection_is_ready_but_the_main_codex"
+            )),
+            "{error:#}"
+        );
+        drop(runtime);
+        main_server.join().unwrap();
+        detached_server.join().unwrap();
+    }
+
     #[test]
     fn websocket_never_connects_to_a_theme_provided_host() {
         assert!(valid_ws(
