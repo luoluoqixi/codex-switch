@@ -58,10 +58,10 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 
 | 资源库 | 来源与支持范围 | 管理能力 |
 | --- | --- | --- |
-| 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题 JSON/CSS、打开目录、多选删除 |
-| 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、打开目录、多选删除源文件 |
-| 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、静音、打开目录、多选删除源文件 |
-| Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；Windows 和 macOS 均支持 Video、Web 和 Scene | 按类型筛选、应用、调整画面、打开目录；不提供删除或多选 |
+| 主题库 | DreamSkin 主题包，支持 ZIP 导入、背景图片导入和手动放入主题目录 | 切换、编辑主题（基本信息、颜色、CSS）、打开目录、多选删除 |
+| 图片库 | PNG、JPEG、WebP、BMP 静态图片 | 应用、调整画面、编辑样式、打开目录、多选删除源文件 |
+| 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、编辑样式、静音、打开目录、多选删除源文件 |
+| Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；Windows 和 macOS 均支持 Video、Web 和 Scene | 按类型筛选、应用、调整画面、编辑样式、打开目录；不提供删除或多选 |
 
 <img src="./docs/themes-zh.png" alt="主题库宫格视图与背景效果控件" width="1000" />
 
@@ -108,9 +108,10 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 <img src="./docs/codex.jpg" alt="Codex 桌面应用使用自定义背景后的效果" width="1000" />
 
-- **完整主题样式默认关闭**，使用壁纸模式，保留 Codex 原生配色、字体和布局，不加载主题自定义 CSS。主题库可开启完整样式；独立图片、视频和 Wallpaper Engine 壁纸始终使用纯背景模式。
+- **完整主题样式默认关闭**，使用壁纸模式，保留 Codex 原生配色、字体和布局，不加载主题自定义 CSS。主题库、图片库、视频库和 Wallpaper Engine 的全部类型（Video、Web、Scene）都可开启完整样式。主题共用一个开关；图片、视频和壁纸各自独立，并通过“编辑样式…”维护自己的 `theme.json` 扩展字段和 `theme.css`，它们保存在 `~/.codex-switch/` 下而不是媒体文件旁边，文件移动或重命名后失效。
 - 面板透明度与主题透明度分别调整：面板 0% 不透明、100% 透明；背景浓度 0% 隐藏、100% 为原始画面。滑条松手后应用。效果与完整样式偏好保存在本地，切换背景及重启后保留，不修改主题包。
 - 仅修改透明度时直接更新现有渲染状态，不重新读取背景或重建主题样式、播放器；切换完整主题样式时仍需重新应用。
+- 编辑器只提供“基本信息”和 `theme.css` 两个页签：名称、背景、外观、安全区域、任务模式、焦点以及 10 个调色板颜色（背景、面板、强调色、文字等，用颜色选择器点选，点 × 清除后由壁纸自动推导）都在基本信息里直接填写，`theme.json` 由程序维护，不再手动编辑。“重置”对主题包会放弃未保存的修改、恢复为上次保存的文件；对图片、视频和壁纸则恢复默认颜色与样式表。
 - “调整画面…”支持填满窗口／完整显示、缩放、水平和垂直位置，以及左右翻转。切换显示方式保留三个滑条的值。
 - 切换显示方式或松开滑条后自动保存。**调整正在使用的背景会同步应用；调整未应用的背景只保存参数，不切换当前背景。** 编辑未应用的主题也只保存主题文件。
 - 图片／视频调整记录只跟随文件路径，重启或替换同路径文件后仍保留；“重置画面”会删除该路径的记录。主题包的调整则保存在自己的 `theme.json` 中。
@@ -138,12 +139,14 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 | 内容 | 默认位置 |
 | --- | --- |
 | 当前 Codex 配置 | `~/.codex/config.toml`、`~/.codex/auth.json` |
-| 配置备份、设置与状态 | 配置目录下的 `backups/`；包含 `settings.json`、`theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json` |
+| 配置备份与设置 | 配置目录下的 `backups/`；包含 `settings.json` 和各配置备份 |
+| 主题与媒体状态 | `~/.codex-switch/` 下的 `theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json`；每次写入前把上一份有效内容保留为同名 `.bak`，文件损坏时自动回退 |
+| 媒体完整样式 | `~/.codex-switch/media-styles/` 下按媒体路径存放的 `theme.css`；对应的 `theme.json` 扩展字段记录在 `media-library.json` 中 |
 | 默认资源库 | `~/.codex-switch/` 下的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
 | Windows 缩略图缓存 | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
 | macOS 缩略图缓存 | `~/Library/Caches/codex-switch/thumbnails/` |
 
-`~` 表示用户主目录；使用 `--codex-dir` 时，备份和状态随指定配置目录保存。来源目录中的图片、视频和主题包保留在各自目录中。
+`~` 表示用户主目录；使用 `--codex-dir` 时，配置备份和 `settings.json` 随指定配置目录保存，主题与媒体状态仍保存在 `~/.codex-switch/`。旧版本存放在 `backups/` 中的状态文件会在首次启动时自动迁移。来源目录中的图片、视频和主题包保留在各自目录中。
 
 ## 兼容与视频性能
 

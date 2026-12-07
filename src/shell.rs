@@ -53,8 +53,7 @@ pub(crate) fn start(
         && store
             .start_hidden_to_tray(launched_at_login)
             .unwrap_or(false);
-    let window_state =
-        cx.new(|cx| MainWindowState::new(store.root().join("backups/window-state.json"), cx));
+    let window_state = cx.new(|cx| MainWindowState::new(store.state_file("window-state.json"), cx));
     let options = main_options(cx, !launch_hidden, window_state.read(cx));
     let (main_window, owner) = open_window(options, cx, |window, cx| {
         cx.new(|cx| Switcher::new(store, startup_page, window, cx))

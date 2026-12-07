@@ -54,7 +54,7 @@ pub(crate) fn verify_library_drops(owner: Entity<Switcher>, window: AnyWindowHan
     owner.update(cx, |this, cx| {
         this.store = Store::new(root.to_owned());
         this.snapshot = this.store.load().unwrap();
-        this.theme_service = ThemeService::new(root.join("backups/theme-state.json"));
+        this.theme_service = ThemeService::new(root.join("theme-state.json"));
         this.theme_ui.media = MediaPanel::new(root.join("backups/media-library.json"));
         this.theme_ui
             .media

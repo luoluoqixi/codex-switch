@@ -33,6 +33,11 @@ fn selection_prefix(kind: LiveWallpaperKind) -> &'static str {
     }
 }
 
+/// The selection id of a web or scene project.
+pub(crate) fn live_selection_id(project: &Path, kind: LiveWallpaperKind) -> String {
+    format!("{}{}", selection_prefix(kind), project.display())
+}
+
 pub(crate) fn live_wallpaper_selection(id: &str) -> Option<(LiveWallpaperKind, &str)> {
     [LiveWallpaperKind::Web, LiveWallpaperKind::Scene]
         .into_iter()
@@ -78,23 +83,25 @@ pub(super) fn build(
     framing: crate::media_library::Framing,
     effects: Effects,
     performance: WallpaperPerformance,
+    style: Option<&crate::media_library::MediaStyle>,
 ) -> Result<String> {
     #[cfg(any(windows, target_os = "macos"))]
     {
         kind.entry(project)?;
-        let id = format!("{}{}", selection_prefix(kind), project.display());
+        let id = live_selection_id(project, kind);
         let script = payload::build_source(
             project,
-            json!({
-                "id": id, "name": project.file_name().unwrap_or_default().to_string_lossy(),
-                "appearance": "auto", "image": payload::transparent_art()?,
-                "media": {"type": "web-frames"}, "wallpaperFraming": framing.json()
-            }),
-            Effects {
-                full_ui: false,
-                ..effects
-            },
+            payload::merge_style(
+                &json!({
+                    "id": id, "name": project.file_name().unwrap_or_default().to_string_lossy(),
+                    "appearance": "auto", "image": payload::transparent_art()?,
+                    "media": {"type": "web-frames"}, "wallpaperFraming": framing.json()
+                }),
+                style,
+            ),
+            payload::styled_effects(effects, style),
             None,
+            style.and_then(|style| style.css.as_deref()),
         )?;
         Ok(format!(
             "{SCRIPT_PREFIX}{}\n{script}",
@@ -105,7 +112,7 @@ pub(super) fn build(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (project, kind, framing, effects, performance);
+        let _ = (project, kind, framing, effects, performance, style);
         anyhow::bail!("Web and Scene wallpapers require Windows or macOS")
     }
 }
@@ -128,21 +135,20 @@ impl ThemeService {
             library.image = image_wallpaper::ImageWallpaper::from_saved(&saved);
             library.video = video_wallpaper::VideoWallpaper::from_saved(&saved);
         }
+        let style = library.media.style(&project)?;
         let script = build(
             &project,
             kind,
             framing,
             library.effects,
             library.wallpaper_performance,
+            style.as_ref(),
         )?;
         let previous_framing = std::mem::replace(&mut library.web_framing, framing);
         let previous_id = library.selected.clone();
         let previous_image = library.image.take();
         let previous_video = library.video.take();
-        match library.activate(
-            format!("{}{}", selection_prefix(kind), project.display()),
-            script,
-        ) {
+        match library.activate(live_selection_id(&project, kind), script) {
             Ok(status) => {
                 library.restored = true;
                 Ok(status.message())

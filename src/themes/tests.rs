@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use zip::write::SimpleFileOptions;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -834,8 +835,8 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     let snapshot = service.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.image.as_ref(), Some(&source));
     assert!(
-        snapshot.full_ui,
-        "The user's full theme preference must survive image mode"
+        !snapshot.full_ui,
+        "An image starts in wallpaper-only mode; the shared switch stays with themes"
     );
     let script = scripts.lock().unwrap().last().unwrap().clone();
     assert!(script.contains(r#""ui":"wallpaper-only""#));
@@ -862,7 +863,10 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     let (restored_scripts, _) = fake_worker(&restored);
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.image.as_ref(), Some(&source));
-    assert!(snapshot.full_ui);
+    assert!(
+        !snapshot.full_ui,
+        "The image's own switch is restored, not the shared one"
+    );
     assert!(restored_scripts.lock().unwrap()[0].contains(r#""zoom":1.5"#));
     assert!(restored_scripts.lock().unwrap()[0].contains(r#""flipHorizontal":true"#));
     let invalid_library = temp.path().join("not-a-directory");
@@ -875,7 +879,23 @@ fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
         isolated.library_error.is_some(),
         "An invalid theme library must not disable an independent image"
     );
+    // The switch belongs to this image alone and is stored beside its framing.
     restored.set_effects(55, 70, true).unwrap();
+    assert!(
+        restored_scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""ui":"full""#)
+    );
+    let media: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("media-library.json")).unwrap()).unwrap();
+    assert_eq!(
+        media["styles"][crate::media_library::framing_key(&source)]["fullUi"],
+        true
+    );
+    restored.set_effects(55, 70, false).unwrap();
     assert!(
         restored_scripts
             .lock()
@@ -957,8 +977,8 @@ fn video_wallpaper_restores_effects_and_switches_cleanly_with_images_and_themes(
     assert_eq!(snapshot.video.as_ref(), Some(&source));
     assert!(snapshot.image.is_none());
     assert!(
-        snapshot.full_ui,
-        "Global full-theme preference must be preserved"
+        !snapshot.full_ui,
+        "A video starts in wallpaper-only mode; the shared switch stays with themes"
     );
     let recorded = scripts.lock().unwrap();
     let script = recorded.last().unwrap();
@@ -1630,9 +1650,10 @@ fn wallpaper_engine_video_restores_origin_and_contain_adjustments() {
     let (scripts, reject) = fake_worker(&restored);
     let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
     assert_eq!(snapshot.media_path(), Some(project.as_path()));
+    // Wallpaper Engine videos carry full styling exactly like library videos.
     restored.set_effects(61, 72, true).unwrap();
     let script = scripts.lock().unwrap().last().unwrap().clone();
-    assert!(script.contains(r#""ui":"wallpaper-only""#));
+    assert!(script.contains(r#""ui":"full""#));
     assert!(script.contains(r#""mode":"contain""#));
     assert!(script.contains(r#""zoom":2.0"#));
     assert!(script.contains(r#""flipHorizontal":true"#));
@@ -2570,4 +2591,324 @@ fn failed_effects_apply_restores_all_saved_values_and_rejects_invalid_ranges() {
             ..Effects::default()
         }
     );
+}
+
+#[test]
+fn media_styles_are_stored_per_item_and_apply_full_css_without_a_theme_folder() {
+    use crate::media_library::{Framing, MediaLibrary};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let source = temp.path().join("styled.png");
+    let other = temp.path().join("other.png");
+    for path in [&source, &other] {
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255]))
+            .save(path)
+            .unwrap();
+    }
+    let source = fs::canonicalize(source).unwrap();
+    let other = fs::canonicalize(other).unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    service.set_effects(45, 80, false).unwrap();
+    service
+        .apply_image(source.clone(), Framing::default())
+        .unwrap();
+    let id = format!("image:{}", source.display());
+    let document = service.read_document(root.to_str().unwrap(), &id).unwrap();
+    assert!(document.is_media());
+    // A fresh style starts from the editor's defaults, not from `{}`.
+    assert_eq!(
+        serde_json::from_str::<Value>(&document.json).unwrap()["colors"]["background"],
+        "#da98c2"
+    );
+    assert_eq!(
+        document.css.as_deref(),
+        Some(super::editor::DEFAULT_MEDIA_CSS)
+    );
+    service
+        .save_document(
+            root.to_str().unwrap(),
+            &document,
+            r##"{"colors":{"bg":"#123456"},"image":"evil.png","id":"x"}"##,
+            "[data-ds-part=\"root\"] { color: red; }",
+        )
+        .unwrap();
+    // Nothing is written next to the picture; the sheet has its own directory.
+    assert!(!temp.path().join("theme.css").exists());
+    let saved = MediaLibrary::new(temp.path().join("media-library.json"));
+    let style = saved.style(&source).unwrap().unwrap();
+    assert!(!style.full_ui);
+    assert_eq!(style.json, json!({"colors": {"bg": "#123456"}}));
+    let sheets: Vec<_> = fs::read_dir(temp.path().join("media-styles"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(sheets.len(), 1);
+    // A stored style stays dormant until this item's own switch is on.
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"wallpaper-only""#));
+    assert!(!script.contains("color: red"));
+    service.set_effects(45, 80, true).unwrap();
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"full""#));
+    assert!(script.contains("color: red !important;"));
+    assert!(script.contains(r#""explicitColorKeys":["bg"]"#));
+    // Loader-derived fields always win over the stored document.
+    assert!(!script.contains("evil.png"));
+    assert!(script.contains(&format!("\"image\":{}", json!(source))));
+    // The switch and the style belong to this picture alone.
+    service
+        .apply_image(other.clone(), Framing::default())
+        .unwrap();
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"wallpaper-only""#));
+    assert!(!script.contains("color: red"));
+    // A renamed file is a new item; the stored style does not follow it.
+    let moved = temp.path().join("renamed.png");
+    fs::rename(&source, &moved).unwrap();
+    let moved = fs::canonicalize(moved).unwrap();
+    service
+        .apply_image(moved.clone(), Framing::default())
+        .unwrap();
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"wallpaper-only""#));
+    assert!(!script.contains("color: red"));
+    // The stored style is unchanged and still used by the original path.
+    assert!(saved.style(&moved).unwrap().is_none());
+    assert!(saved.style(&source).unwrap().is_some());
+    // The theme editor reports external changes instead of overwriting them.
+    let document = service.read_document(root.to_str().unwrap(), &id).unwrap();
+    saved
+        .save_style(&source, &json!({"colors": {"bg": "#654321"}}), "")
+        .unwrap();
+    assert!(
+        service
+            .save_document(root.to_str().unwrap(), &document, "{}", "")
+            .is_err()
+    );
+    service.shutdown().unwrap();
+}
+
+#[test]
+fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() {
+    use crate::media_library::{Framing, MediaLibrary};
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("reset.png");
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255]))
+        .save(&source)
+        .unwrap();
+    let source = fs::canonicalize(source).unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service
+        .apply_image(source.clone(), Framing::default())
+        .unwrap();
+    let id = format!("image:{}", source.display());
+    let document = service.read_document("", &id).unwrap();
+    assert_eq!(document.json, super::editor::DEFAULT_MEDIA_JSON);
+    assert_eq!(
+        document.css.as_deref(),
+        Some(super::editor::DEFAULT_MEDIA_CSS)
+    );
+    service
+        .save_document(
+            "",
+            &document,
+            r##"{"colors":{"text":"#111111"}}"##,
+            "body { color: red; }",
+        )
+        .unwrap();
+    service.set_effects(30, 100, true).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("color: red")
+    );
+    let media = MediaLibrary::new(temp.path().join("media-library.json"));
+    assert!(media.style(&source).unwrap().is_some());
+
+    let reset = service.reset_media_style(&id).unwrap();
+    assert_eq!(reset.json, super::editor::DEFAULT_MEDIA_JSON);
+    assert_eq!(reset.css.as_deref(), Some(super::editor::DEFAULT_MEDIA_CSS));
+    assert!(media.style(&source).unwrap().is_none());
+    assert!(!service.snapshot("").unwrap().full_ui);
+    assert!(
+        !scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("color: red")
+    );
+    // Theme packages are not media and cannot be reset through this path.
+    assert!(
+        service
+            .reset_media_style(temp.path().to_str().unwrap())
+            .is_err()
+    );
+    service.shutdown().unwrap();
+}
+
+#[test]
+fn wallpaper_engine_projects_resolve_their_style_like_their_framing() {
+    use crate::media_library::Framing;
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("431960/777");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("video.mp4"), b"video fixture").unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"video.mp4"}"#,
+    )
+    .unwrap();
+    let project = fs::canonicalize(project).unwrap();
+    let video = fs::canonicalize(project.join("video.mp4")).unwrap();
+    assert_eq!(
+        editor::media_style_key(&format!("wallpaper-engine:{}", project.display())).as_deref(),
+        Some(video.as_path())
+    );
+    assert_eq!(
+        editor::media_style_key(&format!("wallpaper-engine-live-web:{}", project.display()))
+            .as_deref(),
+        Some(project.as_path())
+    );
+    assert_eq!(
+        editor::media_style_key(&format!("video:{}", video.display())).as_deref(),
+        Some(video.as_path())
+    );
+    assert!(editor::media_style_key("C:\\Themes\\MyTheme").is_none());
+    assert!(editor::media_style_key("image:relative.png").is_none());
+
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service
+        .apply_video_source(video.clone(), Framing::default(), Some(project.clone()))
+        .unwrap();
+    let document = service
+        .read_document("", &format!("wallpaper-engine:{}", project.display()))
+        .unwrap();
+    assert!(document.is_media());
+    service
+        .save_document(
+            "",
+            &document,
+            "{}",
+            "[data-ds-part=\"root\"] { color: blue; }",
+        )
+        .unwrap();
+    assert!(
+        !scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains("color: blue")
+    );
+    service.set_effects(30, 100, true).unwrap();
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"full""#));
+    assert!(script.contains("color: blue !important;"));
+    service.shutdown().unwrap();
+}
+
+#[test]
+fn damaged_state_files_fall_back_to_their_last_valid_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    let themes = effects_themes(&root);
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (_scripts, _) = fake_worker(&service);
+    service
+        .select(root.to_str().unwrap(), Some(themes[0].id.clone()))
+        .unwrap();
+    service.set_effects(41, 70, false).unwrap();
+    service.shutdown().unwrap();
+    drop(service);
+    // The backup is the previous valid document, here the state before the edit.
+    let previous = fs::read(state.with_extension("json.bak")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&previous).unwrap()["effects"]["panelTransparency"],
+        30
+    );
+    fs::write(&state, b"{broken").unwrap();
+    let restored = ThemeService::new(state.clone());
+    let (restored_scripts, _) = fake_worker(&restored);
+    let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
+    assert_eq!(snapshot.selected.as_deref(), Some(themes[0].id.as_str()));
+    assert_eq!(snapshot.transparency, 30);
+    assert_eq!(restored_scripts.lock().unwrap().len(), 1);
+    // A damaged document never replaces the valid backup.
+    restored.set_effects(42, 70, false).unwrap();
+    assert_eq!(
+        fs::read(state.with_extension("json.bak")).unwrap(),
+        previous
+    );
+    restored.set_effects(43, 70, false).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(state.with_extension("json.bak")).unwrap())
+            .unwrap()["effects"]["panelTransparency"],
+        42
+    );
+    restored.shutdown().unwrap();
+}
+
+#[test]
+fn a_stored_live_wallpaper_style_is_applied_on_restore() {
+    use crate::media_library::LiveWallpaperKind;
+    let temp = tempfile::tempdir().unwrap();
+    let themes = temp.path().join("Themes");
+    let project = temp.path().join("Workshop");
+    fs::create_dir(&themes).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"web","file":"index.html"}"#,
+    )
+    .unwrap();
+    fs::write(project.join("index.html"), "<!doctype html>").unwrap();
+    let project = fs::canonicalize(project).unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service
+        .apply_live_wallpaper(
+            project.clone(),
+            LiveWallpaperKind::Web,
+            crate::media_library::Framing::default(),
+        )
+        .unwrap();
+    service.set_effects(30, 100, true).unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""ui":"full""#)
+    );
+    service.shutdown().unwrap();
+    drop(service);
+    // Restoring runs before `selected` is set; the style must still be found.
+    let restored = ThemeService::new(state.clone());
+    let (restored_scripts, _) = fake_worker(&restored);
+    let snapshot = restored.snapshot(themes.to_str().unwrap()).unwrap();
+    assert!(snapshot.web_active());
+    assert!(snapshot.full_ui);
+    let script = restored_scripts.lock().unwrap().last().unwrap().clone();
+    assert!(
+        script.contains(r#""ui":"full""#),
+        "the stored full-style switch must apply on the first restore"
+    );
+    restored.shutdown().unwrap();
 }

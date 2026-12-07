@@ -234,6 +234,36 @@ impl Store {
         self.root.join("backups")
     }
 
+    /// Theme and media state belongs to the application directory beside the
+    /// default resource libraries, never to the deletable Codex backups.
+    /// Earlier releases kept these files under `backups`; move them once.
+    pub(crate) fn state_file(&self, name: &str) -> PathBuf {
+        let Ok(directory) = application_directory() else {
+            return self.backups().join(name);
+        };
+        let path = directory.join(name);
+        let legacy = self.backups().join(name);
+        if !path.exists() && legacy.is_file() {
+            let moved =
+                fs::create_dir_all(&directory).and_then(|()| match fs::rename(&legacy, &path) {
+                    Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                        fs::copy(&legacy, &path)
+                            .map(|_| ())
+                            .and_then(|()| fs::remove_file(&legacy))
+                    }
+                    result => result,
+                });
+            if let Err(error) = moved {
+                crate::log_warn!(
+                    "could not move {} to {}: {error:#}",
+                    legacy.display(),
+                    path.display()
+                );
+            }
+        }
+        path
+    }
+
     pub fn profile_directory(&self, name: &str) -> Result<PathBuf> {
         validate_name(name)?;
         let path = self.backups().join(name);
@@ -1085,6 +1115,15 @@ fn display_time(ms: u128) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| crate::tr!("store.unknown_time").into())
+}
+
+/// The application's own directory, which also holds the default resource libraries.
+pub(crate) fn application_directory() -> Result<PathBuf> {
+    std::env::home_dir()
+        .context(crate::tr!(
+            "single_instance.could_not_find_your_home_directory"
+        ))
+        .map(|home| home.join(".codex-switch"))
 }
 
 fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {

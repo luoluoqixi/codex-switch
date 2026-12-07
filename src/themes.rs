@@ -14,11 +14,13 @@ mod video_transfer;
 mod video_wallpaper;
 mod web_wallpaper;
 pub(crate) use editor::ThemeDocument;
+pub(crate) use editor::media_style_key;
 pub(crate) use playback::{PlaybackControl, WallpaperPlayback};
 pub(crate) use preview::ThemePreview;
 pub(crate) use quality::{SceneAntialiasing, SceneDetail, WallpaperPerformance, WallpaperQuality};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
+pub(crate) use web_wallpaper::live_selection_id;
 pub(crate) use web_wallpaper::live_wallpaper_selection;
 pub(crate) use web_wallpaper::{WEBVIEW2_DOWNLOAD, WebView2Initialization};
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
@@ -38,7 +40,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::OsString,
     fs::{self, File},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread::{self, JoinHandle},
@@ -46,7 +48,8 @@ use std::{
 };
 
 pub(super) const DEBUG_PORT: u16 = 9347;
-static PROFILE: OnceLock<PathBuf> = OnceLock::new();
+static PROFILE: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+static LEGACY_PROFILE: OnceLock<PathBuf> = OnceLock::new();
 static EXECUTABLE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
 pub(crate) fn set_expected_executable(path: Option<PathBuf>) {
@@ -100,13 +103,33 @@ fn debug_ports() -> Result<Vec<u16>> {
 
 /// Only the user's existing Open/Restart command consumes these arguments.
 pub(crate) fn launch_arguments() -> Result<Vec<OsString>> {
-    let profile = PROFILE.get().context(crate::tr!(
+    let profile = current_profile().context(crate::tr!(
         "themes.the_theme_runtime_directory_is_not_initialized"
     ))?;
-    fs::create_dir_all(profile).context(crate::tr!(
+    fs::create_dir_all(&profile).context(crate::tr!(
         "themes.could_not_create_the_codex_browser_data_directory_for"
     ))?;
-    Ok(debug_arguments(profile))
+    Ok(debug_arguments(&profile))
+}
+
+/// The browser profile follows the theme state into the application directory.
+/// A Codex that still held the previous directory open at startup only blocks
+/// the move until the next Open or Restart command.
+fn current_profile() -> Option<PathBuf> {
+    let profile = PROFILE.get()?.lock().ok()?.clone();
+    if let Some(legacy) = LEGACY_PROFILE.get()
+        && !profile.exists()
+        && legacy.is_dir()
+        && let Err(error) = fs::rename(legacy, &profile)
+    {
+        crate::log_warn!(
+            "could not move the browser profile {} to {}: {error:#}",
+            legacy.display(),
+            profile.display()
+        );
+        return Some(legacy.clone());
+    }
+    Some(profile)
 }
 
 fn debug_arguments(profile: &Path) -> Vec<OsString> {
@@ -327,6 +350,8 @@ pub(crate) struct ThemeService {
 }
 struct Library {
     web_framing: crate::media_library::Framing,
+    /// Stored full styles of images, videos and Wallpaper Engine projects.
+    media: crate::media_library::MediaLibrary,
     state_path: PathBuf,
     restored: bool,
     selected: Option<String>,
@@ -401,11 +426,24 @@ impl Drop for Library {
 }
 
 impl ThemeService {
+    #[cfg(test)]
     pub(crate) fn new(state_path: PathBuf) -> Self {
-        let profile = browser_directory(&state_path);
-        let _ = PROFILE.set(profile);
+        Self::with_legacy_profile(state_path, None)
+    }
+
+    /// `legacy_root` is the Codex configuration directory whose `backups`
+    /// folder held the browser profile before state moved to `~/.codex-switch`.
+    pub(crate) fn with_legacy_profile(state_path: PathBuf, legacy_root: Option<PathBuf>) -> Self {
+        if let Some(root) = &legacy_root {
+            let _ = LEGACY_PROFILE.set(root.join("backups").join(".theme-codex-profile"));
+        }
+        let media = crate::media_library::MediaLibrary::new(
+            state_path.with_file_name("media-library.json"),
+        );
+        let _ = PROFILE.set(Mutex::new(browser_directory(&state_path)));
         Self {
             inner: Arc::new(Mutex::new(Library {
+                media,
                 state_path,
                 web_framing: Default::default(),
                 restored: false,
@@ -492,7 +530,7 @@ impl ThemeService {
             transparency: library.effects.transparency,
             wallpaper_reveal: library.effects.wallpaper_reveal,
             selected: library.selected.clone(),
-            full_ui: library.effects.full_ui,
+            full_ui: library.full_ui()?,
             global_muted: library.effects.global_muted,
             video_muted: library.effects.video_muted,
             video_volume: library.effects.video_volume,
@@ -563,15 +601,33 @@ impl ThemeService {
             .selected
             .clone()
             .context(crate::tr!("themes.enable_a_theme_first"))?;
+        // Media keeps its own switch; the shared one only moves with a theme.
+        let media_key = library.media_style_key(library.selected.as_deref());
+        let full_ui_changed = match &media_key {
+            Some(key) => library.media.style(key)?.is_some_and(|style| style.full_ui) != full_ui,
+            None => library.effects.full_ui != full_ui,
+        };
         let effects = Effects {
             transparency: value,
             wallpaper_reveal,
-            full_ui,
+            full_ui: if media_key.is_some() {
+                library.effects.full_ui
+            } else {
+                full_ui
+            },
             ..library.effects
         };
         let previous = std::mem::replace(&mut library.effects, effects);
+        if let Some(key) = &media_key
+            && full_ui_changed
+            && let Err(error) = library.media.save_full_ui(key, full_ui)
+        {
+            library.effects = previous;
+            return Err(error);
+        }
         let result = (|| {
-            if previous.full_ui == effects.full_ui
+            if !full_ui_changed
+                && previous.full_ui == effects.full_ui
                 && let Some(worker) = &library.worker
                 && worker
                     .thread
@@ -746,7 +802,7 @@ impl Library {
         if !self.state_path.exists() {
             return Ok(Value::Null);
         }
-        let saved: Value = serde_json::from_slice(&fs::read(&self.state_path)?)
+        let saved = crate::state_file::read(&self.state_path, crate::state_file::DEFAULT_MAX_BYTES)
             .context(crate::tr!("themes.invalid_theme_state_file_format"))?;
         self.effects = Effects::from_saved(&saved);
         self.web_framing = crate::media_library::Framing::from_json(&saved["webFraming"]);
@@ -779,21 +835,11 @@ impl Library {
         Ok(())
     }
     fn save(&self) -> Result<()> {
-        let parent = self
-            .state_path
-            .parent()
-            .context(crate::tr!("themes.invalid_theme_state_path"))?;
-        fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(
-            &mut file,
+        crate::state_file::write(
+            &self.state_path,
             &json!({"selected": self.selected, "effects": self.effects.saved(), "image": self.image.as_ref().map(|image| image.saved()), "video": self.video.as_ref().map(|video| video.saved()), "webFraming": self.selected.as_deref().filter(|id| web_wallpaper::is_selection(id)).map(|_| self.web_framing.json())}),
-        )?;
-        file.flush()?;
-        file.persist(&self.state_path)
-            .map_err(|error| error.error)
-            .context(crate::tr!("themes.could_not_save_theme_state"))?;
-        Ok(())
+        )
+        .context(crate::tr!("themes.could_not_save_theme_state"))
     }
     fn disable(&mut self) -> Result<()> {
         // Even when renderer cleanup reports an error, no worker may survive Off.
@@ -1048,12 +1094,7 @@ pub(crate) fn theme_directory(configured: &str) -> Result<PathBuf> {
 pub(crate) fn resource_directory(folder: &str, configured: &str) -> Result<PathBuf> {
     let configured = configured.trim().trim_matches('"');
     if configured.is_empty() {
-        Ok(std::env::home_dir()
-            .context(crate::tr!(
-                "single_instance.could_not_find_your_home_directory"
-            ))?
-            .join(".codex-switch")
-            .join(folder))
+        Ok(crate::store::application_directory()?.join(folder))
     } else {
         Ok(std::path::absolute(configured)?)
     }
@@ -1108,7 +1149,6 @@ fn scan_library(root: &Path) -> Result<Vec<ThemeEntry>> {
 }
 
 fn browser_directory(state_path: &Path) -> PathBuf {
-    // Store deliberately excludes dot directories from configuration profiles.
     // Browser storage must never appear as a deletable configuration backup.
     state_path
         .parent()

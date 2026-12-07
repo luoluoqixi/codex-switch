@@ -16,6 +16,7 @@ mod native_prompt;
 mod shell;
 mod single_instance;
 mod startup;
+mod state_file;
 mod store;
 mod themes;
 mod thumbnail_cache;

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -126,6 +126,15 @@ impl Framing {
     }
 }
 
+/// Optional full styling of one media item: a `theme.json` extension object
+/// and a `theme.css` replacement, stored outside the media's own directory.
+#[derive(Clone, PartialEq)]
+pub(crate) struct MediaStyle {
+    pub full_ui: bool,
+    pub json: Value,
+    pub css: Option<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct MediaEntry {
     pub path: PathBuf,
@@ -240,28 +249,15 @@ impl MediaLibrary {
         Self { path }
     }
     fn read(&self) -> Result<Value> {
-        match read_bounded(&self.path, 4 * 1024 * 1024) {
-            Ok(bytes) => Ok(serde_json::from_slice(
-                bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
-            )?),
-            Err(error) if !self.path.exists() => {
-                let _ = error;
-                Ok(json!({}))
-            }
-            Err(error) => Err(error),
-        }
+        Ok(
+            match crate::state_file::read(&self.path, crate::state_file::DEFAULT_MAX_BYTES)? {
+                Value::Null => json!({}),
+                value => value,
+            },
+        )
     }
     fn save(&self, value: &Value) -> Result<()> {
-        let parent = self
-            .path
-            .parent()
-            .context("Missing media preferences directory")?;
-        fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(&mut file, value)?;
-        file.flush()?;
-        file.persist(&self.path).map_err(|e| e.error)?;
-        Ok(())
+        crate::state_file::write(&self.path, value)
     }
     pub(crate) fn set_source(&self, mode: MediaMode, path: PathBuf, add: bool) -> Result<()> {
         if add {
@@ -328,6 +324,107 @@ impl MediaLibrary {
             frames.insert(key, framing.json());
         }
         self.save(&raw)
+    }
+    /// Full styling of one media item, keyed exactly like its framing so both
+    /// settings expire together when the file moves or is renamed. The style
+    /// sheet lives in a sibling `media-styles` directory; the preferences file
+    /// only keeps the small JSON document and the full-style switch.
+    pub(crate) fn style(&self, path: &Path) -> Result<Option<MediaStyle>> {
+        let raw = self.read()?;
+        let key = framing_key(path);
+        let record = raw["styles"][&key].as_object();
+        let css = fs::read_to_string(self.style_sheet(&key))
+            .ok()
+            .filter(|css| !css.trim().is_empty());
+        let Some(record) = record else {
+            return Ok(css.map(|css| MediaStyle {
+                css: Some(css),
+                json: json!({}),
+                full_ui: false,
+            }));
+        };
+        Ok(Some(MediaStyle {
+            full_ui: record
+                .get("fullUi")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            json: record
+                .get("json")
+                .and_then(Value::as_object)
+                .map(|json| Value::Object(json.clone()))
+                .unwrap_or_else(|| json!({})),
+            css,
+        }))
+    }
+    pub(crate) fn save_full_ui(&self, path: &Path, full_ui: bool) -> Result<()> {
+        let mut raw = self.read()?;
+        self.update_style(&mut raw, path, |record| record["fullUi"] = json!(full_ui))
+    }
+    pub(crate) fn save_style(&self, path: &Path, json: &Value, css: &str) -> Result<()> {
+        let mut raw = self.read()?;
+        let key = framing_key(path);
+        let sheet = self.style_sheet(&key);
+        if css.trim().is_empty() {
+            let _ = fs::remove_file(&sheet);
+        } else {
+            let parent = sheet.parent().context("Missing media styles directory")?;
+            fs::create_dir_all(parent)?;
+            crate::store::replace_all(vec![(sheet, css.as_bytes().to_vec())], |_| Ok(()))?;
+        }
+        self.update_style(&mut raw, path, |record| record["json"] = json.clone())
+    }
+    /// Media deletions and a reset to defaults remove the stored style as well.
+    pub(crate) fn forget_styles(&self, paths: &[PathBuf]) -> Result<()> {
+        let mut raw = self.read()?;
+        if !raw["styles"].is_object() {
+            return Ok(());
+        }
+        let styles = raw["styles"].as_object_mut().expect("styles is an object");
+        for path in paths {
+            let key = framing_key(path);
+            styles.retain(|saved, _| framing_key(Path::new(saved)) != key);
+            let _ = fs::remove_file(self.style_sheet(&key));
+        }
+        self.save(&raw)
+    }
+    fn update_style(
+        &self,
+        raw: &mut Value,
+        path: &Path,
+        update: impl FnOnce(&mut Value),
+    ) -> Result<()> {
+        ensure!(raw.is_object(), "Invalid media library settings");
+        if !raw["styles"].is_object() {
+            raw["styles"] = json!({});
+        }
+        let key = framing_key(path);
+        let styles = raw["styles"].as_object_mut().expect("styles is an object");
+        // Accept records written by earlier versions with Windows extended paths.
+        let mut record = styles
+            .iter()
+            .find(|(saved, _)| framing_key(Path::new(saved)) == key)
+            .map(|(_, record)| record.clone())
+            .unwrap_or_else(|| json!({}));
+        styles.retain(|saved, _| framing_key(Path::new(saved)) != key);
+        update(&mut record);
+        let empty = record["fullUi"] != true
+            && record["json"]
+                .as_object()
+                .is_none_or(|json| json.is_empty())
+            && !self.style_sheet(&key).exists();
+        if empty {
+            styles.remove(&key);
+        } else {
+            styles.insert(key, record);
+        }
+        self.save(raw)
+    }
+    fn style_sheet(&self, key: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(key.as_bytes());
+        self.path
+            .with_file_name("media-styles")
+            .join(format!("{digest:x}.css"))
     }
     /// Validate the whole batch against the configured library before deleting anything.
     pub(crate) fn deletion_paths(
@@ -553,7 +650,7 @@ fn path_key(path: &Path) -> String {
     }
 }
 // Image preferences are keyed only by the absolute path, never by metadata or contents.
-fn framing_key(path: &Path) -> String {
+pub(crate) fn framing_key(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let key = absolute.to_string_lossy();
     if cfg!(windows) {

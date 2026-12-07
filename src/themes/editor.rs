@@ -9,7 +9,54 @@ pub(crate) struct ThemeDocument {
     pub css: Option<String>,
 }
 
+/// Starting documents for a media item that has no stored style yet: the
+/// palette keys the renderer understands and a short sheet using its variables.
+/// Every other setting is adjusted on the Basic tab or through "Adjust framing".
+pub(crate) const DEFAULT_MEDIA_JSON: &str = r##"{
+  "colors": {
+    "background": "#da98c2",
+    "panel": "#e8d6ec",
+    "panelAlt": "#e9d8e9",
+    "accent": "#3b44c4",
+    "accentAlt": "#40479b",
+    "secondary": "#8d3069",
+    "highlight": "#383e87",
+    "text": "#353361",
+    "muted": "#696869",
+    "line": "#d3d3d3"
+  }
+}"##;
+
+pub(crate) const DEFAULT_MEDIA_CSS: &str = r#"[data-ds-part="sidebar"] {
+  background-color: var(--ds-theme-color-panel);
+  border-radius: var(--ds-theme-surface-radius);
+  backdrop-filter: blur(var(--ds-theme-surface-blur));
+}
+
+[data-ds-part="composer"]:focus-visible {
+  border-color: var(--ds-theme-color-accent);
+}"#;
+
+/// Resolve a media selection to the preferences key it shares with framing.
+/// Theme folders are absolute paths and never match these prefixes.
+pub(crate) fn media_style_key(id: &str) -> Option<PathBuf> {
+    let path = id
+        .strip_prefix("image:")
+        .or_else(|| id.strip_prefix("video:"))
+        .map(PathBuf::from)
+        .or_else(|| super::live_wallpaper_selection(id).map(|(_, project)| PathBuf::from(project)))
+        .or_else(|| {
+            id.strip_prefix("wallpaper-engine:")
+                .and_then(|project| crate::media_library::wallpaper_video(Path::new(project)).ok())
+        })?;
+    path.is_absolute().then_some(path)
+}
+
 impl ThemeDocument {
+    /// Media has no theme folder: its document is a stored style instead.
+    pub(crate) fn is_media(&self) -> bool {
+        media_style_key(&self.id).is_some()
+    }
     pub(super) fn build(&self, effects: Effects) -> Result<String> {
         payload::build_edited(
             Path::new(&self.id),
@@ -44,6 +91,66 @@ fn managed_theme(root: &Path, id: &str) -> Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+/// Persist a media style outside the media folder and refresh an active item.
+fn save_media_document(
+    library: &mut Library,
+    key: PathBuf,
+    original: &ThemeDocument,
+    json: &str,
+    css: &str,
+) -> Result<(Option<ThemeDocument>, String)> {
+    let stored = library.media.style(&key)?;
+    let current_json = stored
+        .as_ref()
+        .map(|style| serde_json::to_string_pretty(&style.json))
+        .transpose()?
+        .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned());
+    ensure!(
+        current_json == original.json
+            && stored
+                .as_ref()
+                .and_then(|style| style.css.clone())
+                .or_else(|| Some(DEFAULT_MEDIA_CSS.to_owned()))
+                == original.css,
+        crate::tr!("theme_editor.changed_on_disk")
+    );
+    let mut raw: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))
+        .context(crate::tr!("theme_editor.invalid_json"))?;
+    ensure!(raw.is_object(), crate::tr!("theme_editor.json_object"));
+    // The loader derives these from the media file; never store stale copies.
+    if let Some(object) = raw.as_object_mut() {
+        for key in ["id", "image", "name", "wallpaperFraming"] {
+            object.remove(key);
+        }
+    }
+    payload::compile_css(css)?;
+    library.media.save_style(&key, &raw, css)?;
+    let css = css.trim().to_owned();
+    let document = ThemeDocument {
+        id: original.id.clone(),
+        json: serde_json::to_string_pretty(&raw)?,
+        css: (!css.is_empty()).then_some(css),
+    };
+    let active = library
+        .media_style_key(library.selected.as_deref())
+        .is_some_and(|active| {
+            crate::media_library::framing_key(&active) == crate::media_library::framing_key(&key)
+        });
+    if active && let Some(id) = library.selected.clone() {
+        library.unsaved_theme = None;
+        let result = library
+            .build_active(&id, library.effects)
+            .and_then(|script| library.activate(id, script));
+        if let Err(error) = result {
+            let message =
+                crate::tr!("theme_editor.saved_apply_failed"; error = format!("{error:#}"));
+            library.report(message.clone());
+            return Ok((Some(document), message));
+        }
+    }
+    Ok((Some(document), crate::tr!("theme_editor.saved").into()))
 }
 
 fn optional_css(path: &Path) -> Result<Option<String>> {
@@ -81,6 +188,11 @@ impl ThemeService {
             fs::remove_file(path)
                 .with_context(|| crate::tr!("media.delete_failed"; path = path.display()))?;
         }
+        // A deleted file never returns under the same path, so its stored
+        // framing and style would only be stale preferences.
+        if let Err(error) = media.forget_styles(&paths) {
+            crate::log_warn!("could not forget the deleted media styles: {error:#}");
+        }
         Ok(crate::tr!("media.deleted"; count = paths.len()))
     }
 
@@ -96,10 +208,24 @@ impl ThemeService {
     }
 
     pub(crate) fn read_document(&self, directory: &str, id: &str) -> Result<ThemeDocument> {
-        let _library = self
+        let library = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_read_theme_state")))?;
+        if let Some(key) = media_style_key(id) {
+            let style = library.media.style(&key)?;
+            return Ok(ThemeDocument {
+                id: id.into(),
+                json: style
+                    .as_ref()
+                    .map(|style| serde_json::to_string_pretty(&style.json))
+                    .transpose()?
+                    .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned()),
+                css: style
+                    .and_then(|style| style.css)
+                    .or_else(|| Some(DEFAULT_MEDIA_CSS.to_owned())),
+            });
+        }
         let path = self.theme_path(directory, id)?;
         let json = fs::read_to_string(path.join("theme.json"))?;
         let raw: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
@@ -122,6 +248,9 @@ impl ThemeService {
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
+        if let Some(key) = media_style_key(&original.id) {
+            return save_media_document(&mut library, key, original, json, css);
+        }
         let path = self.theme_path(directory, &original.id)?;
         ensure!(
             fs::read_to_string(path.join("theme.json"))? == original.json
@@ -240,6 +369,37 @@ impl ThemeService {
             }
         }
         Ok((Some(document), crate::tr!("theme_editor.saved").into()))
+    }
+
+    /// Return a media item to the built-in palette and sheet, forgetting the
+    /// stored style. An active item is reapplied with the defaults.
+    pub(crate) fn reset_media_style(&self, id: &str) -> Result<ThemeDocument> {
+        let key = media_style_key(id).context("Not a media selection")?;
+        let mut library = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
+        library.media.forget_styles(std::slice::from_ref(&key))?;
+        let active = library
+            .media_style_key(library.selected.as_deref())
+            .is_some_and(|active| {
+                crate::media_library::framing_key(&active)
+                    == crate::media_library::framing_key(&key)
+            });
+        if active && let Some(id) = library.selected.clone() {
+            library.unsaved_theme = None;
+            let result = library
+                .build_active(&id, library.effects)
+                .and_then(|script| library.activate(id, script));
+            if let Err(error) = result {
+                library.report(format!("{error:#}"));
+            }
+        }
+        Ok(ThemeDocument {
+            id: id.into(),
+            json: DEFAULT_MEDIA_JSON.to_owned(),
+            css: Some(DEFAULT_MEDIA_CSS.to_owned()),
+        })
     }
 
     pub(crate) fn delete_themes(&self, directory: &str, ids: &[String]) -> Result<String> {

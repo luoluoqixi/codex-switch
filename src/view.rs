@@ -311,8 +311,11 @@ impl Switcher {
             },
             cx,
         );
-        let theme_ui = ThemePanel::new(store.root().join("backups/theme-view.json"), cx);
-        let theme_service = ThemeService::new(store.root().join("backups/theme-state.json"));
+        let theme_ui = ThemePanel::new(store.state_file("theme-view.json"), cx);
+        let theme_service = ThemeService::with_legacy_profile(
+            store.state_file("theme-state.json"),
+            Some(store.root().to_path_buf()),
+        );
         let mut this = Self {
             main_panel,
             store,
@@ -523,6 +526,8 @@ impl Switcher {
             Operation::DeleteThemes(_) => crate::tr!("theme_panel.deleting").into(),
         };
         let store = self.store.clone();
+        let media_library =
+            crate::media_library::MediaLibrary::new(store.state_file("media-library.json"));
         let app_paths = self.snapshot.settings.app_paths();
         let theme_service = self.theme_service.clone();
         let theme_directory = self.snapshot.settings.theme_directory.clone();
@@ -665,33 +670,28 @@ impl Switcher {
                             ..Default::default()
                         })
                 }
-                Operation::ApplyImage(path, framing) => crate::media_library::MediaLibrary::new(
-                    store.root().join("backups/media-library.json"),
-                )
-                .save_framing(&path, framing)
-                .and_then(|_| {
-                    image_framing_saved = true;
-                    theme_service.apply_image(path, framing)
-                })
-                .map(|message| Outcome {
-                    message,
-                    ..Default::default()
-                }),
-                Operation::SaveFraming(path, framing) => crate::media_library::MediaLibrary::new(
-                    store.root().join("backups/media-library.json"),
-                )
-                .save_framing(&path, framing)
-                .map(|_| {
-                    image_framing_saved = true;
-                    Outcome {
-                        message: crate::tr!("media.framing_saved").into(),
+                Operation::ApplyImage(path, framing) => media_library
+                    .clone()
+                    .save_framing(&path, framing)
+                    .and_then(|_| {
+                        image_framing_saved = true;
+                        theme_service.apply_image(path, framing)
+                    })
+                    .map(|message| Outcome {
+                        message,
                         ..Default::default()
-                    }
-                }),
+                    }),
+                Operation::SaveFraming(path, framing) => {
+                    media_library.clone().save_framing(&path, framing).map(|_| {
+                        image_framing_saved = true;
+                        Outcome {
+                            message: crate::tr!("media.framing_saved").into(),
+                            ..Default::default()
+                        }
+                    })
+                }
                 Operation::DeleteMedia(mode, paths) => {
-                    let media = crate::media_library::MediaLibrary::new(
-                        store.root().join("backups/media-library.json"),
-                    );
+                    let media = media_library.clone();
                     let configured = if mode == crate::media_library::MediaMode::Images {
                         &image_directory
                     } else {
@@ -704,10 +704,8 @@ impl Switcher {
                             ..Default::default()
                         })
                 }
-                Operation::ApplyVideo(path, framing, project) => {
-                    crate::media_library::MediaLibrary::new(
-                        store.root().join("backups/media-library.json"),
-                    )
+                Operation::ApplyVideo(path, framing, project) => media_library
+                    .clone()
                     .save_framing(&path, framing)
                     .and_then(|_| {
                         image_framing_saved = true;
@@ -716,12 +714,9 @@ impl Switcher {
                     .map(|message| Outcome {
                         message,
                         ..Default::default()
-                    })
-                }
-                Operation::ApplyLiveWallpaper(project, framing, kind) => {
-                    crate::media_library::MediaLibrary::new(
-                        store.root().join("backups/media-library.json"),
-                    )
+                    }),
+                Operation::ApplyLiveWallpaper(project, framing, kind) => media_library
+                    .clone()
                     .save_framing(&project, framing)
                     .and_then(|_| {
                         image_framing_saved = true;
@@ -730,8 +725,7 @@ impl Switcher {
                     .map(|message| Outcome {
                         message,
                         ..Default::default()
-                    })
-                }
+                    }),
                 Operation::ImportMedia(mode, paths) => crate::media_library::import::import_files(
                     mode,
                     if mode == crate::media_library::MediaMode::Images {

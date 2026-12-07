@@ -32,8 +32,8 @@ pub(super) struct ThemePanel {
     video_volume_slider: Entity<SliderState>,
     video_volume_dirty: bool,
     video_volume_adjusting: bool,
-    full_ui: bool,
-    dirty: bool,
+    pub(super) full_ui: bool,
+    pub(super) dirty: bool,
     adjusting: bool,
     pub(super) synced: bool,
     pub(super) editor_closed: Option<Subscription>,
@@ -750,23 +750,18 @@ impl Switcher {
                             .ml_2()
                             .flex_shrink_0()
                             .label(crate::tr!("theme_controls.full_ui"))
+                            // Media keeps its own switch per item; themes share one.
                             .tooltip(format!(
                                 "{}\n{}",
                                 crate::tr!("theme_controls.mode_help"),
-                                crate::tr!("theme_panel.effects_help"),
+                                if self.themes.media_path().is_some() {
+                                    crate::tr!("theme_panel.media_effects_help")
+                                } else {
+                                    crate::tr!("theme_panel.effects_help")
+                                },
                             ))
-                            .checked(
-                                self.theme_ui.full_ui
-                                    && self.themes.image.is_none()
-                                    && self.themes.video.is_none()
-                                    && !self.themes.web_active(),
-                            )
-                            .disabled(
-                                effects_disabled
-                                    || self.themes.image.is_some()
-                                    || self.themes.video.is_some()
-                                    || self.themes.web_active(),
-                            )
+                            .checked(self.theme_ui.full_ui)
+                            .disabled(effects_disabled)
                             .on_click(cx.listener(|this, value, _, cx| {
                                 this.theme_ui.full_ui = *value;
                                 this.theme_ui.dirty = true;

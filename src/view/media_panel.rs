@@ -849,6 +849,7 @@ impl Switcher {
             && self.themes.media_path() == Some(path.as_path());
         let can_apply = entry.can_apply(mode);
         let can_adjust = entry.can_adjust(mode);
+        let style_id = media_style_id(entry, mode);
         let is_live = entry.live_kind(mode).is_some();
         let multi_select = self.theme_ui.media.multi_select
             && matches!(mode, MediaMode::Images | MediaMode::Videos);
@@ -1022,6 +1023,23 @@ impl Switcher {
                                     .selected
                                     .insert(mode as u8, adjust_path.to_string_lossy().into_owned());
                                 this.adjust_image(window, cx);
+                            });
+                        },
+                    ));
+                }
+                // Every applicable wallpaper, including Wallpaper Engine web
+                // and scene projects, can carry its own full style.
+                if let Some(style_id) = style_id.clone() {
+                    let style_owner = owner.clone();
+                    let style_path = context_path.clone();
+                    menu = menu.item(PopupMenuItem::new(crate::tr!("media.edit_style")).on_click(
+                        move |_, window, cx| {
+                            let _ = style_owner.update(cx, |this, cx| {
+                                this.theme_ui
+                                    .media
+                                    .selected
+                                    .insert(mode as u8, style_path.to_string_lossy().into_owned());
+                                this.edit_theme(style_id.clone(), window, cx);
                             });
                         },
                     ));
@@ -1454,6 +1472,36 @@ impl Switcher {
                                                 this.adjust_image(window, cx)
                                             }))
                                     }))
+                                    .children(
+                                        media
+                                            .selected()
+                                            .and_then(|entry| {
+                                                media_style_id(entry, mode)
+                                                    .map(|id| (id, entry.path.clone()))
+                                            })
+                                            .map(|(style_id, style_path)| {
+                                                Button::new("edit-media-style")
+                                                    .outline()
+                                                    .icon(IconName::FilePen)
+                                                    .label(crate::tr!("media.edit_style"))
+                                                    .disabled(disabled || media.multi_select)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.theme_ui.media.selected.insert(
+                                                                mode as u8,
+                                                                style_path
+                                                                    .to_string_lossy()
+                                                                    .into_owned(),
+                                                            );
+                                                            this.edit_theme(
+                                                                style_id.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                            }),
+                                    )
                                     .child(
                                         Button::new("media-off")
                                             .outline()
@@ -1461,6 +1509,30 @@ impl Switcher {
                                             .disabled(disabled || self.themes.selected.is_none())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.run(Operation::SelectTheme(None), window, cx)
+                                            })),
+                                    )
+                                    // Full styling is stored per item; stored
+                                    // theme.json and theme.css edits only apply while on.
+                                    .child(
+                                        Checkbox::new("full-media-style")
+                                            .ml_2()
+                                            .flex_shrink_0()
+                                            .label(crate::tr!("theme_controls.full_ui"))
+                                            .tooltip(format!(
+                                                "{}\n{}",
+                                                crate::tr!("theme_controls.mode_help"),
+                                                crate::tr!("theme_panel.media_effects_help"),
+                                            ))
+                                            .checked(self.theme_ui.full_ui)
+                                            .disabled(
+                                                disabled
+                                                    || !self.theme_ui.synced
+                                                    || self.themes.selected.is_none(),
+                                            )
+                                            .on_click(cx.listener(|this, value, _, cx| {
+                                                this.theme_ui.full_ui = *value;
+                                                this.theme_ui.dirty = true;
+                                                this.flush_theme_effects(cx);
                                             })),
                                     ),
                             )
@@ -1599,6 +1671,22 @@ fn media_operation(
     } else {
         let project = (mode == MediaMode::WallpaperEngine).then(|| entry.path.clone());
         Operation::ApplyVideo(path, framing, project)
+    })
+}
+
+/// The selection id whose stored full style the theme editor edits.
+fn media_style_id(entry: &MediaEntry, mode: MediaMode) -> Option<String> {
+    if let Some(kind) = entry.live_kind(mode) {
+        return Some(crate::themes::live_selection_id(&entry.path, kind));
+    }
+    (entry.can_apply(mode)).then(|| {
+        if mode == MediaMode::Images {
+            format!("image:{}", entry.path.display())
+        } else if mode == MediaMode::WallpaperEngine {
+            format!("wallpaper-engine:{}", entry.path.display())
+        } else {
+            format!("video:{}", entry.path.display())
+        }
     })
 }
 

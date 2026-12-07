@@ -104,13 +104,58 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
             "payload.theme_transparency_must_be_between_0_and_100"
         ));
     }
-    build_source(theme_dir, read_theme(theme_dir)?, effects, None)
+    build_source(theme_dir, read_theme(theme_dir)?, effects, None, None)
+}
+
+/// Media items have no theme folder. Their optional style is a stored
+/// extension object merged over the derived document; loader-derived fields
+/// always win so a style can never redirect the wallpaper or its playback.
+pub(super) fn merge_style(
+    derived: &Value,
+    style: Option<&crate::media_library::MediaStyle>,
+) -> Value {
+    let Some(style) = style else {
+        return derived.clone();
+    };
+    let mut theme = derived.clone();
+    if let Some(source) = style.json.as_object() {
+        merge_objects(&mut theme, source);
+    }
+    for key in ["id", "image", "name", "wallpaperFraming"] {
+        if let Some(value) = derived.get(key) {
+            theme[key] = value.clone();
+        }
+    }
+    if let Some(media) = derived["media"].as_object() {
+        if !theme["media"].is_object() {
+            theme["media"] = json!({});
+        }
+        for (key, value) in media {
+            theme["media"][key] = value.clone();
+        }
+    }
+    theme
+}
+
+fn merge_objects(target: &mut Value, source: &serde_json::Map<String, Value>) {
+    if !target.is_object() {
+        *target = json!({});
+    }
+    for (key, value) in source {
+        match (target.get_mut(key), value) {
+            (Some(target @ Value::Object(_)), Value::Object(source)) => {
+                merge_objects(target, source)
+            }
+            _ => target[key] = value.clone(),
+        }
+    }
 }
 
 pub(super) fn build_image(
     path: &Path,
     framing: crate::media_library::Framing,
     effects: super::Effects,
+    style: Option<&crate::media_library::MediaStyle>,
 ) -> Result<String> {
     use std::io::Read as _;
     let mut bytes = Vec::new();
@@ -130,41 +175,55 @@ pub(super) fn build_image(
     // The same bytes are decoded by the renderer preflight before replacing a working background.
     build_source(
         path.parent().context("Missing image directory")?,
-        json!({
-            "id": format!("image:{}", path.display()),
-            "name": path.file_stem().unwrap_or_default().to_string_lossy(),
-            "image": path, "appearance": "auto", "wallpaperFraming": framing.json(),
-        }),
-        super::Effects {
-            full_ui: false,
-            ..effects
-        },
+        merge_style(
+            &json!({
+                "id": format!("image:{}", path.display()),
+                "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+                "image": path, "appearance": "auto", "wallpaperFraming": framing.json(),
+            }),
+            style,
+        ),
+        styled_effects(effects, style),
         Some(&bytes),
+        style.and_then(|style| style.css.as_deref()),
     )
+}
+
+/// Media starts in wallpaper-only mode; its own style decides about full styling.
+pub(super) fn styled_effects(
+    effects: super::Effects,
+    style: Option<&crate::media_library::MediaStyle>,
+) -> super::Effects {
+    super::Effects {
+        full_ui: style.is_some_and(|style| style.full_ui),
+        ..effects
+    }
 }
 
 pub(super) fn build_video(
     path: &Path,
     framing: crate::media_library::Framing,
     effects: super::Effects,
+    style: Option<&crate::media_library::MediaStyle>,
 ) -> Result<String> {
     let source = super::video_transfer::VideoSource::new(path)?;
     let script = build_source(
         path.parent().context("Missing video directory")?,
-        json!({
-            "id": format!("video:{}", path.display()),
-            "name": path.file_stem().unwrap_or_default().to_string_lossy(),
-            "image": transparent_art()?,
-            "appearance": "auto", "wallpaperFraming": framing.json(),
-            "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
-                "muted": effects.global_muted || effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
-                "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
-        }),
-        super::Effects {
-            full_ui: false,
-            ..effects
-        },
+        merge_style(
+            &json!({
+                "id": format!("video:{}", path.display()),
+                "name": path.file_stem().unwrap_or_default().to_string_lossy(),
+                "image": transparent_art()?,
+                "appearance": "auto", "wallpaperFraming": framing.json(),
+                "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
+                    "muted": effects.global_muted || effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
+                    "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
+            }),
+            style,
+        ),
+        styled_effects(effects, style),
         None,
+        style.and_then(|style| style.css.as_deref()),
     )?;
     Ok(format!("{}{script}", source.header()?))
 }
@@ -183,8 +242,9 @@ pub(super) fn build_source(
     theme: Value,
     effects: super::Effects,
     image_bytes: Option<&[u8]>,
+    css: Option<&str>,
 ) -> Result<String> {
-    build_payload(theme_dir, theme, effects, image_bytes, None)
+    build_payload(theme_dir, theme, effects, image_bytes, css)
 }
 
 pub(super) fn build_edited(
@@ -1135,6 +1195,13 @@ mod tests {
                 .to_string()
                 .contains(&crate::tr!("payload.could_not_read_the_background_image_for_theme"; name = "旧主题", arg0 = dir.path().join("missing.jpg").display()))
         );
+    }
+
+    #[test]
+    fn the_default_media_sheet_compiles_with_theme_variables() {
+        let css = compile_css(super::super::editor::DEFAULT_MEDIA_CSS).unwrap();
+        assert!(css.contains("background-color: var(--ds-theme-color-panel) !important;"));
+        assert!(css.contains("border-color: var(--ds-theme-color-accent) !important;"));
     }
 
     #[test]

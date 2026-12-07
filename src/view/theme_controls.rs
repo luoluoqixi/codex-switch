@@ -327,7 +327,7 @@ mod tests {
                                     ..Default::default()
                                 },
                                 theme_service: ThemeService::new(
-                                    root.join("backups/theme-state.json"),
+                                    root.join("theme-state.json"),
                                 ),
                                 themes: ThemeSnapshot {
                                     selected: Some("preview-theme".into()),

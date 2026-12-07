@@ -16,6 +16,7 @@ assets::icon_assets!(
         List,
         SlidersHorizontal,
         Trash,
+        RotateCcw,
         X
     ]
 );
@@ -64,11 +65,10 @@ mod tests {
     use gpui_kit::assets::IconName;
 
     #[test]
-    fn locate_icon_is_bundled() {
-        let bytes = AppAssets
-            .load(IconName::LocateFixed.path().as_ref())
-            .unwrap()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
+    fn extra_icons_are_bundled() {
+        for icon in [IconName::LocateFixed, IconName::RotateCcw, IconName::X] {
+            let bytes = AppAssets.load(icon.path().as_ref()).unwrap().unwrap();
+            assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
+        }
     }
 }

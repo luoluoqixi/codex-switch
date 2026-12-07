@@ -5,6 +5,8 @@ use super::*;
 use crate::themes::ThemeDocument;
 use autosave::Autosave;
 use gpui_kit::component::{
+    Colorize as _,
+    color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
     input::{Editor, EditorState},
     scroll::ScrollableElement,
     slider::{Slider, SliderEvent, SliderState},
@@ -21,7 +23,7 @@ struct ThemeEditor {
     parameters: ThemeParameters,
     focus_x: Entity<SliderState>,
     focus_y: Entity<SliderState>,
-    json: Entity<EditorState>,
+    colors: Vec<Entity<ColorPickerState>>,
     css: Entity<EditorState>,
     tab: usize,
     busy: bool,
@@ -33,6 +35,79 @@ struct ThemeEditor {
     error: String,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The renderer's palette keys and their labels. Values are optional; an empty
+/// field keeps the key out of `colors` so the renderer derives it from the art.
+const COLOR_KEYS: [(&str, &str); 10] = [
+    ("background", "theme_editor.color_background"),
+    ("panel", "theme_editor.color_panel"),
+    ("panelAlt", "theme_editor.color_panel_alt"),
+    ("accent", "theme_editor.color_accent"),
+    ("accentAlt", "theme_editor.color_accent_alt"),
+    ("secondary", "theme_editor.color_secondary"),
+    ("highlight", "theme_editor.color_highlight"),
+    ("text", "theme_editor.color_text"),
+    ("muted", "theme_editor.color_muted"),
+    ("line", "theme_editor.color_line"),
+];
+
+fn color_value(raw: &Value, key: &str) -> Option<Hsla> {
+    raw["colors"][key].as_str().and_then(parse_color)
+}
+
+/// Themes may store `#rgb`, `#rrggbbaa`, `rgb()` or `rgba()`; the picker
+/// works in HSLA, so every form is converted first.
+fn parse_color(value: &str) -> Option<Hsla> {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix('#') {
+        let expanded = match hex.len() {
+            3 => format!("{0}{0}{1}{1}{2}{2}", &hex[0..1], &hex[1..2], &hex[2..3]),
+            _ => hex.to_owned(),
+        };
+        return Hsla::parse_hex(&expanded).ok();
+    }
+    let channels: Vec<f32> = value
+        .trim_start_matches("rgba")
+        .trim_start_matches("rgb")
+        .trim_matches(|c| c == '(' || c == ')' || c == ' ')
+        .split(',')
+        .map(|part| part.trim().parse::<f32>().ok())
+        .collect::<Option<_>>()?;
+    let channel = |index: usize, scale: f32| {
+        channels
+            .get(index)
+            .map_or(1., |v| (v / scale).clamp(0., 1.))
+    };
+    let [r, g, b] = [channel(0, 255.), channel(1, 255.), channel(2, 255.)];
+    let a = channel(3, 1.);
+    Some(gpui::Rgba { r, g, b, a }.into())
+}
+
+/// Write the palette fields back, preserving any author keys the form does not
+/// show. `None` leaves a key out so the renderer derives it from the artwork.
+fn apply_colors(raw: &mut Value, values: &[Option<Hsla>]) {
+    let mut colors = raw["colors"].as_object().cloned().unwrap_or_default();
+    for ((key, _), value) in COLOR_KEYS.iter().zip(values) {
+        match value {
+            None => {
+                colors.remove(*key);
+            }
+            Some(color) => {
+                colors.insert(
+                    (*key).to_owned(),
+                    Value::String(color.to_hex().to_ascii_lowercase()),
+                );
+            }
+        }
+    }
+    if colors.is_empty() {
+        if let Some(object) = raw.as_object_mut() {
+            object.remove("colors");
+        }
+    } else {
+        raw["colors"] = Value::Object(colors);
+    }
 }
 
 impl Switcher {
@@ -80,6 +155,14 @@ impl Switcher {
     }
 }
 
+fn editor_title(document: &ThemeDocument) -> &'static str {
+    if document.is_media() {
+        crate::tr!("media.edit_style")
+    } else {
+        crate::tr!("theme_panel.edit")
+    }
+}
+
 fn open_editor(
     owner: Entity<Switcher>,
     original: ThemeDocument,
@@ -89,6 +172,7 @@ fn open_editor(
     let (bounds, display_id) =
         crate::window_placement::centered_on_main(size(px(620.), px(700.)), cx);
     let child_owner = owner.clone();
+    let title = editor_title(&original);
     let (handle, _) = open_window(
         WindowOptions {
             show: false,
@@ -97,7 +181,7 @@ fn open_editor(
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             window_min_size: Some(size(px(580.), px(460.))),
-            ..crate::window_chrome::options(crate::tr!("theme_panel.edit"))
+            ..crate::window_chrome::options(title)
         },
         cx,
         move |window, cx| cx.new(|cx| ThemeEditor::new(child_owner, original, window, cx)),
@@ -164,11 +248,19 @@ impl ThemeEditor {
         };
         let focus_x = cx.new(|_| slider(&parameters.focus_x));
         let focus_y = cx.new(|_| slider(&parameters.focus_y));
-        let json = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language("json")
-                .default_value(original.json.clone())
-        });
+        let colors: Vec<_> = COLOR_KEYS
+            .iter()
+            .map(|(key, _)| {
+                let value = color_value(&raw, key);
+                cx.new(|cx| {
+                    let mut state = ColorPickerState::new(window, cx);
+                    if let Some(value) = value {
+                        state = state.default_value(value);
+                    }
+                    state
+                })
+            })
+            .collect();
         let css = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("css")
@@ -184,15 +276,20 @@ impl ThemeEditor {
                 })
             })
             .collect::<Vec<_>>();
-        for state in [&json, &css] {
-            subscriptions.push(
-                cx.subscribe_in(state, window, |this, _, event, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.changed(true, window, cx);
-                    }
-                }),
-            );
-        }
+        subscriptions.extend(colors.iter().map(|state| {
+            cx.subscribe_in(
+                state,
+                window,
+                |this, _, _: &ColorPickerEvent, window, cx| {
+                    this.changed(true, window, cx);
+                },
+            )
+        }));
+        subscriptions.push(cx.subscribe_in(&css, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.changed(true, window, cx);
+            }
+        }));
         for (horizontal, state) in [(true, &focus_x), (false, &focus_y)] {
             subscriptions.push(cx.subscribe_in(
                 state,
@@ -236,7 +333,7 @@ impl ThemeEditor {
             parameters,
             focus_x,
             focus_y,
-            json,
+            colors,
             css,
             tab: 0,
             busy: false,
@@ -253,49 +350,121 @@ impl ThemeEditor {
 
     fn form_json(&self, cx: &App) -> anyhow::Result<String> {
         let mut raw: Value =
-            serde_json::from_str(self.json.read(cx).value().trim_start_matches('\u{feff}'))?;
+            serde_json::from_str(self.original.json.trim_start_matches('\u{feff}'))?;
         anyhow::ensure!(raw.is_object(), crate::tr!("theme_editor.json_object"));
-        raw["name"] = Value::String(self.name.read(cx).value().trim().into());
-        raw["image"] = Value::String(self.image.read(cx).value().trim().into());
+        // A media style never stores the derived name or background.
+        if !self.original.is_media() {
+            raw["name"] = Value::String(self.name.read(cx).value().trim().into());
+            raw["image"] = Value::String(self.image.read(cx).value().trim().into());
+        }
         self.parameters.apply(&mut raw)?;
+        let colors: Vec<_> = self
+            .colors
+            .iter()
+            .map(|picker| picker.read(cx).value())
+            .collect();
+        apply_colors(&mut raw, &colors);
         Ok(serde_json::to_string_pretty(&raw)?)
     }
 
-    fn set_tab(&mut self, next: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.picking || self.tab == next {
+    fn set_tab(&mut self, next: usize, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.picking || self.tab == next || next > 1 {
             return;
         }
-        let result = if self.tab == 0 {
-            self.form_json(cx).map(|json| {
-                self.json
-                    .update(cx, |state, cx| state.set_value(json, window, cx))
-            })
-        } else if next == 0 {
-            serde_json::from_str::<Value>(self.json.read(cx).value().trim_start_matches('\u{feff}'))
-                .map_err(Into::into)
-                .and_then(|raw| {
-                    anyhow::ensure!(raw.is_object(), crate::tr!("theme_editor.json_object"));
-                    self.name.update(cx, |state, cx| {
-                        state.set_value(raw["name"].as_str().unwrap_or_default(), window, cx)
-                    });
-                    self.image.update(cx, |state, cx| {
-                        state.set_value(image_reference(&raw), window, cx)
-                    });
-                    self.parameters = ThemeParameters::from_json(&raw);
-                    self.sync_focus_sliders(window, cx);
-                    Ok(())
-                })
-        } else {
-            Ok(())
-        };
-        match result {
-            Ok(()) => {
-                self.tab = next;
-                self.error.clear();
-            }
-            Err(error) => self.error = format!("{error:#}"),
-        }
+        self.tab = next;
         cx.notify();
+    }
+
+    /// Discard every edit: a theme returns to its saved files, a media style to
+    /// the built-in defaults. Media resets are persisted and reapplied at once.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.picking {
+            return;
+        }
+        self.busy = true;
+        self.autosave_timer = None;
+        self.autosave.stop_retrying();
+        self.error.clear();
+        self.message.clear();
+        let service = self.owner.read(cx).theme_service.clone();
+        let directory = self
+            .owner
+            .read(cx)
+            .snapshot
+            .settings
+            .theme_directory
+            .clone();
+        let id = self.original.id.clone();
+        let origin = window.window_handle();
+        let job = cx.background_spawn(async move {
+            if crate::themes::media_style_key(&id).is_some() {
+                service.reset_media_style(&id)
+            } else {
+                service.read_document(&directory, &id)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            cx.update(|cx| {
+                let _ = cx.update_window(origin, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.busy = false;
+                        match result {
+                            Ok(document) => {
+                                this.apply_document(document, window, cx);
+                                this.autosave.mark_saved(this.autosave.revision());
+                                this.message = crate::tr!("theme_editor.reset_done").into();
+                                this.owner.update(cx, |owner, cx| {
+                                    owner.message = crate::tr!("theme_editor.reset_done").into();
+                                    owner.is_error = false;
+                                    owner.app_revision += 1;
+                                    owner.refresh_themes(cx);
+                                    cx.notify();
+                                });
+                            }
+                            Err(error) => this.error = format!("{error:#}"),
+                        }
+                        cx.notify();
+                    });
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Replace every field with a document; used when the editor opens or resets.
+    fn apply_document(
+        &mut self,
+        document: ThemeDocument,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw: Value =
+            serde_json::from_str(document.json.trim_start_matches('\u{feff}')).unwrap_or_default();
+        let name = raw["name"]
+            .as_str()
+            .or_else(|| raw["displayName"].as_str())
+            .or_else(|| raw["title"].as_str())
+            .unwrap_or_default();
+        self.name
+            .update(cx, |state, cx| state.set_value(name, window, cx));
+        self.image.update(cx, |state, cx| {
+            state.set_value(image_reference(&raw), window, cx)
+        });
+        for (index, (key, _)) in COLOR_KEYS.iter().enumerate() {
+            let value = color_value(&raw, key);
+            self.colors[index].update(cx, |state, cx| match value {
+                Some(value) => state.set_value(value, window, cx),
+                None => state.clear_value(window, cx),
+            });
+        }
+        self.css.update(cx, |state, cx| {
+            state.set_value(document.css.clone().unwrap_or_default(), window, cx)
+        });
+        self.parameters = ThemeParameters::from_json(&raw);
+        self.sync_focus_sliders(window, cx);
+        self.original = document;
     }
 
     fn changed(&mut self, debounce: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,11 +525,7 @@ impl ThemeEditor {
         }
         self.autosave_timer = None;
         self.autosave.stop_retrying();
-        let json = if self.tab == 0 {
-            self.form_json(cx)
-        } else {
-            Ok(self.json.read(cx).value().to_string())
-        };
+        let json = self.form_json(cx);
         let json = match json {
             Ok(json) => json,
             Err(error) => {
@@ -398,14 +563,9 @@ impl ThemeEditor {
                         this.busy = false;
                         match result {
                             Ok((document, message)) => {
-                                // Only replace the backing form JSON, never an active
-                                // code editor's buffer or newer user edits.
-                                if this.tab == 0
-                                    && let Some(document) = &document
-                                {
-                                    this.json.update(cx, |state, cx| {
-                                        state.set_value(document.json.clone(), window, cx)
-                                    });
+                                if let Some(document) = &document {
+                                    // Keep the form's own values; only mirror a
+                                    // background path the save may have rewritten.
                                     if this.image.read(cx).value() == image_before
                                         && let Ok(raw) =
                                             serde_json::from_str::<Value>(&document.json)
@@ -549,38 +709,43 @@ impl ThemeEditor {
                 .flex_col()
                 .gap_4()
                 .p_3()
-                .child(form_field(
-                    crate::tr!("theme_editor.name"),
-                    Input::new(&self.name)
-                        .id("theme-name")
-                        .aria_label(crate::tr!("theme_editor.name"))
-                        .disabled(disabled),
-                ))
-                .child(form_field(
-                    crate::tr!("theme_editor.image"),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Input::new(&self.image)
-                                .id("theme-background")
-                                .aria_label(crate::tr!("theme_editor.image"))
-                                .flex_1()
-                                .min_w_0()
-                                .disabled(disabled),
-                        )
-                        .child(
-                            Button::new("choose-theme-background")
-                                .outline()
-                                .icon(IconName::FolderOpen)
-                                .label(crate::tr!("theme_editor.browse"))
-                                .disabled(disabled || self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose_background(window, cx)
-                                })),
-                        ),
-                ))
+                // Name and background come from the media file itself.
+                .children((!self.original.is_media()).then(|| {
+                    form_field(
+                        crate::tr!("theme_editor.name"),
+                        Input::new(&self.name)
+                            .id("theme-name")
+                            .aria_label(crate::tr!("theme_editor.name"))
+                            .disabled(disabled),
+                    )
+                }))
+                .children((!self.original.is_media()).then(|| {
+                    form_field(
+                        crate::tr!("theme_editor.image"),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Input::new(&self.image)
+                                    .id("theme-background")
+                                    .aria_label(crate::tr!("theme_editor.image"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .disabled(disabled),
+                            )
+                            .child(
+                                Button::new("choose-theme-background")
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(crate::tr!("theme_editor.browse"))
+                                    .disabled(disabled || self.busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_background(window, cx)
+                                    })),
+                            ),
+                    )
+                }))
                 .children(
                     [
                         ParameterKind::Appearance,
@@ -595,13 +760,64 @@ impl ThemeEditor {
                         )
                     }),
                 )
-                .child(self.render_focus(true, disabled, cx))
-                .child(self.render_focus(false, disabled, cx))
+                // Focus follows "Adjust framing", which every media item has.
+                .children(
+                    (!self.original.is_media()).then(|| self.render_focus(true, disabled, cx)),
+                )
+                .children(
+                    (!self.original.is_media()).then(|| self.render_focus(false, disabled, cx)),
+                )
+                .children((!self.original.is_media()).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::tr!("theme_editor.focus_help"))
+                }))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::tr!("theme_editor.colors")),
+                )
+                .children(COLOR_KEYS.iter().enumerate().map(|(index, (_, label))| {
+                    form_field(
+                        crate::i18n::text(label),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                ColorSelect::new(&self.colors[index])
+                                    .flex_1()
+                                    .min_w_0()
+                                    .accessibility_label(crate::i18n::text(label))
+                                    .placeholder(crate::tr!("theme_editor.color_auto")),
+                            )
+                            // Back to a color derived from the wallpaper.
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "theme-color-auto-{index}"
+                                )))
+                                .ghost()
+                                .small()
+                                .icon(IconName::X)
+                                .tooltip(crate::tr!("theme_editor.color_auto_help"))
+                                .disabled(disabled)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.colors[index]
+                                            .update(cx, |state, cx| state.clear_value(window, cx));
+                                        this.changed(true, window, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                }))
                 .child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(crate::tr!("theme_editor.focus_help")),
+                        .child(crate::tr!("theme_editor.colors_help")),
                 )
                 .child(
                     div()
@@ -831,7 +1047,7 @@ impl Render for ThemeEditor {
                 cx.listener(|this, _: &CloseAuxiliary, window, cx| this.request_close(window, cx)),
             )
             .child(
-                crate::window_chrome::modal_title_bar(crate::tr!("theme_panel.edit"))
+                crate::window_chrome::modal_title_bar(editor_title(&self.original))
                     .on_close_window(cx.listener(|this, _, window, cx| {
                         this.request_close(window, cx);
                     })),
@@ -849,11 +1065,6 @@ impl Render for ThemeEditor {
                     )
                     .child(
                         Tab::new()
-                            .label("theme.json")
-                            .disabled(disabled || self.busy),
-                    )
-                    .child(
-                        Tab::new()
                             .label("theme.css")
                             .disabled(disabled || self.busy),
                     )
@@ -863,14 +1074,6 @@ impl Render for ThemeEditor {
             )
             .child(match self.tab {
                 0 => self.render_basic(disabled, cx).into_any_element(),
-                1 => Editor::new(&self.json)
-                    .w_full()
-                    .flex_1()
-                    .h(relative(1.))
-                    .min_h_0()
-                    .readonly(disabled)
-                    .aria_label("theme.json")
-                    .into_any_element(),
                 _ => Editor::new(&self.css)
                     .w_full()
                     .flex_1()
@@ -918,6 +1121,20 @@ impl Render for ThemeEditor {
                     .border_color(cx.theme().border)
                     .flex_shrink_0()
                     .child(
+                        Button::new("reset-editor-theme")
+                            .outline()
+                            .icon(IconName::RotateCcw)
+                            .label(crate::tr!("theme_editor.reset"))
+                            .tooltip(if self.original.is_media() {
+                                crate::tr!("theme_editor.reset_help_media")
+                            } else {
+                                crate::tr!("theme_editor.reset_help_theme")
+                            })
+                            .disabled(disabled || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
+                    )
+                    // A media style has no theme folder to reveal.
+                    .children((!self.original.is_media()).then(|| {
                         Button::new("open-editor-theme-folder")
                             .outline()
                             .icon(IconName::FolderOpen)
@@ -925,8 +1142,8 @@ impl Render for ThemeEditor {
                             .disabled(disabled)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.open_with_system(&PathBuf::from(&this.original.id))
-                            })),
-                    )
+                            }))
+                    }))
                     .child(div().flex_1())
                     .child(
                         Checkbox::new("theme-editor-autosave")

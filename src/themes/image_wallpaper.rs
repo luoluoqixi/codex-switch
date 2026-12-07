@@ -34,20 +34,60 @@ impl Library {
 
     pub(super) fn build_active(&self, id: &str, effects: Effects) -> Result<String> {
         if let Some(image) = &self.image {
-            payload::build_image(&image.path, image.framing, effects)
+            let style = self.media_style(Some(id))?;
+            payload::build_image(&image.path, image.framing, effects, style.as_ref())
         } else if let Some(video) = &self.video {
-            video.build(effects)
+            let style = self.media_style(Some(id))?;
+            video.build(effects, style.as_ref())
         } else if let Some((kind, project)) = live_wallpaper_selection(id) {
+            let style = self.media_style(Some(id))?;
             web_wallpaper::build(
                 Path::new(project),
                 kind,
                 self.web_framing,
                 effects,
                 self.wallpaper_performance,
+                style.as_ref(),
             )
         } else {
             self.build_package(id, effects)
         }
+    }
+
+    /// Media preferences are keyed exactly like "Adjust picture", so a style
+    /// expires with its framing when the file moves or is renamed.
+    /// `id` is the selection being built. Restoring a live wallpaper calls
+    /// this before `selected` is set, so the id must come from the caller.
+    pub(super) fn media_style_key(&self, id: Option<&str>) -> Option<PathBuf> {
+        if let Some(image) = &self.image {
+            return Some(image.path.clone());
+        }
+        if let Some(video) = &self.video {
+            return Some(video.path.clone());
+        }
+        id.and_then(live_wallpaper_selection)
+            .map(|(_, project)| PathBuf::from(project))
+    }
+    pub(super) fn media_style(
+        &self,
+        id: Option<&str>,
+    ) -> Result<Option<crate::media_library::MediaStyle>> {
+        self.media_style_key(id)
+            .map(|key| self.media.style(&key))
+            .transpose()
+            .map(Option::flatten)
+    }
+    /// The switch shown for the current selection: shared for themes, stored
+    /// per item for media.
+    pub(super) fn full_ui(&self) -> Result<bool> {
+        Ok(
+            if self.media_style_key(self.selected.as_deref()).is_some() {
+                self.media_style(self.selected.as_deref())?
+                    .is_some_and(|style| style.full_ui)
+            } else {
+                self.effects.full_ui
+            },
+        )
     }
 }
 impl ThemeService {
@@ -66,7 +106,8 @@ impl ThemeService {
         } else {
             Value::Null
         };
-        let script = payload::build_image(&path, framing, library.effects)?;
+        let style = library.media.style(&path)?;
+        let script = payload::build_image(&path, framing, library.effects, style.as_ref())?;
         let id = format!("image:{}", path.display());
         let previous_id = library
             .selected

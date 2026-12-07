@@ -58,10 +58,10 @@ The theme page contains four libraries:
 
 | Library | Sources and support | Available actions |
 | --- | --- | --- |
-| Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit JSON/CSS, open folder, batch delete |
-| Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, open folder, batch delete source files |
-| Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, mute, open folder, batch delete source files |
-| Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, Web, and Scene on Windows and macOS | Filter by type, apply, adjust framing, open folder; no deletion or multi-select |
+| Themes | DreamSkin packages imported from ZIPs or background images, or placed in the theme folder manually | Apply, edit themes (details, colors, CSS), open folder, batch delete |
+| Images | Static PNG, JPEG, WebP, and BMP images | Apply, adjust framing, edit style, open folder, batch delete source files |
+| Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, edit style, mute, open folder, batch delete source files |
+| Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, Web, and Scene on Windows and macOS | Filter by type, apply, adjust framing, edit style, open folder; no deletion or multi-select |
 
 <img src="./docs/themes-en.png" alt="Theme library grid and background effect controls" width="1000" />
 
@@ -108,9 +108,10 @@ These wallpapers receive mouse hover and clicks, support framing saved per proje
 
 <img src="./docs/codex.jpg" alt="Codex desktop with a custom background applied" width="1000" />
 
-- **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages can enable full styling; standalone images, videos, and Wallpaper Engine wallpapers always use wallpaper-only mode.
+- **Full theme styling is off by default.** Wallpaper mode preserves native Codex colors, fonts, and layout, and omits custom theme CSS. Theme packages, images, videos, and every Wallpaper Engine type (Video, Web, and Scene) can enable full styling. Themes share one switch; each image, video, and wallpaper keeps its own and maintains its `theme.json` extension fields and `theme.css` through Edit style…. These are stored under `~/.codex-switch/` instead of beside the media file and expire when the file is moved or renamed.
 - Panel transparency and background intensity are independent: panels range from opaque (0%) to transparent (100%), and backgrounds from hidden (0%) to their original intensity (100%). Sliders apply on release. Effects and full-styling preferences persist locally across backgrounds and restarts without modifying theme packages.
 - Transparency-only changes update the existing renderer directly, without rereading artwork or rebuilding theme styles or the player. Changing full theme styling still reapplies the theme.
+- The editor has only Details and `theme.css` tabs. Name, background, appearance, safe area, task mode, focus, and the ten palette colors (background, panel, accent, text, and so on; picked with a color picker, and cleared with × to derive the value from the wallpaper) are edited directly on the Details tab, while `theme.json` is maintained by the app. Reset discards unsaved edits and returns a theme package to its saved files, or an image, video, or wallpaper to the default colors and style sheet.
 - Adjust framing supports Fill window / Show entire frame, zoom, horizontal and vertical positioning, and horizontal flip. Switching fit preserves all three slider values.
 - Selecting a fit or releasing a slider saves automatically. **The applied background updates immediately; adjusting an inactive background only saves its settings and does not switch backgrounds.** Editing an inactive theme also only saves that theme’s files.
 - Image/video adjustments follow only the file path and survive restarts or replacement at the same path. Reset framing removes that path’s record. Theme package adjustments are stored in the package’s `theme.json`.
@@ -138,12 +139,14 @@ On first launch, Chinese system locales use Simplified Chinese; other locales us
 | Data | Default location |
 | --- | --- |
 | Current Codex configuration | `~/.codex/config.toml` and `~/.codex/auth.json` |
-| Backups, settings, and state | `backups/` under the configuration directory, including `settings.json`, `theme-state.json`, `theme-view.json`, `media-library.json`, and `window-state.json` |
+| Backups and settings | `backups/` under the configuration directory, including `settings.json` and the configuration backups |
+| Theme and media state | `theme-state.json`, `theme-view.json`, `media-library.json`, and `window-state.json` under `~/.codex-switch/`; each write keeps the previous valid document as a `.bak` copy that is restored automatically if a file is damaged |
+| Media full styles | A `theme.css` per media path under `~/.codex-switch/media-styles/`; the matching `theme.json` extension fields live in `media-library.json` |
 | Resource libraries (Windows and macOS) | `Themes/`, `ThemeImages/`, and `ThemeVideos/` under `~/.codex-switch/` |
 | Windows thumbnail cache | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
 | macOS thumbnail cache | `~/Library/Caches/codex-switch/thumbnails/` |
 
-`~` is your home directory. With `--codex-dir`, backups and state follow that configuration directory. Images, videos, and theme packages remain in their respective source folders.
+`~` is your home directory. With `--codex-dir`, configuration backups and `settings.json` follow that directory, while theme and media state stay under `~/.codex-switch/`. State files that earlier releases kept under `backups/` move there automatically on first launch. Images, videos, and theme packages remain in their respective source folders.
 
 ## Compatibility and video performance
 

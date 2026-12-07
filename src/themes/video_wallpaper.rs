@@ -32,7 +32,11 @@ impl VideoWallpaper {
     pub(super) fn saved(&self) -> Value {
         json!({"path": self.path, "project": self.project, "framing": self.framing.json()})
     }
-    pub(super) fn build(&self, effects: Effects) -> Result<String> {
+    pub(super) fn build(
+        &self,
+        effects: Effects,
+        style: Option<&crate::media_library::MediaStyle>,
+    ) -> Result<String> {
         if let Some(project) = &self.project {
             ensure!(
                 crate::media_library::wallpaper_video(project)? == self.path,
@@ -43,7 +47,7 @@ impl VideoWallpaper {
             crate::media_library::video_extension(&self.path),
             "Unsupported video format"
         );
-        payload::build_video(&self.path, self.framing, effects)
+        payload::build_video(&self.path, self.framing, effects, style)
     }
 }
 impl ThemeService {
@@ -92,7 +96,8 @@ impl ThemeService {
             project,
             framing,
         };
-        let script = video.build(library.effects)?;
+        let style = library.media.style(&video.path)?;
+        let script = video.build(library.effects, style.as_ref())?;
         let id = video.id();
         let previous_id = library
             .selected

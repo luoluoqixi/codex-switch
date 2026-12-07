@@ -675,3 +675,84 @@ fn installed_wallpaper_machine_library_smoke_test() {
     }));
     assert!(snapshot.warnings(MediaMode::WallpaperEngine).is_empty());
 }
+
+#[test]
+fn styles_share_the_framing_key_and_expire_with_deleted_media() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = MediaLibrary::new(temp.path().join("preferences.json"));
+    let image = temp.path().join("picture.png");
+    fs::write(&image, b"image").unwrap();
+    assert!(library.style(&image).unwrap().is_none());
+    // A switch that returns to its default leaves no record behind.
+    library.save_full_ui(&image, true).unwrap();
+    assert!(library.style(&image).unwrap().unwrap().full_ui);
+    library.save_full_ui(&image, false).unwrap();
+    assert!(library.style(&image).unwrap().is_none());
+    library
+        .save_style(&image, &json!({"colors": {"a": "b"}}), "")
+        .unwrap();
+    assert_eq!(
+        library.style(&image).unwrap().unwrap().json,
+        json!({"colors": {"a": "b"}})
+    );
+    assert!(!temp.path().join("media-styles").exists());
+    library
+        .save_style(&image, &json!({}), "body { color: red; }")
+        .unwrap();
+    let style = library.style(&image).unwrap().unwrap();
+    assert_eq!(style.css.as_deref(), Some("body { color: red; }"));
+    assert!(style.json.as_object().unwrap().is_empty());
+    // The key ignores case and extended prefixes exactly like framing.
+    assert!(
+        library
+            .style(Path::new(&image.display().to_string().to_uppercase()))
+            .unwrap()
+            .is_some()
+    );
+    // Sources and framing are untouched by style records.
+    let raw = library.read().unwrap();
+    assert!(raw["imageSources"].is_null() && raw["framing"].is_null());
+    assert!(raw["styles"].is_object());
+    library.forget_styles(std::slice::from_ref(&image)).unwrap();
+    assert!(library.style(&image).unwrap().is_none());
+    assert_eq!(
+        fs::read_dir(temp.path().join("media-styles"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(
+        library.read().unwrap()["styles"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_damaged_preferences_file_falls_back_to_its_last_valid_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("preferences.json");
+    let library = MediaLibrary::new(path.clone());
+    let extra = temp.path().join("extra");
+    fs::create_dir_all(&extra).unwrap();
+    library
+        .set_source(MediaMode::Images, temp.path().to_owned(), true)
+        .unwrap();
+    let first = fs::read(&path).unwrap();
+    library
+        .set_source(MediaMode::Images, extra.clone(), true)
+        .unwrap();
+    fs::write(&path, b"not json").unwrap();
+    // The previous valid document still holds every setting but the last one.
+    assert_eq!(
+        MediaLibrary::new(path.clone()).read().unwrap()["imageSources"],
+        json!([fs::canonicalize(temp.path()).unwrap()])
+    );
+    assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), first);
+    // Saving the recovered document keeps the backup until it is valid again.
+    MediaLibrary::new(path.clone())
+        .set_source(MediaMode::Images, extra, true)
+        .unwrap();
+    assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), first);
+}
