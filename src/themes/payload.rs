@@ -99,7 +99,8 @@ pub(super) fn build(theme_dir: &Path, transparency: Option<u8>) -> Result<String
 }
 
 pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> Result<String> {
-    if effects.transparency > 100 || effects.wallpaper_reveal > 100 {
+    if effects.transparency > 100 || effects.wallpaper_reveal > 100 || !effects.composer.is_valid()
+    {
         bail!(crate::tr!(
             "payload.theme_transparency_must_be_between_0_and_100"
         ));
@@ -343,6 +344,8 @@ fn build_payload(
         }
     }
     theme["userTransparency"] = json!(effects.transparency);
+    theme["composerTransparency"] = json!(effects.composer.normal);
+    theme["composerOccludedTransparency"] = json!(effects.composer.occluded);
     if !theme["media"].is_object() {
         theme["media"] = json!({});
     }
@@ -381,10 +384,12 @@ fn build_payload(
         ""
     };
     let config = format!(
-        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.backgroundPlayback = /*codex-switch-background-playback*/true; config.userTransparency = effects.userTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
+        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.backgroundPlayback = /*codex-switch-background-playback*/true; config.userTransparency = effects.userTransparency; config.composerTransparency = effects.composerTransparency; config.composerOccludedTransparency = effects.composerOccludedTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
     );
     let effect_defaults = json!({
         "generation": generation, "userTransparency": effects.transparency,
+        "composerTransparency": effects.composer.normal,
+        "composerOccludedTransparency": effects.composer.occluded,
         "opacity": f64::from(effects.wallpaper_reveal) / 100.,
     });
     // Reusing a live player must not retain outdated renderer closures after an upgrade.
@@ -518,6 +523,8 @@ fn effects_argument(script: &str) -> Option<(std::ops::Range<usize>, Value)> {
 pub(super) fn update_effects(script: &str, effects: super::Effects) -> Option<String> {
     let (range, mut value) = effects_argument(script)?;
     value["userTransparency"] = json!(effects.transparency);
+    value["composerTransparency"] = json!(effects.composer.normal);
+    value["composerOccludedTransparency"] = json!(effects.composer.occluded);
     value["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
     Some(format!(
         "{}{}{}",

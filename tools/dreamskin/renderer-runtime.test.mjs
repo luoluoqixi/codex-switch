@@ -36,7 +36,7 @@ function classList(initial) {
 export function makeFixture({
   nativeAppearance = "dark", settings = false, settingsPanel = false, adopted = true,
   generic = false, genericComposer = true, genericHome = false, genericSearch = false,
-  modernMessages = false, modernComposerLayout = false, cachedPages = false,
+  modernMessages = false, modernComposerLayout = false, cachedPages = false, threadComposer = false,
   pathname = "/index.html", initialRoute = "",
   // #16 contracts: simulate anchors going away the way a Codex update does —
   // headerMissing models the 26.1117 top bar (decorative), shellMissing a
@@ -54,6 +54,7 @@ export function makeFixture({
   const timers = new Map();
   const intervals = new Map();
   const listeners = new Map();
+  const animationFrames = new Map();
   const revoked = [];
   let nextId = 0;
   let nextBlob = 0;
@@ -69,6 +70,11 @@ export function makeFixture({
       hasAttribute(attribute) { return values.has(attribute); },
       setAttribute(attribute, value) { values.set(attribute, String(value)); },
       removeAttribute(attribute) { values.delete(attribute); },
+      toggleAttribute(attribute, force) {
+        if (force) values.set(attribute, "");
+        else values.delete(attribute);
+        return force;
+      },
       appendChild(child) { child.parentElement = node; return child; },
       matches(selector) {
         if (selector === '[data-app-shell-active-page="false"]') {
@@ -191,7 +197,16 @@ export function makeFixture({
       "assistant-message", partFixtures.thread,
       new Map([["data-local-conversation-final-assistant", "true"]]),
     );
-    partFixtures.composer = makeDomNode("composer", partFixtures.main);
+    const scrollSelector = ".thread-scroll-container";
+    const chromeSelector = ':is(.composer-surface-chrome, [class*="ComposerLayoutRoot"], [data-composer-surface-variant][data-composer-radius-variant])';
+    const footer = threadComposer && makeDomNode("thread-footer", partFixtures.thread, new Map(),
+      ['[data-thread-scroll-footer], [data-composer-placement="thread"]']);
+    if (threadComposer) {
+      const matches = partFixtures.thread.matches;
+      partFixtures.thread.matches = (selector) => selector === scrollSelector || matches(selector);
+      Object.assign(partFixtures.thread, { clientHeight: 300, scrollHeight: 1000, scrollTop: 700 });
+    }
+    partFixtures.composer = makeDomNode("composer", footer || partFixtures.main);
     partFixtures.composerToolbar = makeDomNode("composer-toolbar", partFixtures.composer);
     register("aside.app-shell-left-panel", partFixtures.sidebar);
     if (!shellMissing) {
@@ -205,7 +220,7 @@ export function makeFixture({
     register('[role="main"]:has([data-testid="home-icon"])', partFixtures.home);
     register('[role="main"]', partFixtures.home);
     register(".group\\/project-selector", partFixtures.projectList);
-    register(".thread-scroll-container", partFixtures.thread);
+    register(scrollSelector, partFixtures.thread);
     const messageSelector =
       ':is([data-message-author-role], [data-local-conversation-user-anchor], [data-local-conversation-final-assistant])';
     register(messageSelector, partFixtures.legacyMessage);
@@ -213,7 +228,7 @@ export function makeFixture({
       register(messageSelector, partFixtures.userMessage);
       register(messageSelector, partFixtures.assistantMessage);
     }
-    register(':is(.composer-surface-chrome, [class*="ComposerLayoutRoot"], [data-composer-surface-variant][data-composer-radius-variant])', partFixtures.composer);
+    register(chromeSelector, partFixtures.composer);
     register(':is(.composer-surface-chrome [class*="_footer_"], [class*="ComposerLayoutRoot"] [class*="ComposerLayoutFooter"], [data-composer-surface-variant][data-composer-radius-variant] :is([data-composer-footer-responsive], [class*="ComposerLayoutFooter"], [class*="_footer_"]))', partFixtures.composerToolbar);
   }
   if (cachedPages) {
@@ -384,6 +399,8 @@ export function makeFixture({
   }
   const window = {
     navigation,
+    requestAnimationFrame(callback) { const id = ++nextId; animationFrames.set(id, callback); return id; },
+    cancelAnimationFrame(id) { animationFrames.delete(id); },
     matchMedia() {
       return {
         matches: nativeAppearance === "dark",
@@ -438,6 +455,9 @@ export function makeFixture({
       if (timer.delay <= maximumDelay) { timers.delete(id); timer.callback(); }
     }
   };
+  const flushAnimationFrames = () => {
+    for (const [id, callback] of [...animationFrames]) { animationFrames.delete(id); callback(); }
+  };
   const addDynamicMessage = () => {
     const messageSelector = [...selectorNodes.keys()].find((selector) =>
       selector.includes("data-message-author-role"),
@@ -447,7 +467,7 @@ export function makeFixture({
     return node;
   };
   return {
-    addDynamicMessage, attrs, canvasElements, context, document, domNodes, flushTimers,
+    addDynamicMessage, attrs, canvasElements, context, document, domNodes, flushAnimationFrames, flushTimers,
     intervals, listeners, nodes, observers, partFixtures, payloadFor, revoked, root,
     rootClasses, rootStyle, timers, videoElements, window,
   };
@@ -555,7 +575,7 @@ export async function runRendererRuntimeTest(assetRoot) {
   assert.doesNotMatch(template, /electron-opaque|home-suggestion-list-item/,
     "Runtime payload must not carry retired selector documentation/fossils.");
   assert.doesNotMatch(template, /classList\.(add|remove|toggle)/);
-  assert.doesNotMatch(template, /getBoundingClientRect|ResizeObserver/);
+  assert.doesNotMatch(template, /getBoundingClientRect/);
   assert.match(template, /childList:\s*true/);
   assert.match(template, /subtree:\s*true/);
   // The new contract intentionally keeps the `data-dream-*` attribute names
@@ -1025,6 +1045,33 @@ export async function runRendererRuntimeTest(assetRoot) {
   }
   assert.equal(home.partFixtures.main.closest('[data-app-shell-active-page="false"]'), null,
     "The original Home fixture retains legacy DOM without active-page markers.");
+
+  for (const ui of ["full", "wallpaper-only"]) {
+    const conversation = makeFixture({ threadComposer: true });
+    const { thread, composer } = conversation.partFixtures;
+    const scrolledUp = "data-dream-composer-scrolled-up";
+    vm.runInNewContext(conversation.payloadFor({ ui }), conversation.context);
+    conversation.flushAnimationFrames();
+    assert.equal(conversation.rootStyle.values.get("--ds-composer-alpha"), "0.1");
+    assert.equal(conversation.rootStyle.values.get("--ds-composer-occluded-alpha"), "0.8");
+    assert.equal(composer.hasAttribute(scrolledUp), false);
+
+    thread.scrollTop = 500;
+    conversation.listeners.get("document:scroll")({ target: thread });
+    conversation.flushAnimationFrames();
+    assert.equal(composer.hasAttribute(scrolledUp), true);
+
+    thread.scrollTop = 699.5;
+    conversation.listeners.get("document:scroll")({ target: thread });
+    conversation.flushAnimationFrames();
+    assert.equal(composer.hasAttribute(scrolledUp), false, "fractional scroll positions count as bottom");
+
+    thread.scrollTop = 0;
+    thread.scrollHeight = thread.clientHeight;
+    conversation.listeners.get("window:resize")();
+    conversation.flushAnimationFrames();
+    assert.equal(composer.hasAttribute(scrolledUp), false, "short conversations do not switch transparency");
+  }
 
   const cached = makeFixture({ cachedPages: true });
   vm.runInNewContext(cached.payloadFor(), cached.context);

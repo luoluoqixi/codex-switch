@@ -16,7 +16,7 @@ mod video_playback;
 use crate::desktop::{self, AppAction, AppStatus, DesktopApp};
 use crate::media_library::LiveWallpaperKind;
 use crate::store::{Profile, Settings, Snapshot, StartupPage as MainPanel, Store};
-use crate::themes::{ThemeService, ThemeSnapshot};
+use crate::themes::{ComposerTransparency, ThemeService, ThemeSnapshot};
 use auxiliary_window::WindowKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -145,7 +145,7 @@ enum Operation {
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
     ImportMedia(crate::media_library::MediaMode, Vec<PathBuf>),
-    ThemeEffects(u8, u8, bool),
+    ThemeEffects(u8, u8, ComposerTransparency, bool),
     GlobalMuted(bool),
     VideoMuted(bool),
     VideoVolume(u8),
@@ -443,7 +443,7 @@ impl Switcher {
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ImportMedia(_, _)
-                | Operation::ThemeEffects(_, _, _)
+                | Operation::ThemeEffects(..)
                 | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
@@ -505,9 +505,7 @@ impl Switcher {
             Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
             Operation::ImportMedia(_, _) => crate::tr!("media.importing").into(),
-            Operation::ThemeEffects(_, _, _) => {
-                crate::tr!("view.adjusting_theme_transparency").into()
-            }
+            Operation::ThemeEffects(..) => crate::tr!("view.adjusting_theme_transparency").into(),
             Operation::OpenThemes => crate::tr!("view.opening_theme_directory").into(),
             Operation::OpenTheme(_) => crate::tr!("view.opening_theme_directory").into(),
             Operation::DeleteThemes(_) => crate::tr!("theme_panel.deleting").into(),
@@ -536,7 +534,7 @@ impl Switcher {
                 | Operation::ApplyLiveWallpaper(..)
                 | Operation::ImportThemes(_)
                 | Operation::ImportMedia(_, _)
-                | Operation::ThemeEffects(_, _, _)
+                | Operation::ThemeEffects(..)
                 | Operation::GlobalMuted(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
@@ -551,8 +549,9 @@ impl Switcher {
             Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         );
         let job = cx.background_spawn(async move {
-            if let Some((panel, wallpaper, full_ui)) = pending_effects
-                && let Err(error) = theme_service.set_effects(panel, wallpaper, full_ui)
+            if let Some((panel, wallpaper, composer, full_ui)) = pending_effects
+                && let Err(error) =
+                    theme_service.set_theme_effects(panel, wallpaper, Some(composer), full_ui)
             {
                 return (Err(error), store.load(), false);
             }
@@ -721,12 +720,14 @@ impl Switcher {
                         message,
                         ..Default::default()
                     }),
-                Operation::ThemeEffects(value, wallpaper_reveal, full_ui) => theme_service
-                    .set_effects(value, wallpaper_reveal, full_ui)
-                    .map(|message| Outcome {
-                        message,
-                        ..Default::default()
-                    }),
+                Operation::ThemeEffects(value, wallpaper_reveal, composer, full_ui) => {
+                    theme_service
+                        .set_theme_effects(value, wallpaper_reveal, Some(composer), full_ui)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
                 Operation::GlobalMuted(muted) => {
                     theme_service
                         .set_global_muted(muted)
@@ -1606,7 +1607,7 @@ impl Switcher {
 }
 
 impl Render for Switcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selection_status = match self.main_panel {
             MainPanel::Themes => self.theme_selection_status(),
             MainPanel::Profiles if self.multi_select => {
@@ -1648,7 +1649,7 @@ impl Render for Switcher {
             .child(self.render_header(cx))
             .child(match self.main_panel {
                 MainPanel::Profiles => self.render_profiles_panel(cx).into_any_element(),
-                MainPanel::Themes => self.render_theme_panel(cx).into_any_element(),
+                MainPanel::Themes => self.render_theme_panel(window, cx).into_any_element(),
             })
             .child(
                 div()

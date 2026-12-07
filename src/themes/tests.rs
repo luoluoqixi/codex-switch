@@ -716,7 +716,13 @@ fn transparency_edits_reuse_the_applied_payload_without_reading_theme_or_image_f
             .unwrap();
         }
         let original = scripts.lock().unwrap()[0].clone();
-        service.set_effects(72, 43, false).unwrap();
+        let composer = ComposerTransparency {
+            normal: 85,
+            occluded: 12,
+        };
+        service
+            .set_theme_effects(72, 43, Some(composer), false)
+            .unwrap();
         let updated = scripts.lock().unwrap().last().unwrap().clone();
         assert_eq!(
             updated,
@@ -725,6 +731,7 @@ fn transparency_edits_reuse_the_applied_payload_without_reading_theme_or_image_f
                 Effects {
                     transparency: 72,
                     wallpaper_reveal: 43,
+                    composer,
                     ..Effects::default()
                 }
             )
@@ -738,6 +745,8 @@ fn transparency_edits_reuse_the_applied_payload_without_reading_theme_or_image_f
         );
         assert!(patch.contains(r#""userTransparency":72"#));
         assert!(patch.contains(r#""opacity":0.43"#));
+        assert!(patch.contains(r#""composerTransparency":85"#));
+        assert!(patch.contains(r#""composerOccludedTransparency":12"#));
         let saved = fs::read(&state).unwrap();
         *reject.lock().unwrap() = true;
         assert!(service.set_effects(10, 20, false).is_err());
@@ -751,6 +760,7 @@ fn transparency_edits_reuse_the_applied_payload_without_reading_theme_or_image_f
         let saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
         assert_eq!(saved["effects"]["panelTransparency"], 15);
         assert_eq!(saved["effects"]["wallpaperReveal"], 85);
+        assert_eq!(Effects::from_saved(&saved).composer, composer);
         // A full-styling change still validates/rebuilds from the source.
         assert!(service.set_effects(15, 85, true).is_err());
     }
@@ -2748,6 +2758,10 @@ fn editor_effects_share_main_preferences_and_reject_a_stale_wallpaper() {
     let adjusted = EditorEffects {
         panel: 55,
         wallpaper: 70,
+        composer: ComposerTransparency {
+            normal: 92,
+            occluded: 18,
+        },
         volume: 41,
         muted: false,
         ..initial
@@ -2756,6 +2770,8 @@ fn editor_effects_share_main_preferences_and_reject_a_stale_wallpaper() {
     assert!(EditorEffects::from(&service.snapshot("").unwrap()) == adjusted);
     let script = scripts.lock().unwrap().last().unwrap().clone();
     assert!(script.contains(r#""userTransparency":55"#));
+    assert!(script.contains(r#""composerTransparency":92"#));
+    assert!(script.contains(r#""composerOccludedTransparency":18"#));
     assert!(script.contains(r#""volume":0.41"#));
     service.save_editor_effects(id, adjusted, initial).unwrap();
     assert!(EditorEffects::from(&service.snapshot("").unwrap()) == initial);

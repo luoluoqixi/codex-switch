@@ -27,7 +27,7 @@ struct ThemeEditor {
     saved_full_ui: bool,
     effects: EditorEffects,
     saved_effects: EditorEffects,
-    effect_sliders: [Entity<SliderState>; 3],
+    effect_sliders: [Entity<SliderState>; 5],
     history: History<EditorForm>,
     name: Entity<InputState>,
     image: Entity<InputState>,
@@ -297,7 +297,14 @@ impl ThemeEditor {
                 .default_value(framing.zoom * 100.)
         });
         let effects = EditorEffects::from(owner.read(cx).theme_snapshot());
-        let effect_sliders = [effects.panel, effects.wallpaper, effects.volume].map(|value| {
+        let effect_sliders = [
+            effects.panel,
+            effects.wallpaper,
+            effects.volume,
+            effects.composer.normal,
+            effects.composer.occluded,
+        ]
+        .map(|value| {
             cx.new(|_| {
                 SliderState::new()
                     .min(0.)
@@ -385,7 +392,9 @@ impl ThemeEditor {
                     let target = match index {
                         0 => &mut this.effects.panel,
                         1 => &mut this.effects.wallpaper,
-                        _ => &mut this.effects.volume,
+                        2 => &mut this.effects.volume,
+                        3 => &mut this.effects.composer.normal,
+                        _ => &mut this.effects.composer.occluded,
                     };
                     *target = value.start().round() as u8;
                     this.changed(false, window, cx);
@@ -495,6 +504,8 @@ impl ThemeEditor {
             self.effects.panel,
             self.effects.wallpaper,
             self.effects.volume,
+            self.effects.composer.normal,
+            self.effects.composer.occluded,
         ]) {
             state.update(cx, |state, cx| {
                 state.set_value(f32::from(value), window, cx)
@@ -996,24 +1007,48 @@ impl ThemeEditor {
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .child(form_field(
-                            crate::tr!("theme_editor.panel_transparency"),
-                            self.render_percent_slider(
-                                &self.effect_sliders[0],
-                                crate::tr!("theme_controls.panel_transparency_0_to_100"),
-                                effects_disabled,
-                                cx,
+                        .child(
+                            div().flex().gap_4().children(
+                                [
+                                    (
+                                        0,
+                                        "theme_controls.panel_transparency",
+                                        "theme_controls.panel_transparency_0_to_100",
+                                    ),
+                                    (
+                                        1,
+                                        "theme_controls.theme_transparency",
+                                        "theme_controls.wallpaper_reveal_0_to_100",
+                                    ),
+                                    (
+                                        3,
+                                        "theme_controls.composer_transparency",
+                                        "theme_editor.composer_transparency",
+                                    ),
+                                    (
+                                        4,
+                                        "theme_controls.composer_occluded_transparency",
+                                        "theme_editor.composer_occluded_transparency",
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(
+                                    |(index, label, accessibility)| {
+                                        let state = &self.effect_sliders[index];
+                                        super::theme_list::effect_slider_column(
+                                            label,
+                                            state.read(cx).value().start().round() as u8,
+                                            self.render_percent_slider_track(
+                                                state,
+                                                crate::i18n::text(accessibility),
+                                                effects_disabled,
+                                                cx,
+                                            ),
+                                        )
+                                    },
+                                ),
                             ),
-                        ))
-                        .child(form_field(
-                            crate::tr!("theme_editor.wallpaper_transparency"),
-                            self.render_percent_slider(
-                                &self.effect_sliders[1],
-                                crate::tr!("theme_controls.wallpaper_reveal_0_to_100"),
-                                effects_disabled,
-                                cx,
-                            ),
-                        ))
+                        )
                         .children(supports_audio.then(|| {
                             form_field(
                                 crate::tr!("media.video_muted"),
@@ -1200,39 +1235,47 @@ impl ThemeEditor {
             .items_center()
             .gap_3()
             .child(
-                div()
+                self.render_percent_slider_track(state, label, disabled, cx)
                     .flex_1()
-                    .min_w_0()
-                    .capture_any_mouse_down(cx.listener(
-                        move |this, event: &MouseDownEvent, _, _| {
-                            if !disabled && event.button == MouseButton::Left {
-                                this.dragging_slider = true;
-                            }
-                        },
-                    ))
-                    .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
-                        if event.button == MouseButton::Left {
-                            this.dragging_slider = false;
-                        }
-                    }))
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.dragging_slider = false;
-                        }),
-                    )
-                    .child(
-                        Slider::new(state)
-                            .w_full()
-                            .accessibility_label(label)
-                            .disabled(disabled),
-                    ),
+                    .min_w_0(),
             )
             .child(
                 div()
                     .w_12()
                     .text_right()
                     .child(format!("{:.0}%", state.read(cx).value().start())),
+            )
+    }
+
+    fn render_percent_slider_track(
+        &self,
+        state: &Entity<SliderState>,
+        label: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                if !disabled && event.button == MouseButton::Left {
+                    this.dragging_slider = true;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.dragging_slider = false;
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragging_slider = false;
+                }),
+            )
+            .child(
+                Slider::new(state)
+                    .w_full()
+                    .accessibility_label(label)
+                    .disabled(disabled),
             )
     }
 

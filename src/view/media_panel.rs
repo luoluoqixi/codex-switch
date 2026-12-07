@@ -1244,7 +1244,11 @@ impl Switcher {
             })
     }
 
-    pub(super) fn render_media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_media_panel(
+        &self,
+        inline_effects: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let media = &self.theme_ui.media;
         let mode = media.mode;
         let disabled = self.operation_pending() || media.busy;
@@ -1674,28 +1678,15 @@ impl Switcher {
                             || can_apply
                             || self.themes.web_active())
                         .then(|| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_4()
-                                .child(self.render_effect_slider(
-                                    false,
-                                    disabled
-                                        || (self.themes.image.is_none()
-                                            && self.themes.video.is_none()
-                                            && !self.themes.web_active())
-                                        || !self.theme_ui.synced,
-                                    cx,
-                                ))
-                                .child(self.render_effect_slider(
-                                    true,
-                                    disabled
-                                        || (self.themes.image.is_none()
-                                            && self.themes.video.is_none()
-                                            && !self.themes.web_active())
-                                        || !self.theme_ui.synced,
-                                    cx,
-                                ))
+                            self.render_effect_sliders(
+                                inline_effects,
+                                disabled
+                                    || (self.themes.image.is_none()
+                                        && self.themes.video.is_none()
+                                        && !self.themes.web_active())
+                                    || !self.theme_ui.synced,
+                                cx,
+                            )
                         }),
                     ),
             )

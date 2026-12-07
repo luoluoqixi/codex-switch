@@ -516,6 +516,9 @@
     const panelAlpha = userAlpha ?? explicitAlpha("panel") ?? 0.70;
     const backgroundAlpha = userAlpha ?? explicitAlpha("background") ?? panelAlpha;
     const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
+    const composerAlpha = (value, fallback) => String((100 - (validPercent(value) ? value : fallback)) / 100);
+    setStyleProperty(root, "--ds-composer-alpha", composerAlpha(THEME.composerTransparency, 90));
+    setStyleProperty(root, "--ds-composer-occluded-alpha", composerAlpha(THEME.composerOccludedTransparency, 20));
     if (userAlpha !== null) setStyleProperty(root, "--ds-user-surface-alpha", String(userAlpha));
     else root.style.removeProperty("--ds-user-surface-alpha");
     const uploadAlphas = {
@@ -957,13 +960,18 @@
       !media.error && !media.ended && Number(media.readyState) >= 2;
   };
 
+  const validPercent = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
   const updateEffects = (effects) => {
     const state = window[STATE_KEY];
     if (window[DISABLED_KEY] || state?.installToken !== installToken ||
         effects?.generation !== state.revision ||
-        !Number.isFinite(effects.userTransparency) || effects.userTransparency < 0 || effects.userTransparency > 100 ||
+        !validPercent(effects.userTransparency) ||
+        (effects.composerTransparency !== undefined && !validPercent(effects.composerTransparency)) ||
+        (effects.composerOccludedTransparency !== undefined && !validPercent(effects.composerOccludedTransparency)) ||
         !Number.isFinite(effects.opacity) || effects.opacity < 0 || effects.opacity > 1) return false;
     THEME.userTransparency = effects.userTransparency;
+    THEME.composerTransparency = effects.composerTransparency ?? THEME.composerTransparency;
+    THEME.composerOccludedTransparency = effects.composerOccludedTransparency ?? THEME.composerOccludedTransparency;
     videoConfig.wallpaperReveal = effects.opacity;
     state.config.wallpaperReveal = effects.opacity;
     ensure({ root: true });
@@ -1694,6 +1702,80 @@
   const partNodes = new Set();
   const composerBorderRestores = new Map();
   const selectorNodes = (key) => queryAll(selectorByKey.get(key)?.selector);
+  const COMPOSER_SCROLLED_UP = "data-dream-composer-scrolled-up";
+  const THREAD_COMPOSER = '[data-thread-scroll-footer], [data-composer-placement="thread"]';
+  const composerScrollers = new Map();
+  let observedScrollSizes = new Set();
+  let composerFrame = null;
+  const queueComposerScrollState = () => {
+    if (composerFrame !== null || !composerScrollers.size) return;
+    composerFrame = window.requestAnimationFrame(() => {
+      composerFrame = null;
+      const scrolledUp = new Map();
+      for (const [surface, scroller] of composerScrollers) {
+        if (!scrolledUp.has(scroller)) {
+          const { scrollHeight, clientHeight, scrollTop } = scroller;
+          // scrollTop can be fractional while the heights are rounded.
+          scrolledUp.set(scroller, clientHeight > 0 && scrollHeight - clientHeight - Math.max(0, scrollTop) > 1);
+        }
+      }
+      for (const [surface, scroller] of composerScrollers) {
+        surface.toggleAttribute(COMPOSER_SCROLLED_UP, scrolledUp.get(scroller));
+      }
+    });
+  };
+  const composerResize = typeof ResizeObserver === "function"
+    ? new ResizeObserver(queueComposerScrollState) : null;
+  const composerScroll = ({ target }) => {
+    for (const scroller of composerScrollers.values()) {
+      if (target === scroller) {
+        queueComposerScrollState();
+        return;
+      }
+    }
+  };
+  const refreshComposerScrollState = (composers) => {
+    const scrollers = new Set(selectorNodes("thread-surface"));
+    const nativeSurface = selectorByKey.get("composer-native-surface").selector;
+    const next = new Map();
+    for (const composer of composers) {
+      if (!composer.closest(THREAD_COMPOSER)) continue;
+      let scroller = composer.closest(selectorByKey.get("thread-surface").selector);
+      // Some compact layouts place the footer just outside the scroll host.
+      for (let parent = composer.parentElement; !scroller && parent && parent !== document.body; parent = parent.parentElement) {
+        const matches = [...scrollers].filter((node) => parent.contains(node));
+        if (matches.length === 1) scroller = matches[0];
+        else if (matches.length > 1) break;
+      }
+      if (!scrollers.has(scroller)) continue;
+      const surface = UI_MODE === "full" || composer.matches(nativeSurface) ? composer
+        : composer.querySelector(':scope > :is([data-composer-body], [class*="ComposerLayoutBody"])') ?? composer;
+      next.set(surface, scroller);
+    }
+    for (const surface of composerScrollers.keys()) {
+      if (!next.has(surface)) {
+        composerScrollers.delete(surface);
+        surface.removeAttribute(COMPOSER_SCROLLED_UP);
+      }
+    }
+    for (const [surface, scroller] of next) composerScrollers.set(surface, scroller);
+    const sizes = new Set();
+    for (const scroller of new Set(next.values())) {
+      sizes.add(scroller);
+      const content = scroller.querySelector('[data-thread-user-message-navigation-content]');
+      if (content) sizes.add(content);
+    }
+    for (const node of observedScrollSizes) {
+      if (!sizes.has(node)) composerResize?.unobserve(node);
+    }
+    for (const node of sizes) {
+      if (!observedScrollSizes.has(node)) composerResize?.observe(node);
+    }
+    observedScrollSizes = sizes;
+    queueComposerScrollState();
+  };
+  document.addEventListener("scroll", composerScroll, { capture: true, passive: true });
+  window.addEventListener("resize", queueComposerScrollState, { passive: true });
   const genericNodes = (selector) => queryAll(selector)
     .filter((node) => node && typeof node.setAttribute === "function");
   const genericInputNodes = () => genericNodes(
@@ -1839,6 +1921,7 @@
       partNodes.add(node);
     }
     refreshComposerBorders(composerNodes);
+    refreshComposerScrollState(composerNodes);
   };
 
   const predicateNodes = CSS_PREDICATES.map(() => new Set());
@@ -1971,6 +2054,11 @@
     }
     removeParts();
     removePredicates();
+    refreshComposerScrollState([]);
+    composerResize?.disconnect();
+    document.removeEventListener("scroll", composerScroll, true);
+    window.removeEventListener("resize", queueComposerScrollState);
+    if (composerFrame !== null) window.cancelAnimationFrame(composerFrame);
     state?.rootObserver?.disconnect();
     state?.partObserver?.disconnect();
     if (bodyReadyHandler && typeof document.removeEventListener === "function") {

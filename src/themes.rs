@@ -215,6 +215,7 @@ pub(crate) struct ThemeSnapshot {
     pub selected: Option<String>,
     pub transparency: u8,
     pub wallpaper_reveal: u8,
+    pub composer: ComposerTransparency,
     pub full_ui: bool,
     pub global_muted: bool,
     pub video_muted: bool,
@@ -232,6 +233,7 @@ impl Default for ThemeSnapshot {
             selected: None,
             transparency: 30,
             wallpaper_reveal: 100,
+            composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
             video_muted: true,
@@ -267,9 +269,31 @@ impl ThemeSnapshot {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ComposerTransparency {
+    pub normal: u8,
+    pub occluded: u8,
+}
+
+impl Default for ComposerTransparency {
+    fn default() -> Self {
+        Self {
+            normal: 90,
+            occluded: 20,
+        }
+    }
+}
+
+impl ComposerTransparency {
+    fn is_valid(self) -> bool {
+        self.normal <= 100 && self.occluded <= 100
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Effects {
     transparency: u8,
     wallpaper_reveal: u8,
+    composer: ComposerTransparency,
     full_ui: bool,
     global_muted: bool,
     video_muted: bool,
@@ -282,6 +306,7 @@ impl Default for Effects {
         Self {
             transparency: 30,
             wallpaper_reveal: 100,
+            composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
             video_muted: true,
@@ -306,6 +331,12 @@ impl Effects {
                 transparency: percent(get("panelTransparency")).unwrap_or(defaults.transparency),
                 wallpaper_reveal: percent(get("wallpaperReveal"))
                     .unwrap_or(defaults.wallpaper_reveal),
+                composer: ComposerTransparency {
+                    normal: percent(get("composerTransparency"))
+                        .unwrap_or(defaults.composer.normal),
+                    occluded: percent(get("composerOccludedTransparency"))
+                        .unwrap_or(defaults.composer.occluded),
+                },
                 full_ui: get("fullUi").as_bool().unwrap_or(defaults.full_ui),
                 global_muted: get("globalMuted")
                     .as_bool()
@@ -334,6 +365,8 @@ impl Effects {
         json!({
             "panelTransparency": self.transparency,
             "wallpaperReveal": self.wallpaper_reveal,
+            "composerTransparency": self.composer.normal,
+            "composerOccludedTransparency": self.composer.occluded,
             "fullUi": self.full_ui,
             "globalMuted": self.global_muted,
             "videoMuted": self.video_muted,
@@ -528,6 +561,7 @@ impl ThemeService {
                 .clone(),
             transparency: library.effects.transparency,
             wallpaper_reveal: library.effects.wallpaper_reveal,
+            composer: library.effects.composer,
             selected: library.selected.clone(),
             full_ui: library.full_ui()?,
             global_muted: library.effects.global_muted,
@@ -582,14 +616,27 @@ impl ThemeService {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_effects(
         &self,
         value: u8,
         wallpaper_reveal: u8,
         full_ui: bool,
     ) -> Result<String> {
+        self.set_theme_effects(value, wallpaper_reveal, None, full_ui)
+    }
+
+    pub(crate) fn set_theme_effects(
+        &self,
+        value: u8,
+        wallpaper_reveal: u8,
+        composer: Option<ComposerTransparency>,
+        full_ui: bool,
+    ) -> Result<String> {
         ensure!(
-            value <= 100 && wallpaper_reveal <= 100,
+            value <= 100
+                && wallpaper_reveal <= 100
+                && composer.is_none_or(ComposerTransparency::is_valid),
             crate::tr!("themes.transparency_must_be_between_0_and_100")
         );
         let mut library = self
@@ -609,6 +656,7 @@ impl ThemeService {
         let effects = Effects {
             transparency: value,
             wallpaper_reveal,
+            composer: composer.unwrap_or(library.effects.composer),
             full_ui: if media_key.is_some() {
                 library.effects.full_ui
             } else {
