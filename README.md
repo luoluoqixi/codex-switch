@@ -4,7 +4,7 @@
 
 基于 Rust 和 GPUI Kit 的本地 Codex 配置与背景管理工具，支持 Windows 和 macOS。可备份并切换账号、供应商和模型配置，也可应用主题包、图片、视频及受支持的 Wallpaper Engine 壁纸。
 
-<img src="./docs/profiles-zh.png" alt="配置切换页，展示三条隔离的演示配置" width="1000" />
+<img src="./docs/profiles-zh.jpg" alt="配置切换页，展示三条隔离的演示配置" width="1000" />
 
 ## 下载与开始使用
 
@@ -61,12 +61,12 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 | 视频库 | MP4、WebM、MKV、MOV、M4V、AVI；实际播放取决于 Codex 解码器 | 应用、调整画面、编辑样式、静音、打开目录、多选删除源文件 |
 | Wallpaper Engine | 读取 Steam 创意工坊项目，macOS 还可读取 Wallpaper Machine 主题库；Windows 和 macOS 均支持 Video、Web 和 Scene | 按类型筛选、应用、调整画面、编辑样式、打开目录；不提供删除或多选 |
 
-<img src="./docs/themes-zh.png" alt="主题库宫格视图与背景效果控件" width="1000" />
+<img src="./docs/themes-zh.jpg" alt="主题库宫格视图与背景效果控件" width="1000" />
 
 <details>
 <summary>查看 Wallpaper Engine 库截图</summary>
 
-<img src="./docs/wallpaper-engine-zh.png" alt="Wallpaper Engine 库宫格视图与类型筛选" width="1000" />
+<img src="./docs/wallpaper-engine-zh.jpg" alt="Wallpaper Engine 库宫格视图与类型筛选" width="1000" />
 
 </details>
 

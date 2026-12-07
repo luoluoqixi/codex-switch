@@ -4,7 +4,7 @@
 
 A local Codex configuration and background manager built with Rust and GPUI Kit for Windows and macOS. Back up and switch accounts, providers, and models, or customize Codex with theme packs, images, videos, and supported Wallpaper Engine projects.
 
-<img src="./docs/profiles-en.png" alt="Profiles with three isolated demo configurations" width="1000" />
+<img src="./docs/profiles-en.jpg" alt="Profiles with three isolated demo configurations" width="1000" />
 
 ## Download and get started
 
@@ -61,12 +61,12 @@ The theme page contains four libraries:
 | Videos | MP4, WebM, MKV, MOV, M4V, AVI; playback depends on Codex codecs | Apply, adjust framing, edit style, mute, open folder, batch delete source files |
 | Wallpaper Engine | Existing Steam Workshop projects and Wallpaper Machine libraries on macOS; supports Video, Web, and Scene on Windows and macOS | Filter by type, apply, adjust framing, edit style, open folder; no deletion or multi-select |
 
-<img src="./docs/themes-en.png" alt="Theme library grid and background effect controls" width="1000" />
+<img src="./docs/themes-en.jpg" alt="Theme library grid and background effect controls" width="1000" />
 
 <details>
 <summary>View the Wallpaper Engine library</summary>
 
-<img src="./docs/wallpaper-engine-en.png" alt="Wallpaper Engine grid and type filter" width="1000" />
+<img src="./docs/wallpaper-engine-en.jpg" alt="Wallpaper Engine grid and type filter" width="1000" />
 
 </details>
 
