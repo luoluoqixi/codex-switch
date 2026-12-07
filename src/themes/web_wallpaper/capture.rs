@@ -24,10 +24,12 @@ use windows::{
 };
 
 mod interaction;
+mod preview;
 mod webwallgl;
 use super::Audio;
 use crate::themes::quality::CaptureQuality;
 use interaction::{AudioOutput, Pointer};
+pub(crate) use preview::open as open_preview;
 
 const HOST: &str = "wallpaper.test";
 // Keep in sync with the DreamSkin frame receiver.
@@ -397,7 +399,7 @@ fn run(
     };
     core.cast::<ICoreWebView2_22>()
         .context(super::WebView2Initialization)?;
-    configure(&env, &core, project, player.as_ref())?;
+    configure(&env, &core, project, player.as_ref(), false)?;
     let mut audio_output = AudioOutput::new(&env, &core)?;
     let mut pointer = Pointer::default();
     let url = match &player {
@@ -540,7 +542,7 @@ fn allowed_host(uri: &str, host: &str) -> bool {
     })
 }
 
-fn project_url(relative: &Path) -> Result<reqwest::Url> {
+pub(super) fn project_url(relative: &Path) -> Result<reqwest::Url> {
     let mut url = reqwest::Url::parse("https://wallpaper.test/")?;
     {
         let mut parts = url
@@ -582,6 +584,7 @@ fn configure(
     core: &ICoreWebView2,
     project: &Path,
     player: Option<&webwallgl::Player>,
+    preview: bool,
 ) -> Result<()> {
     let mut token = 0;
     let has_player = player.is_some();
@@ -636,8 +639,18 @@ fn configure(
             &mut token,
         )?;
         core.add_PermissionRequested(
-            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    args.PermissionKind(&mut kind)?;
+                    if preview && kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+                        let mut uri = PWSTR::null();
+                        args.Uri(&mut uri)?;
+                        let uri = take_pwstr(uri);
+                        if allowed_url(&uri) || allowed_host(&uri, webwallgl::HOST) {
+                            return args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                        }
+                    }
                     args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
                 }
                 Ok(())

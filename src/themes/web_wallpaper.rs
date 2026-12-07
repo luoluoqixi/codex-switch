@@ -173,6 +173,8 @@ pub(super) use capture::{Capture, Renderer};
 mod macos;
 #[cfg(target_os = "macos")]
 pub(super) use macos::{Capture, Renderer};
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod preview;
 
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy, PartialEq, Eq)]

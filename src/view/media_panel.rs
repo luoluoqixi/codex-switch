@@ -955,6 +955,8 @@ impl Switcher {
                 .is_some_and(|e| e.path == path)
         };
         let owner = cx.entity().downgrade();
+        #[cfg(any(windows, target_os = "macos"))]
+        let preview_entry = entry.clone();
         let group = SharedString::from(format!("media-preview:{}", path.display()));
         let card = Button::new(SharedString::from(format!("media:{}", path.display())))
             .ghost()
@@ -1082,6 +1084,24 @@ impl Switcher {
                 cx.notify();
             }))
             .context_menu(move |mut menu: PopupMenu, _, _| {
+                #[cfg(any(windows, target_os = "macos"))]
+                if super::preview_window::media_source(&preview_entry, mode).is_some() {
+                    let owner = owner.clone();
+                    let entry = preview_entry.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(crate::tr!("media.preview"))
+                            .icon(IconName::Eye)
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    if let Some(source) =
+                                        super::preview_window::media_source(&entry, mode)
+                                    {
+                                        this.open_media_preview(&entry.name, source, cx);
+                                    }
+                                });
+                            }),
+                    );
+                }
                 if can_apply || mode == MediaMode::WallpaperEngine {
                     let apply_owner = owner.clone();
                     let apply_path = context_path.clone();
@@ -1545,6 +1565,41 @@ impl Switcher {
                                                 this.activate_media(window, cx)
                                             })),
                                     )
+                                    .children(cfg!(any(windows, target_os = "macos")).then(|| {
+                                        #[cfg(any(windows, target_os = "macos"))]
+                                        return Button::new("preview-selected-media")
+                                            .outline()
+                                            .icon(IconName::Eye)
+                                            .label(crate::tr!("media.preview"))
+                                            .disabled(
+                                                disabled
+                                                    || media.multi_select
+                                                    || media
+                                                        .selected()
+                                                        .and_then(|entry| {
+                                                            super::preview_window::media_source(
+                                                                entry, mode,
+                                                            )
+                                                        })
+                                                        .is_none(),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(entry) = this.theme_ui.media.selected()
+                                                    && let Some(source) =
+                                                        super::preview_window::media_source(
+                                                            entry, mode,
+                                                        )
+                                                {
+                                                    this.open_media_preview(
+                                                        &entry.name.clone(),
+                                                        source,
+                                                        cx,
+                                                    );
+                                                }
+                                            }));
+                                        #[cfg(not(any(windows, target_os = "macos")))]
+                                        unreachable!()
+                                    }))
                                     .children(
                                         media
                                             .selected()

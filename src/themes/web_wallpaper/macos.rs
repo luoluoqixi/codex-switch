@@ -1,4 +1,8 @@
-use super::{Audio, LiveWallpaperKind, stage_player};
+use super::{
+    Audio, LiveWallpaperKind,
+    preview::{Page, Preview},
+    stage_player,
+};
 use crate::themes::quality::CaptureQuality;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -28,6 +32,93 @@ unsafe extern "C" {
     fn codex_wallpaper_configure(handle: *mut c_void, paused: bool, volume: f64);
     fn codex_wallpaper_input(handle: *mut c_void, events: *const c_char);
     fn codex_wallpaper_close(handle: *mut c_void);
+    fn codex_preview_open(
+        title: *const c_char,
+        player: *const c_char,
+        project: *const c_char,
+        url: *const c_char,
+        video: *const c_char,
+        failure: *const c_char,
+        video_failure: *const c_char,
+        context: *mut c_void,
+        closed: extern "C" fn(*mut c_void),
+    ) -> *mut c_void;
+    fn codex_preview_close(handle: *mut c_void);
+}
+
+pub(crate) struct PreviewWindow(NonNull<c_void>);
+
+impl PreviewWindow {
+    pub(crate) fn open(
+        preview: Preview,
+        title: &str,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        let title = CString::new(title.replace('\0', ""))?;
+        let failure = CString::new(crate::tr!("media.preview_failed"))?;
+        let video_failure = CString::new(crate::tr!("media.preview_video_failed"))?;
+        let (player, project, url, video, assets) = match preview {
+            Preview::Page(Page {
+                assets,
+                project,
+                url,
+            }) => (
+                Some(CString::new(assets.path().as_os_str().as_encoded_bytes())?),
+                project
+                    .map(|path| CString::new(path.as_os_str().as_encoded_bytes()))
+                    .transpose()?,
+                Some(CString::new(url.as_str())?),
+                None,
+                Some(assets),
+            ),
+            Preview::NativeVideo(path) => (
+                None,
+                None,
+                None,
+                Some(CString::new(path.as_os_str().as_encoded_bytes())?),
+                None,
+            ),
+        };
+        fn pointer(value: &Option<CString>) -> *const c_char {
+            value
+                .as_ref()
+                .map_or(std::ptr::null(), |value| value.as_ptr())
+        }
+        struct Lifetime {
+            closed: async_channel::Sender<()>,
+            _assets: Option<tempfile::TempDir>,
+        }
+        extern "C" fn closed(context: *mut c_void) {
+            let state = unsafe { Box::from_raw(context.cast::<Lifetime>()) };
+            let _ = state.closed.try_send(());
+        }
+        let (send, receive) = async_channel::bounded(1);
+        let context = Box::into_raw(Box::new(Lifetime {
+            closed: send,
+            _assets: assets,
+        }))
+        .cast();
+        let handle = unsafe {
+            codex_preview_open(
+                title.as_ptr(),
+                pointer(&player),
+                pointer(&project),
+                pointer(&url),
+                pointer(&video),
+                failure.as_ptr(),
+                video_failure.as_ptr(),
+                context,
+                closed,
+            )
+        };
+        let handle = NonNull::new(handle).context("Could not initialize the preview window")?;
+        Ok((Self(handle), receive))
+    }
+}
+
+impl Drop for PreviewWindow {
+    fn drop(&mut self) {
+        unsafe { codex_preview_close(self.0.as_ptr()) };
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

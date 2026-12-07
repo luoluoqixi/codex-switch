@@ -343,6 +343,8 @@ mod tests {
                                 selected: Some(names[1].into()),
                                 profile_order: ProfileOrder::default(),
                                 auxiliary_windows: Vec::new(),
+                                #[cfg(any(windows, target_os = "macos"))]
+                                preview: Default::default(),
                                 app_statuses: Vec::new(),
                                 app_error: String::new(),
                                 checking_apps: false,

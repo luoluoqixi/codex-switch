@@ -1,4 +1,11 @@
 {
+  "media.preview": "Preview…",
+  "media.preview_title": "Preview: {name}",
+  "media.preview_failed": "Could not open this preview.",
+  "media.preview_video_failed": "Could not play this video. The format or codec may be unsupported.",
+  "media.preview_unmute": "Unmute",
+  "media.preview_fullscreen": "Full screen",
+  "media.preview_exit_fullscreen": "Exit full screen",
   "media.pause_playback": "Pause playback",
   "media.resume_playback": "Resume playback",
   "media.previous_wallpaper": "Previous wallpaper",
@@ -599,7 +606,7 @@
   "theme_controls.100_original_wallpaper": "100% · Original wallpaper",
   "view.profiles_tab": "Profiles",
   "view.set_startup_page": "Set as startup page",
-  "view.themes_tab": "Codex Themes",
+  "view.themes_tab": "Themes",
   "theme_panel.current": "Current theme: {name}",
   "theme_panel.gallery": "Browse gallery",
   "theme_panel.library_folder_btn_label": "Theme folder",
@@ -855,4 +862,3 @@
   "media.drop_images": "Drop PNG / JPG / JPEG / WebP / BMP files into the list to copy to the default image library",
   "media.drop_videos": "Drop MP4 / WebM / MKV / MOV / M4V / AVI files into the list to copy to the default video library"
 }
-

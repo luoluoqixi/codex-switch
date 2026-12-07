@@ -1,4 +1,11 @@
 {
+  "media.preview": "预览…",
+  "media.preview_title": "预览：{name}",
+  "media.preview_failed": "无法打开此预览。",
+  "media.preview_video_failed": "无法播放此视频。可能不支持该格式或编码。",
+  "media.preview_unmute": "取消静音",
+  "media.preview_fullscreen": "全屏",
+  "media.preview_exit_fullscreen": "退出全屏",
   "media.pause_playback": "暂停播放",
   "media.resume_playback": "继续播放",
   "media.previous_wallpaper": "上一个壁纸",
@@ -599,7 +606,7 @@
   "theme_controls.100_original_wallpaper": "100% · 原始壁纸",
   "view.profiles_tab": "配置切换",
   "view.set_startup_page": "设为启动页面",
-  "view.themes_tab": "Codex 主题",
+  "view.themes_tab": "主题",
   "theme_panel.current": "当前主题：{name}",
   "theme_panel.gallery": "浏览主题库",
   "theme_panel.library_folder_btn_label": "主题目录",
@@ -855,4 +862,3 @@
   "media.drop_images": "将 PNG / JPG / JPEG / WebP / BMP 拖入列表，复制到默认图片库",
   "media.drop_videos": "将 MP4 / WebM / MKV / MOV / M4V / AVI 拖入列表，复制到默认视频库"
 }
-

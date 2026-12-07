@@ -1,4 +1,6 @@
 #import <AppKit/AppKit.h>
+#import <AVKit/AVKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #include <fcntl.h>
@@ -7,6 +9,9 @@
 #include <sys/stat.h>
 
 static NSString *const WallpaperScheme = @"codex-wallpaper";
+static NSString *const WallpaperRules = @"[{\"trigger\":{\"url-filter\":\"^https?:\"},\"action\":{\"type\":\"block\"}},"
+    "{\"trigger\":{\"url-filter\":\"^wss?:\"},\"action\":{\"type\":\"block\"}},"
+    "{\"trigger\":{\"url-filter\":\"^file:\"},\"action\":{\"type\":\"block\"}}]";
 typedef void (*WallpaperEvent)(void *, bool, const void *, size_t);
 typedef void (*WallpaperRelease)(void *);
 
@@ -296,11 +301,8 @@ static NSData *encodeSnapshot(CGImageRef image, size_t width, size_t height, dou
 
 - (void)openWithAssets:(CodexWallpaperAssets *)assets url:(NSURL *)url clock:(NSString *)clock {
     // Block network and disk loads in every frame, including imported scripts and styles.
-    NSString *rules = @"[{\"trigger\":{\"url-filter\":\"^https?:\"},\"action\":{\"type\":\"block\"}},"
-        "{\"trigger\":{\"url-filter\":\"^wss?:\"},\"action\":{\"type\":\"block\"}},"
-        "{\"trigger\":{\"url-filter\":\"^file:\"},\"action\":{\"type\":\"block\"}}]";
     [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:@"codex-switch-wallpaper-local-v1"
-        encodedContentRuleList:rules completionHandler:^(WKContentRuleList *list, NSError *error) {
+        encodedContentRuleList:WallpaperRules completionHandler:^(WKContentRuleList *list, NSError *error) {
         if (self.stopped) return;
         if (!list) {
             [self fail:error.localizedDescription ?: @"Could not isolate the wallpaper renderer"];
@@ -453,4 +455,239 @@ void codex_wallpaper_input(void *handle, const char *events) {
 void codex_wallpaper_close(void *handle) {
     CodexWallpaperView *renderer = (__bridge_transfer CodexWallpaperView *)handle;
     dispatch_async(dispatch_get_main_queue(), ^{ [renderer stop]; });
+}
+
+@interface CodexPreviewWebView : WKWebView
+@property(nonatomic) BOOL imagePreview;
+@end
+
+@implementation CodexPreviewWebView
+- (void)magnifyWithEvent:(NSEvent *)event {
+    if (!self.imagePreview) {
+        [super magnifyWithEvent:event];
+        return;
+    }
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!self.isFlipped) point.y = NSHeight(self.bounds) - point.y;
+    [self callAsyncJavaScript:@"window.previewImageMagnify?.(delta, x, y)"
+        arguments:@{@"delta": @(event.magnification), @"x": @(point.x), @"y": @(point.y)}
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+}
+@end
+
+@interface CodexPreview : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property(nonatomic, strong) NSWindow *window;
+@property(nonatomic, strong) WKWebView *web;
+@property(nonatomic, strong) AVPlayer *video;
+@property(nonatomic, strong) id ended;
+@property(nonatomic, strong) id failed;
+@property(nonatomic, strong) id escapeMonitor;
+@property(nonatomic) BOOL changingFullscreen;
+@property(nonatomic, copy) NSString *failure;
+@property(nonatomic, copy) NSString *videoFailure;
+@property(nonatomic) void *context;
+@property(nonatomic) WallpaperRelease closed;
+- (void)stop;
+@end
+
+@implementation CodexPreview
+- (void)showError:(NSString *)message {
+    if (!self.window) return;
+    NSTextField *label = [NSTextField wrappingLabelWithString:message];
+    label.alignment = NSTextAlignmentCenter;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    NSView *body = [NSView new];
+    [body addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.centerYAnchor constraintEqualToAnchor:body.centerYAnchor],
+        [label.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:24],
+        [label.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-24],
+    ]];
+    self.window.contentView = body;
+}
+
+- (void)openVideo:(NSString *)path {
+    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:path]];
+    self.video = [AVPlayer playerWithPlayerItem:item];
+    AVPlayerView *view = [[AVPlayerView alloc] initWithFrame:self.window.contentView.bounds];
+    view.controlsStyle = AVPlayerViewControlsStyleInline;
+    view.player = self.video;
+    self.window.contentView = view;
+    __weak CodexPreview *weak = self;
+    self.ended = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+        object:item queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *notice) {
+        AVPlayer *player = weak.video;
+        [player seekToTime:kCMTimeZero];
+        [player play];
+    }];
+    self.failed = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification
+        object:item queue:[NSOperationQueue mainQueue] usingBlock:^(__unused NSNotification *notice) {
+        [weak showError:weak.videoFailure];
+    }];
+    [self.video play];
+    // Decode and unsupported-format failures can arrive before playback starts.
+    [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew context:NULL];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if ([keyPath isEqualToString:@"status"] && [(AVPlayerItem *)object status] == AVPlayerItemStatusFailed) {
+        __weak CodexPreview *weak = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weak showError:weak.videoFailure]; });
+    }
+}
+
+- (void)openWeb:(NSString *)player project:(NSString *)project url:(NSURL *)url {
+    __weak CodexPreview *weak = self;
+    [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:@"codex-switch-wallpaper-local-v1"
+        encodedContentRuleList:WallpaperRules completionHandler:^(WKContentRuleList *list, NSError *error) {
+        CodexPreview *preview = weak;
+        if (!preview.window) return;
+        if (!list || !player || !url) {
+            [preview showError:preview.failure];
+            return;
+        }
+        CodexWallpaperAssets *assets = [CodexWallpaperAssets new];
+        assets.player = player;
+        assets.project = project;
+        assets.tasks = [NSMutableSet new];
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+        [config setURLSchemeHandler:assets forURLScheme:WallpaperScheme];
+        [config.userContentController addContentRuleList:list];
+        CodexPreviewWebView *web = [[CodexPreviewWebView alloc]
+            initWithFrame:preview.window.contentView.bounds configuration:config];
+        for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+            if ([item.name isEqualToString:@"image"]) web.imagePreview = YES;
+        }
+        [config.userContentController addScriptMessageHandler:preview name:@"previewFullscreen"];
+        preview.web = web;
+        preview.web.navigationDelegate = preview;
+        preview.web.UIDelegate = preview;
+        preview.window.contentView = preview.web;
+        preview.escapeMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            CodexPreview *active = weak;
+            if (active.window && event.window == active.window && event.keyCode == 53
+                && (active.window.styleMask & NSWindowStyleMaskFullScreen)) {
+                if (!active.changingFullscreen) [active.window toggleFullScreen:nil];
+                return nil;
+            }
+            return event;
+        }];
+        [preview.web loadRequest:[NSURLRequest requestWithURL:url]];
+    }];
+}
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    NSURL *url = message.frameInfo.request.URL;
+    if (!self.window || self.changingFullscreen || message.webView != self.web
+        || !message.frameInfo.isMainFrame || ![message.name isEqualToString:@"previewFullscreen"]
+        || !localURL(url, @"player") || ![url.path isEqualToString:@"/preview.html"]
+        || ![message.body isKindOfClass:[NSNumber class]]
+        || ![self.web.URL.absoluteString isEqualToString:url.absoluteString]) return;
+    BOOL fullscreen = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if ([message.body boolValue] != fullscreen) [self.window toggleFullScreen:nil];
+}
+
+- (void)windowWillEnterFullScreen:(NSNotification *)notification { self.changingFullscreen = YES; }
+- (void)windowWillExitFullScreen:(NSNotification *)notification { self.changingFullscreen = YES; }
+- (void)syncFullscreen {
+    self.changingFullscreen = NO;
+    [self.web evaluateJavaScript:(self.window.styleMask & NSWindowStyleMaskFullScreen)
+        ? @"window.previewFullscreenChanged?.(true)" : @"window.previewFullscreenChanged?.(false)"
+        completionHandler:nil];
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)notification { [self syncFullscreen]; }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { [self syncFullscreen]; }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window { [self syncFullscreen]; }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window { [self syncFullscreen]; }
+
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
+    NSURL *url = action.request.URL;
+    BOOL allowed = action.targetFrame.isMainFrame
+        ? localURL(url, @"player") && [url.path isEqualToString:@"/preview.html"]
+        : action.targetFrame && (localURL(url, @"project") || [url.absoluteString isEqualToString:@"about:blank"]
+            || [url.absoluteString hasPrefix:@"blob:codex-wallpaper://player/"]);
+    decision(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+    decisionHandler:(void (^)(WKNavigationResponsePolicy))decision {
+    decision(response.canShowMIMEType ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+
+- (void)webView:(WKWebView *)view requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+    initiatedByFrame:(WKFrameInfo *)frame type:(WKMediaCaptureType)type
+    decisionHandler:(void (^)(WKPermissionDecision))decision API_AVAILABLE(macos(12.0)) {
+    decision(WKPermissionDecisionDeny);
+}
+
+- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code != NSURLErrorCancelled) [self showError:self.failure];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    [self showError:self.failure];
+}
+
+- (void)windowWillClose:(NSNotification *)notification { [self stop]; }
+
+- (void)stop {
+    if (!self.window) return;
+    NSWindow *window = self.window;
+    self.window = nil;
+    window.delegate = nil;
+    window.contentView = nil;
+    if (self.escapeMonitor) [NSEvent removeMonitor:self.escapeMonitor];
+    self.escapeMonitor = nil;
+    [self.web.configuration.userContentController removeScriptMessageHandlerForName:@"previewFullscreen"];
+    [self.web stopLoading];
+    self.web = nil;
+    [self.video pause];
+    [self.video.currentItem removeObserver:self forKeyPath:@"status"];
+    self.video = nil;
+    if (self.ended) [[NSNotificationCenter defaultCenter] removeObserver:self.ended];
+    if (self.failed) [[NSNotificationCenter defaultCenter] removeObserver:self.failed];
+    self.ended = nil;
+    self.failed = nil;
+    [window orderOut:nil];
+    self.closed(self.context);
+}
+@end
+
+void *codex_preview_open(const char *title, const char *player, const char *project, const char *url,
+    const char *video, const char *failure, const char *videoFailure, void *context, WallpaperRelease closed) {
+    CodexPreview *preview = [CodexPreview new];
+    preview.context = context;
+    preview.closed = closed;
+    preview.failure = [NSString stringWithUTF8String:failure];
+    preview.videoFailure = [NSString stringWithUTF8String:videoFailure];
+    NSRect workArea = NSScreen.mainScreen.visibleFrame;
+    NSSize size = NSIsEmptyRect(workArea) ? NSMakeSize(1200, 800)
+        : NSMakeSize(workArea.size.width * 0.8, workArea.size.height * 0.8);
+    preview.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, size.width, size.height)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:NO];
+    preview.window.releasedWhenClosed = NO;
+    preview.window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    preview.window.title = [NSString stringWithUTF8String:title];
+    preview.window.delegate = preview;
+    [preview.window center];
+    [preview.window makeKeyAndOrderFront:nil];
+    if (video) {
+        NSString *path = resolvedPath([NSString stringWithUTF8String:video]);
+        if (path) [preview openVideo:path];
+        else [preview showError:preview.videoFailure];
+    } else {
+        [preview openWeb:resolvedPath([NSString stringWithUTF8String:player])
+            project:project ? resolvedPath([NSString stringWithUTF8String:project]) : nil
+            url:[NSURL URLWithString:[NSString stringWithUTF8String:url]]];
+    }
+    return (__bridge_retained void *)preview;
+}
+
+void codex_preview_close(void *handle) {
+    CodexPreview *preview = (__bridge_transfer CodexPreview *)handle;
+    [preview stop];
 }

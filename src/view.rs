@@ -6,6 +6,8 @@ mod dialogs;
 mod history_window;
 mod media_panel;
 mod new_backup_window;
+#[cfg(any(windows, target_os = "macos"))]
+mod preview_window;
 mod settings_window;
 mod theme_controls;
 mod theme_editor;
@@ -227,6 +229,8 @@ pub(crate) struct Switcher {
     loaded: bool,
     busy: bool,
     video_apply: Option<crate::themes::VideoApply>,
+    #[cfg(any(windows, target_os = "macos"))]
+    preview: preview_window::Session,
     selected: Option<String>,
     profile_order: ProfileOrder,
     auxiliary_windows: Vec<(WindowKind, AnyWindowHandle)>,
@@ -320,6 +324,8 @@ impl Switcher {
             selected: None,
             profile_order: ProfileOrder::default(),
             auxiliary_windows: Vec::new(),
+            #[cfg(any(windows, target_os = "macos"))]
+            preview: Default::default(),
             app_statuses: Vec::new(),
             app_error: String::new(),
             checking_apps: false,

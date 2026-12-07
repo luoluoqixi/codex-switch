@@ -21,6 +21,7 @@ function sceneDisplayAt(project, hour) {
   const { httpSource, mount } = globalThis.WebWallGL;
   globalThis.wallpaperStartResult = { stage: 'Reading project metadata' };
   const params = new URLSearchParams(location.search);
+  const preview = params.has('preview');
   const fps = Number(params.get('fps')) || 30;
   const kind = params.get('kind');
   const entry = new URL(params.get('entry'));
@@ -46,7 +47,8 @@ function sceneDisplayAt(project, hour) {
   const player = await mount(document.getElementById('wallpaper'), {
     source,
     fps,
-    renderDpr: 1,
+    renderDpr: preview ? window.devicePixelRatio || 1 : 1,
+    autoQuality: preview ? false : undefined,
     videoTexScale: Number(params.get('videoScale')) || 0,
     quality: {
       antiAliasing: params.get('aa') ?? undefined,
@@ -60,7 +62,7 @@ function sceneDisplayAt(project, hour) {
     localAssets: 'off',
     audio: null,
     media: null,
-    volume: macos ? 0 : 1,
+    volume: macos && !preview ? 0 : 1,
     properties: display === undefined ? undefined : { display },
   });
   globalThis.wallpaperPlayer = player;
@@ -73,7 +75,7 @@ function sceneDisplayAt(project, hour) {
       player.setProperties({ display });
     }, 30000);
   }
-  if (macos) {
+  if (macos || preview) {
     const sendToWeb = (op, v) => {
       if (kind === 'web') document.querySelector('#wallpaper iframe')?.contentWindow?.postMessage(
         { __we: 1, op, v }, '*');

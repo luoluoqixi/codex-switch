@@ -52,8 +52,37 @@ impl AudioOutput {
     }
 
     fn apply_volume(&self, volume: u8) {
-        let Some(devices) = &self.devices else { return };
         let target = f32::from(volume.min(100)) / 100.;
+        self.visit_sessions(|session| unsafe {
+            if let Ok(volume) = session.cast::<ISimpleAudioVolume>()
+                && volume
+                    .GetMasterVolume()
+                    .is_ok_and(|level| (level - target).abs() > 0.001)
+            {
+                let _ = volume.SetMasterVolume(target, std::ptr::null());
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn audible_peak(&self) -> f32 {
+        use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+        let mut peak = 0.0_f32;
+        self.visit_sessions(|session| unsafe {
+            if let Ok(volume) = session.cast::<ISimpleAudioVolume>()
+                && volume.GetMute().is_ok_and(|muted| !muted.as_bool())
+                && let Ok(level) = volume.GetMasterVolume()
+                && let Ok(meter) = session.cast::<IAudioMeterInformation>()
+                && let Ok(signal) = meter.GetPeakValue()
+            {
+                peak = peak.max(level * signal);
+            }
+        });
+        peak
+    }
+
+    fn visit_sessions(&self, mut visit: impl FnMut(&IAudioSessionControl2)) {
+        let Some(devices) = &self.devices else { return };
         unsafe {
             // The controller owns a unique temporary profile. Ignore shared or
             // unrelated sessions, including the wallpaper host and Codex itself.
@@ -93,14 +122,8 @@ impl AudioOutput {
                     };
                     let mut pid = 0;
                     let status = (control.vtable().GetProcessId)(control.as_raw(), &mut pid);
-                    if status == windows::Win32::Foundation::S_OK
-                        && pids.contains(&pid)
-                        && let Ok(volume) = session.cast::<ISimpleAudioVolume>()
-                        && volume
-                            .GetMasterVolume()
-                            .is_ok_and(|level| (level - target).abs() > 0.001)
-                    {
-                        let _ = volume.SetMasterVolume(target, std::ptr::null());
+                    if status == windows::Win32::Foundation::S_OK && pids.contains(&pid) {
+                        visit(&control);
                     }
                 }
             }

@@ -21,6 +21,8 @@ pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use web_wallpaper::live_selection_id;
 pub(crate) use web_wallpaper::live_wallpaper_selection;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use web_wallpaper::preview as media_preview;
 pub(crate) use web_wallpaper::{WEBVIEW2_DOWNLOAD, WebView2Initialization};
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;

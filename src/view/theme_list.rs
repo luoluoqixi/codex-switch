@@ -782,6 +782,29 @@ impl Switcher {
                                 this.switch_selected_theme(window, cx)
                             })),
                     )
+                    .children(cfg!(any(windows, target_os = "macos")).then(|| {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        return Button::new("preview-selected-theme")
+                            .outline()
+                            .icon(IconName::Eye)
+                            .label(crate::tr!("media.preview"))
+                            .disabled(
+                                disabled
+                                    || self.theme_ui.multi_select
+                                    || self
+                                        .selected_theme()
+                                        .is_none_or(|theme| theme.preview.is_none()),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(theme) = this.selected_theme()
+                                    && let Some(source) = super::preview_window::theme_source(theme)
+                                {
+                                    this.open_media_preview(&theme.name.clone(), source, cx);
+                                }
+                            }));
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        unreachable!()
+                    }))
                     .child(
                         Button::new("edit-selected-theme")
                             .outline()
@@ -953,6 +976,33 @@ fn theme_context_menu(
         };
         let disabled = !owner.read(cx).loaded || owner.read(cx).operation_pending();
         let active = owner.read(cx).themes.selected.as_ref() == Some(&key);
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(theme) = owner
+            .read(cx)
+            .themes
+            .themes
+            .iter()
+            .find(|theme| theme.id == key)
+            && theme.preview.is_some()
+        {
+            let owner = view.clone();
+            let id = key.clone();
+            menu = menu.item(
+                PopupMenuItem::new(crate::tr!("media.preview"))
+                    .icon(IconName::Eye)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            if let Some(theme) =
+                                this.themes.themes.iter().find(|theme| theme.id == id)
+                                && let Some(source) = super::preview_window::theme_source(theme)
+                            {
+                                this.open_media_preview(&theme.name.clone(), source, cx);
+                            }
+                        });
+                    }),
+            );
+        }
         for (label, icon, command) in [
             (
                 crate::tr!("theme_panel.switch"),
