@@ -737,6 +737,24 @@ impl Switcher {
                             })),
                     )
                     .child(
+                        Button::new("edit-selected-theme")
+                            .outline()
+                            .icon(IconName::FilePen)
+                            .label(crate::tr!("theme_panel.edit"))
+                            .disabled(
+                                disabled
+                                    || self.theme_ui.multi_select
+                                    || self.selected_theme().is_none(),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(id) =
+                                    this.selected_theme().map(|theme| theme.id.clone())
+                                {
+                                    this.edit_theme(id, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
                         Button::new("disable-theme")
                             .outline()
                             .label(crate::tr!("shell.theme_off"))

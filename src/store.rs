@@ -795,6 +795,21 @@ impl Store {
         Ok(self.settings()?.startup_page)
     }
 
+    pub(crate) fn save_startup_page(&self, page: StartupPage) -> Result<()> {
+        let _lock = self.lock()?;
+        let path = self.backups().join("settings.json");
+        let mut value = read_optional(&path)?
+            .map(|bytes| serde_json::from_slice::<Value>(&bytes))
+            .transpose()
+            .context(crate::tr!("store.invalid_global_settings_format"))?
+            .unwrap_or_else(|| json!({}));
+        let object = value
+            .as_object_mut()
+            .context(crate::tr!("store.invalid_global_settings_format"))?;
+        object.insert("startupPage".into(), json!(page.code()));
+        replace_all(vec![(path, serde_json::to_vec_pretty(&value)?)], |_| Ok(()))
+    }
+
     pub fn save_settings(&self, settings: &Settings) -> Result<String> {
         anyhow::ensure!(
             (1..=1000).contains(&settings.max_versions),
@@ -1521,6 +1536,22 @@ mod tests {
             assert!(loaded.launch_hidden_to_tray);
             assert_eq!(loaded.max_versions, settings.max_versions);
         }
+    }
+
+    #[test]
+    fn startup_page_shortcut_changes_only_that_setting() {
+        let (_directory, store) = fixture();
+        fs::create_dir_all(store.backups()).unwrap();
+        let path = store.backups().join("settings.json");
+        let mut settings = json!({"maxVersions": 12, "unknown": {"preserve": true}});
+        fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+        store.save_startup_page(StartupPage::Themes).unwrap();
+        assert_eq!(store.startup_page().unwrap(), StartupPage::Themes);
+        settings["startupPage"] = json!(StartupPage::Themes.code());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+            settings
+        );
     }
 
     #[test]

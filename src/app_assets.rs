@@ -14,6 +14,10 @@ assets::icon_assets!(
         LayoutGrid,
         LocateFixed,
         List,
+        CircleQuestionMark,
+        SkipBack,
+        SkipForward,
+        Undo2,
         SlidersHorizontal,
         Trash,
         RotateCcw,
@@ -66,7 +70,15 @@ mod tests {
 
     #[test]
     fn extra_icons_are_bundled() {
-        for icon in [IconName::LocateFixed, IconName::RotateCcw, IconName::X] {
+        for icon in [
+            IconName::LocateFixed,
+            IconName::RotateCcw,
+            IconName::X,
+            IconName::CircleQuestionMark,
+            IconName::SkipBack,
+            IconName::SkipForward,
+            IconName::Undo2,
+        ] {
             let bytes = AppAssets.load(icon.path().as_ref()).unwrap().unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
         }

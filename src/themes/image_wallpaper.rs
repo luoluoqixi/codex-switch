@@ -3,7 +3,7 @@ use crate::media_library::Framing;
 
 pub(super) struct ImageWallpaper {
     pub path: PathBuf,
-    framing: Framing,
+    pub(super) framing: Framing,
 }
 impl ImageWallpaper {
     pub(super) fn from_saved(saved: &Value) -> Option<Self> {

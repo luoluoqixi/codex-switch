@@ -104,7 +104,7 @@ pub(super) fn build_with_effects(theme_dir: &Path, effects: super::Effects) -> R
             "payload.theme_transparency_must_be_between_0_and_100"
         ));
     }
-    build_source(theme_dir, read_theme(theme_dir)?, effects, None, None)
+    build_payload(theme_dir, read_theme(theme_dir)?, effects, None, None)
 }
 
 /// Media items have no theme folder. Their optional style is a stored
@@ -173,7 +173,7 @@ pub(super) fn build_image(
         "Image exceeds 64 megapixels"
     );
     // The same bytes are decoded by the renderer preflight before replacing a working background.
-    build_source(
+    build_media_source(
         path.parent().context("Missing image directory")?,
         merge_style(
             &json!({
@@ -202,16 +202,17 @@ pub(super) fn styled_effects(
 
 pub(super) fn build_video(
     path: &Path,
+    id: &str,
     framing: crate::media_library::Framing,
     effects: super::Effects,
     style: Option<&crate::media_library::MediaStyle>,
 ) -> Result<String> {
     let source = super::video_transfer::VideoSource::new(path)?;
-    let script = build_source(
+    let script = build_media_source(
         path.parent().context("Missing video directory")?,
         merge_style(
             &json!({
-                "id": format!("video:{}", path.display()),
+                "id": id,
                 "name": path.file_stem().unwrap_or_default().to_string_lossy(),
                 "image": transparent_art()?,
                 "appearance": "auto", "wallpaperFraming": framing.json(),
@@ -237,14 +238,21 @@ pub(super) fn transparent_art() -> Result<String> {
     ))
 }
 
-pub(super) fn build_source(
+pub(super) fn build_media_source(
     theme_dir: &Path,
     theme: Value,
     effects: super::Effects,
     image_bytes: Option<&[u8]>,
     css: Option<&str>,
 ) -> Result<String> {
-    build_payload(theme_dir, theme, effects, image_bytes, css)
+    // Media styles belong to the selected item, never to an adjacent theme.css.
+    build_payload(
+        theme_dir,
+        theme,
+        effects,
+        image_bytes,
+        Some(css.unwrap_or_default()),
+    )
 }
 
 pub(super) fn build_edited(
@@ -348,6 +356,7 @@ fn build_payload(
     } else {
         Ok(String::new())
     } {
+        Ok(source) if source.trim().is_empty() => BASE_CSS.to_owned(),
         Ok(source) => format!("{BASE_CSS}\n{}", compile_css(&source)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BASE_CSS.to_owned(),
         Err(error) => {
@@ -1198,8 +1207,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_media_sheet_compiles_with_theme_variables() {
-        let css = compile_css(super::super::editor::DEFAULT_MEDIA_CSS).unwrap();
+    fn the_css_help_example_compiles_with_theme_variables() {
+        let css =
+            compile_css(include_str!("../../assets/dreamskin/theme-css-example.css")).unwrap();
         assert!(css.contains("background-color: var(--ds-theme-color-panel) !important;"));
         assert!(css.contains("border-color: var(--ds-theme-color-accent) !important;"));
     }

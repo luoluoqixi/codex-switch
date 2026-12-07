@@ -843,6 +843,15 @@ export async function runRendererRuntimeTest(assetRoot) {
     "Popup overlap blur must require uploaded alpha so legacy themes retain their rendering");
   assert.doesNotMatch(popupBlur[2], /(?:background(?:-color)?|opacity|--ds-upload-[\w-]+)\s*:/,
     "Popup readability must not replace uploaded alpha with an opaque background");
+  const anchorCard = /(?:\[data-anchor-positioning\]|__DREAM_SELECTOR_OVERLAY_ANCHOR_CARD__)/;
+  assert.ok(popupRules.some(([, selector, block]) => selector.includes('[data-ds-part="dialog"]')
+    && selector.includes(':has(> ') && anchorCard.test(selector)
+    && /backdrop-filter:\s*none\s*!important/.test(block)),
+  "Keep the native anchor host from becoming the fixed preview's containing block");
+  assert.ok(popupRules.some(([, selector, block]) => selector.includes('[data-ds-part="dialog"]')
+    && !selector.includes(':has(') && anchorCard.test(selector)
+    && /backdrop-filter:\s*blur\(24px\)\s*!important/.test(block)),
+  "Keep the blur on the painted anchored card");
   const popupText = popupRules.find((rule) => rule[1].includes('[data-composer-overlay-floating-ui="true"]')
     && rule[1].includes('[data-dream-upload-alpha="true"]')
     && /--color-codex-description:\s*var\(--ds-text\)/.test(rule[2]));
@@ -1249,6 +1258,26 @@ export async function runRendererRuntimeTest(assetRoot) {
   }
   framed.window.__CODEX_DREAM_SKIN_STATE__.cleanup();
   assert.equal(framed.rootStyle.values.has("--dream-wallpaper-zoom"), false);
+  const fullFrame = makeFixture({ nativeAppearance: "dark" });
+  vm.runInNewContext(fullFrame.payloadFor({
+    ui: "full", art: { focusX: 0.25, focusY: 0.75 },
+    wallpaperFraming: { mode: "contain", flipHorizontal: true },
+  }), fullFrame.context);
+  assert.equal(fullFrame.attrs.get("data-dream-wallpaper-flip"), "image");
+  assert.equal(fullFrame.rootStyle.values.get("--dream-wallpaper-position"), "75% 75%");
+  assert.equal(fullFrame.rootStyle.values.get("--dream-skin-art"), "none");
+  assert.ok(fullFrame.rootStyle.values.get("--dream-wallpaper-mirror-art").startsWith("url("));
+  fullFrame.window.__CODEX_DREAM_SKIN_STATE__.cleanup();
+  const liveStyle = makeFixture({ nativeAppearance: "dark" });
+  vm.runInNewContext(liveStyle.payloadFor({ ui: "full", media: { type: "web-frames" } }), liveStyle.context);
+  const live = liveStyle.window.__CODEX_DREAM_SKIN_STATE__;
+  assert.equal(live.setPlaybackPaused({ revision: live.revision, identity: live.themeId, paused: true }), true);
+  assert.equal(live.updateWebFraming({ id: live.themeId, ui: "full", appearance: "light",
+    art: { safeArea: "right", taskMode: "banner" }, media: { type: "web-frames", opacity: 1 } }, "style-edit"), true);
+  assert.equal(liveStyle.attrs.get("data-dream-shell"), "light");
+  assert.equal(liveStyle.attrs.get("data-dream-art-safe"), "right");
+  assert.equal(live.wallpaperPlayback().paused, true);
+  live.cleanup();
   assert.equal(wallpaperState.ui, "wallpaper-only");
   assert.equal(wallpaper.attrs.get("data-dream-skin"), "active");
   for (const variable of [

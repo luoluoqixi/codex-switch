@@ -1,5 +1,6 @@
 //! Local theme editing and deletion. These operations never launch ChatGPT.
 use super::*;
+use crate::media_library::Framing;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone)]
@@ -7,35 +8,32 @@ pub(crate) struct ThemeDocument {
     pub id: String,
     pub json: String,
     pub css: Option<String>,
+    pub full_ui: bool,
 }
 
-/// Starting documents for a media item that has no stored style yet: the
-/// palette keys the renderer understands and a short sheet using its variables.
-/// Every other setting is adjusted on the Basic tab or through "Adjust framing".
-pub(crate) const DEFAULT_MEDIA_JSON: &str = r##"{
-  "colors": {
-    "background": "#da98c2",
-    "panel": "#e8d6ec",
-    "panelAlt": "#e9d8e9",
-    "accent": "#3b44c4",
-    "accentAlt": "#40479b",
-    "secondary": "#8d3069",
-    "highlight": "#383e87",
-    "text": "#353361",
-    "muted": "#696869",
-    "line": "#d3d3d3"
-  }
-}"##;
+/// No explicit colors: the renderer derives the entire palette from the art.
+pub(crate) const DEFAULT_MEDIA_JSON: &str = "{}";
 
-pub(crate) const DEFAULT_MEDIA_CSS: &str = r#"[data-ds-part="sidebar"] {
-  background-color: var(--ds-theme-color-panel);
-  border-radius: var(--ds-theme-surface-radius);
-  backdrop-filter: blur(var(--ds-theme-surface-blur));
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditorEffects {
+    pub panel: u8,
+    pub wallpaper: u8,
+    pub volume: u8,
+    pub muted: bool,
+    pub global_muted: bool,
 }
 
-[data-ds-part="composer"]:focus-visible {
-  border-color: var(--ds-theme-color-accent);
-}"#;
+impl From<&ThemeSnapshot> for EditorEffects {
+    fn from(snapshot: &ThemeSnapshot) -> Self {
+        Self {
+            panel: snapshot.transparency,
+            wallpaper: snapshot.wallpaper_reveal,
+            volume: snapshot.video_volume,
+            muted: snapshot.video_muted,
+            global_muted: snapshot.global_muted,
+        }
+    }
+}
 
 /// Resolve a media selection to the preferences key it shares with framing.
 /// Theme folders are absolute paths and never match these prefixes.
@@ -55,7 +53,10 @@ pub(crate) fn media_style_key(id: &str) -> Option<PathBuf> {
 impl ThemeDocument {
     /// Media has no theme folder: its document is a stored style instead.
     pub(crate) fn is_media(&self) -> bool {
-        media_style_key(&self.id).is_some()
+        self.media_path().is_some()
+    }
+    pub(crate) fn media_path(&self) -> Option<PathBuf> {
+        media_style_key(&self.id)
     }
     pub(super) fn build(&self, effects: Effects) -> Result<String> {
         payload::build_edited(
@@ -65,6 +66,13 @@ impl ThemeDocument {
             self.css.as_deref().unwrap_or_default(),
         )
     }
+}
+
+fn media_editor_json(style: Option<&crate::media_library::MediaStyle>) -> Result<String> {
+    Ok(style
+        .map(|style| serde_json::to_string_pretty(&style.json))
+        .transpose()?
+        .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned()))
 }
 
 fn managed_theme(root: &Path, id: &str) -> Result<PathBuf> {
@@ -100,20 +108,13 @@ fn save_media_document(
     original: &ThemeDocument,
     json: &str,
     css: &str,
+    (framing, full_ui): (Option<Framing>, Option<bool>),
 ) -> Result<(Option<ThemeDocument>, String)> {
     let stored = library.media.style(&key)?;
-    let current_json = stored
-        .as_ref()
-        .map(|style| serde_json::to_string_pretty(&style.json))
-        .transpose()?
-        .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned());
+    let current_json = media_editor_json(stored.as_ref())?;
     ensure!(
         current_json == original.json
-            && stored
-                .as_ref()
-                .and_then(|style| style.css.clone())
-                .or_else(|| Some(DEFAULT_MEDIA_CSS.to_owned()))
-                == original.css,
+            && stored.as_ref().and_then(|style| style.css.as_deref()) == original.css.as_deref(),
         crate::tr!("theme_editor.changed_on_disk")
     );
     let mut raw: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))
@@ -125,25 +126,61 @@ fn save_media_document(
             object.remove(key);
         }
     }
-    payload::compile_css(css)?;
-    library.media.save_style(&key, &raw, css)?;
-    let css = css.trim().to_owned();
+    let style_changed = raw != serde_json::from_str::<Value>(&current_json)?
+        || css != original.css.as_deref().unwrap_or_default();
+    let css = if style_changed {
+        let css = css.trim();
+        payload::compile_css(css)?;
+        library.media.save_style(&key, &raw, css)?;
+        css
+    } else {
+        original.css.as_deref().unwrap_or_default()
+    };
+    if let Some(framing) = framing {
+        library.media.save_framing(&key, framing)?;
+    }
+    let mode_changed = full_ui.is_some_and(|value| value != original.full_ui);
+    if let Some(full_ui) = full_ui.filter(|_| mode_changed) {
+        library.media.save_full_ui(&key, full_ui)?;
+    }
     let document = ThemeDocument {
         id: original.id.clone(),
-        json: serde_json::to_string_pretty(&raw)?,
-        css: (!css.is_empty()).then_some(css),
+        json: media_editor_json(library.media.style(&key)?.as_ref())?,
+        css: (!css.is_empty()).then(|| css.to_owned()),
+        full_ui: full_ui.unwrap_or(original.full_ui),
     };
     let active = library
         .media_style_key(library.selected.as_deref())
         .is_some_and(|active| {
             crate::media_library::framing_key(&active) == crate::media_library::framing_key(&key)
         });
-    if active && let Some(id) = library.selected.clone() {
+    if active
+        && (framing.is_some() || mode_changed || (style_changed && document.full_ui))
+        && let Some(id) = library.selected.clone()
+    {
         library.unsaved_theme = None;
+        let active_framing = if let Some(image) = library.image.as_mut() {
+            &mut image.framing
+        } else if let Some(video) = library.video.as_mut() {
+            &mut video.framing
+        } else {
+            &mut library.web_framing
+        };
+        let previous_framing = *active_framing;
+        if let Some(framing) = framing {
+            *active_framing = framing;
+        }
         let result = library
             .build_active(&id, library.effects)
             .and_then(|script| library.activate(id, script));
         if let Err(error) = result {
+            if let Some(image) = library.image.as_mut() {
+                image.framing = previous_framing;
+            } else if let Some(video) = library.video.as_mut() {
+                video.framing = previous_framing;
+            } else {
+                library.web_framing = previous_framing;
+            }
             let message =
                 crate::tr!("theme_editor.saved_apply_failed"; error = format!("{error:#}"));
             library.report(message.clone());
@@ -162,6 +199,71 @@ fn optional_css(path: &Path) -> Result<Option<String>> {
 }
 
 impl ThemeService {
+    /// The editor and main window share these preferences. A stale editor must
+    /// never apply its draft after the active wallpaper changes via the tray.
+    pub(crate) fn save_editor_effects(
+        &self,
+        id: &str,
+        before: EditorEffects,
+        draft: EditorEffects,
+    ) -> Result<()> {
+        let mut library = self
+            .inner
+            .lock()
+            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
+        ensure!(
+            library.selected.as_deref() == Some(id),
+            crate::tr!("theme_editor.active_changed")
+        );
+        ensure!(draft.panel <= 100 && draft.wallpaper <= 100 && draft.volume <= 100);
+        let previous = library.effects;
+        let mut next = previous;
+        if draft.panel != before.panel {
+            next.transparency = draft.panel;
+        }
+        if draft.wallpaper != before.wallpaper {
+            next.wallpaper_reveal = draft.wallpaper;
+        }
+        if draft.volume != before.volume {
+            next.video_volume = draft.volume;
+        }
+        if draft.muted != before.muted {
+            next.video_muted = draft.muted;
+        }
+        if draft.global_muted != before.global_muted {
+            next.global_muted = draft.global_muted;
+        }
+        if previous == next {
+            return Ok(());
+        }
+        let audio_changed = previous.video_volume != next.video_volume
+            || previous.video_muted != next.video_muted
+            || previous.global_muted != next.global_muted;
+        library.effects = next;
+        let result = (|| {
+            if !audio_changed
+                && let Some(worker) = &library.worker
+                && worker
+                    .thread
+                    .as_ref()
+                    .is_some_and(|thread| !thread.is_finished())
+            {
+                library.save()?;
+                if worker.effects(next)?.is_some() {
+                    return Ok(());
+                }
+            }
+            let script = library.build_active(id, next)?;
+            library.activate(id.to_owned(), script).map(|_| ())
+        })();
+        if let Err(error) = result {
+            library.effects = previous;
+            library.save()?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_media(
         &self,
         media: &crate::media_library::MediaLibrary,
@@ -216,14 +318,9 @@ impl ThemeService {
             let style = library.media.style(&key)?;
             return Ok(ThemeDocument {
                 id: id.into(),
-                json: style
-                    .as_ref()
-                    .map(|style| serde_json::to_string_pretty(&style.json))
-                    .transpose()?
-                    .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned()),
-                css: style
-                    .and_then(|style| style.css)
-                    .or_else(|| Some(DEFAULT_MEDIA_CSS.to_owned())),
+                json: media_editor_json(style.as_ref())?,
+                full_ui: style.as_ref().is_some_and(|style| style.full_ui),
+                css: style.and_then(|style| style.css),
             });
         }
         let path = self.theme_path(directory, id)?;
@@ -234,9 +331,11 @@ impl ThemeService {
             id: id.into(),
             json,
             css: optional_css(&path)?,
+            full_ui: library.effects.full_ui,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn save_document(
         &self,
         directory: &str,
@@ -244,12 +343,23 @@ impl ThemeService {
         json: &str,
         css: &str,
     ) -> Result<(Option<ThemeDocument>, String)> {
+        self.save_editor_document(directory, original, json, css, (None, None))
+    }
+
+    pub(crate) fn save_editor_document(
+        &self,
+        directory: &str,
+        original: &ThemeDocument,
+        json: &str,
+        css: &str,
+        media_and_style: (Option<Framing>, Option<bool>),
+    ) -> Result<(Option<ThemeDocument>, String)> {
         let mut library = self
             .inner
             .lock()
             .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
-        if let Some(key) = media_style_key(&original.id) {
-            return save_media_document(&mut library, key, original, json, css);
+        if let Some(key) = original.media_path() {
+            return save_media_document(&mut library, key, original, json, css, media_and_style);
         }
         let path = self.theme_path(directory, &original.id)?;
         ensure!(
@@ -260,6 +370,25 @@ impl ThemeService {
         let mut raw: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))
             .context(crate::tr!("theme_editor.invalid_json"))?;
         ensure!(raw.is_object(), crate::tr!("theme_editor.json_object"));
+        let full_ui = media_and_style.1.unwrap_or(library.effects.full_ui);
+        if raw == serde_json::from_str::<Value>(original.json.trim_start_matches('\u{feff}'))?
+            && css == original.css.as_deref().unwrap_or_default()
+        {
+            let mut document = original.clone();
+            document.full_ui = full_ui;
+            let reverts_preview = library.selected.as_deref() == Some(original.id.as_str())
+                && library
+                    .unsaved_theme
+                    .as_ref()
+                    .is_some_and(|preview| preview.id == original.id);
+            set_package_style_mode(&mut library, full_ui, !reverts_preview)?;
+            if reverts_preview {
+                let script = document.build(library.effects)?;
+                library.activate(original.id.clone(), script)?;
+                library.unsaved_theme = None;
+            }
+            return Ok((Some(document), crate::tr!("theme_editor.saved").into()));
+        }
         ensure!(
             raw["name"]
                 .as_str()
@@ -274,6 +403,7 @@ impl ThemeService {
             id: original.id.clone(),
             json: serde_json::to_string_pretty(&raw)?,
             css: Some(css.to_owned()),
+            full_ui,
         };
         let mut changes = Vec::new();
         if !image.starts_with("data:image/") {
@@ -320,6 +450,7 @@ impl ThemeService {
             id: original.id.clone(),
             json: serde_json::to_string_pretty(&raw)?,
             css: (original.css.is_some() || !css.is_empty()).then(|| css.to_owned()),
+            full_ui,
         };
         changes.push((path.join("theme.json"), document.json.as_bytes().to_vec()));
         if document.css.is_some() {
@@ -346,6 +477,7 @@ impl ThemeService {
                 })
             });
             if permission_denied && library.selected.as_deref() == Some(original.id.as_str()) {
+                set_package_style_mode(&mut library, full_ui, false)?;
                 let script = temporary.build(library.effects)?;
                 let status = library.activate(original.id.clone(), script)?;
                 library.unsaved_theme = Some(temporary);
@@ -356,8 +488,10 @@ impl ThemeService {
             }
             return Err(error);
         }
+        let edited_is_active = library.selected.as_deref() == Some(original.id.as_str());
+        set_package_style_mode(&mut library, full_ui, !edited_is_active)?;
         // A renderer failure must not imply that the successfully saved files were lost.
-        if library.selected.as_deref() == Some(original.id.as_str()) {
+        if edited_is_active {
             library.unsaved_theme = None;
             let result = payload::build_with_effects(&path, library.effects)
                 .and_then(|script| library.activate(original.id.clone(), script));
@@ -369,37 +503,6 @@ impl ThemeService {
             }
         }
         Ok((Some(document), crate::tr!("theme_editor.saved").into()))
-    }
-
-    /// Return a media item to the built-in palette and sheet, forgetting the
-    /// stored style. An active item is reapplied with the defaults.
-    pub(crate) fn reset_media_style(&self, id: &str) -> Result<ThemeDocument> {
-        let key = media_style_key(id).context("Not a media selection")?;
-        let mut library = self
-            .inner
-            .lock()
-            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_update_theme_state")))?;
-        library.media.forget_styles(std::slice::from_ref(&key))?;
-        let active = library
-            .media_style_key(library.selected.as_deref())
-            .is_some_and(|active| {
-                crate::media_library::framing_key(&active)
-                    == crate::media_library::framing_key(&key)
-            });
-        if active && let Some(id) = library.selected.clone() {
-            library.unsaved_theme = None;
-            let result = library
-                .build_active(&id, library.effects)
-                .and_then(|script| library.activate(id, script));
-            if let Err(error) = result {
-                library.report(format!("{error:#}"));
-            }
-        }
-        Ok(ThemeDocument {
-            id: id.into(),
-            json: DEFAULT_MEDIA_JSON.to_owned(),
-            css: Some(DEFAULT_MEDIA_CSS.to_owned()),
-        })
     }
 
     pub(crate) fn delete_themes(&self, directory: &str, ids: &[String]) -> Result<String> {
@@ -456,4 +559,29 @@ impl ThemeService {
         }
         Ok(crate::tr!("theme_editor.deleted"; count = paths.len()))
     }
+}
+
+fn set_package_style_mode(
+    library: &mut Library,
+    full_ui: bool,
+    refresh_active: bool,
+) -> Result<()> {
+    if library.effects.full_ui == full_ui {
+        return Ok(());
+    }
+    let previous = library.effects.full_ui;
+    library.effects.full_ui = full_ui;
+    if let Err(error) = library.save() {
+        library.effects.full_ui = previous;
+        return Err(error);
+    }
+    if refresh_active
+        && let Some(id) = library.selected.clone()
+        && library.media_style_key(Some(&id)).is_none()
+    {
+        library
+            .build_active(&id, library.effects)
+            .and_then(|script| library.activate(id, script))?;
+    }
+    Ok(())
 }

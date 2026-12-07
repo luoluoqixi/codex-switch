@@ -4,7 +4,7 @@ use crate::media_library::Framing;
 pub(super) struct VideoWallpaper {
     pub path: PathBuf,
     project: Option<PathBuf>,
-    framing: Framing,
+    pub(super) framing: Framing,
 }
 impl VideoWallpaper {
     pub(super) fn from_saved(saved: &Value) -> Option<Self> {
@@ -47,7 +47,7 @@ impl VideoWallpaper {
             crate::media_library::video_extension(&self.path),
             "Unsupported video format"
         );
-        payload::build_video(&self.path, self.framing, effects, style)
+        payload::build_video(&self.path, &self.id(), self.framing, effects, style)
     }
 }
 impl ThemeService {

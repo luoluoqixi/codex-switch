@@ -1600,6 +1600,23 @@ html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpa
   isolation: isolate;
 }
 
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-wallpaper-flip="image"] body {
+  isolation: isolate;
+}
+
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-wallpaper-flip="image"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--dream-wallpaper-veil), var(--dream-wallpaper-mirror-art, none);
+  background-position: center, var(--dream-wallpaper-position, center);
+  background-repeat: no-repeat;
+  background-size: 100% 100%, var(--dream-wallpaper-image-size, cover);
+  transform: scaleX(-1);
+  pointer-events: none;
+}
+
 html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before {
   content: "";
   position: fixed;
@@ -1955,6 +1972,16 @@ html[data-dream-skin="active"][data-dream-ui="full"][data-dream-upload-alpha="tr
    backdrop of the painted popup, retaining the uploaded background alpha. */
 html[data-dream-skin="active"][data-dream-ui="full"][data-dream-upload-alpha="true"]
   :is([role="menu"], [data-ds-part="dialog"], [data-composer-overlay-floating-ui="true"] > :has(> [data-mention-list-scroll-area])) {
+  backdrop-filter: blur(24px) !important;
+}
+/* Native previews use a fixed, CSS-anchored child. Blurring its host would
+   change the child's containing block and break anchor resolution (#469). */
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-upload-alpha="true"]
+  :is([role="menu"], [data-ds-part="dialog"]):has(> __DREAM_SELECTOR_OVERLAY_ANCHOR_CARD__) {
+  backdrop-filter: none !important;
+}
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-upload-alpha="true"]
+  :is([role="menu"], [data-ds-part="dialog"]) > __DREAM_SELECTOR_OVERLAY_ANCHOR_CARD__ {
   backdrop-filter: blur(24px) !important;
 }
 html[data-dream-skin="active"][data-dream-ui="full"] [data-markdown-copy="code-block"] > [data-markdown-copy="exclude"] {

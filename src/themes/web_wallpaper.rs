@@ -89,7 +89,7 @@ pub(super) fn build(
     {
         kind.entry(project)?;
         let id = live_selection_id(project, kind);
-        let script = payload::build_source(
+        let script = payload::build_media_source(
             project,
             payload::merge_style(
                 &json!({

@@ -4,7 +4,6 @@ pub(super) struct Autosave {
     revision: u64,
     saved_revision: u64,
     ready: bool,
-    adjusting: bool,
 }
 
 impl Default for Autosave {
@@ -14,7 +13,6 @@ impl Default for Autosave {
             revision: 0,
             saved_revision: 0,
             ready: false,
-            adjusting: false,
         }
     }
 }
@@ -29,11 +27,8 @@ impl Autosave {
     pub(super) fn dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
-    pub(super) fn adjusting(&self) -> bool {
-        self.adjusting
-    }
     pub(super) fn can_save(&self) -> bool {
-        self.enabled && self.dirty() && self.ready && !self.adjusting
+        self.enabled && self.dirty() && self.ready
     }
     pub(super) fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
@@ -45,9 +40,6 @@ impl Autosave {
     }
     pub(super) fn make_ready(&mut self) {
         self.ready = true;
-    }
-    pub(super) fn set_adjusting(&mut self, adjusting: bool) {
-        self.adjusting = adjusting;
     }
     pub(super) fn mark_saved(&mut self, revision: u64) {
         self.saved_revision = revision;
@@ -66,7 +58,7 @@ mod tests {
     use super::Autosave;
 
     #[test]
-    fn typing_and_dragging_wait_for_their_commit_boundary() {
+    fn newer_edits_restart_the_debounce() {
         let mut state = Autosave::default();
         assert!(state.enabled());
         assert!(!state.can_save());
@@ -75,10 +67,7 @@ mod tests {
         state.make_ready();
         state.changed(); // A subsequent keystroke restarts the debounce.
         assert!(!state.can_save());
-        state.set_adjusting(true);
-        state.make_ready(); // Even an older expired timer cannot save a drag.
-        assert!(!state.can_save());
-        state.set_adjusting(false);
+        state.make_ready();
         assert!(state.can_save());
     }
 

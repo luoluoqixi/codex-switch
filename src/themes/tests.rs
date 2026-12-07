@@ -806,6 +806,34 @@ fn playback_queries_are_transient_and_skip_busy_library_operations() {
 }
 
 #[test]
+fn wallpaper_engine_video_payload_keeps_the_project_playback_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("workshop-item");
+    fs::create_dir(&project).unwrap();
+    fs::write(
+        project.join("project.json"),
+        r#"{"type":"video","file":"movie.mp4"}"#,
+    )
+    .unwrap();
+    let video = project.join("movie.mp4");
+    fs::write(&video, b"video").unwrap();
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let (scripts, _) = fake_worker(&service);
+    service
+        .apply_video_source(
+            video,
+            crate::media_library::Framing::default(),
+            Some(project),
+        )
+        .unwrap();
+    let selected = service.snapshot("").unwrap().selected.unwrap();
+    assert!(selected.starts_with("wallpaper-engine:"));
+    let id = format!(r#""id":{}"#, serde_json::to_string(&selected).unwrap());
+    assert!(scripts.lock().unwrap().last().unwrap().contains(&id));
+    service.shutdown().unwrap();
+}
+
+#[test]
 fn image_wallpaper_restores_framing_without_changing_full_theme_preferences() {
     use crate::media_library::Framing;
     let temp = tempfile::tempdir().unwrap();
@@ -2031,6 +2059,17 @@ fn read_only_theme_edits_apply_to_the_active_theme_without_writing() {
             .contains(".temporary-test")
     );
     service
+        .save_document(directory, &original, &original.json, "")
+        .unwrap();
+    assert!(
+        !scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(".temporary-test")
+    );
+    service
         .select(directory, Some(themes[1].id.clone()))
         .unwrap();
     service.select(directory, Some(original.id)).unwrap();
@@ -2621,15 +2660,11 @@ fn media_styles_are_stored_per_item_and_apply_full_css_without_a_theme_folder() 
     let id = format!("image:{}", source.display());
     let document = service.read_document(root.to_str().unwrap(), &id).unwrap();
     assert!(document.is_media());
-    // A fresh style starts from the editor's defaults, not from `{}`.
     assert_eq!(
-        serde_json::from_str::<Value>(&document.json).unwrap()["colors"]["background"],
-        "#da98c2"
+        serde_json::from_str::<Value>(&document.json).unwrap(),
+        json!({})
     );
-    assert_eq!(
-        document.css.as_deref(),
-        Some(super::editor::DEFAULT_MEDIA_CSS)
-    );
+    assert!(document.css.is_none());
     service
         .save_document(
             root.to_str().unwrap(),
@@ -2695,13 +2730,94 @@ fn media_styles_are_stored_per_item_and_apply_full_css_without_a_theme_folder() 
 }
 
 #[test]
-fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() {
+fn editor_effects_share_main_preferences_and_reject_a_stale_wallpaper() {
+    use crate::media_library::Framing;
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first.mp4");
+    let second = temp.path().join("second.mp4");
+    for file in [&first, &second] {
+        fs::write(file, b"video fixture").unwrap();
+    }
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service.apply_video(first, Framing::default()).unwrap();
+    let snapshot = service.snapshot("").unwrap();
+    let id = snapshot.selected.as_deref().unwrap();
+    let initial = EditorEffects::from(&snapshot);
+    let adjusted = EditorEffects {
+        panel: 55,
+        wallpaper: 70,
+        volume: 41,
+        muted: false,
+        ..initial
+    };
+    service.save_editor_effects(id, initial, adjusted).unwrap();
+    assert!(EditorEffects::from(&service.snapshot("").unwrap()) == adjusted);
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""userTransparency":55"#));
+    assert!(script.contains(r#""volume":0.41"#));
+    service.save_editor_effects(id, adjusted, initial).unwrap();
+    assert!(EditorEffects::from(&service.snapshot("").unwrap()) == initial);
+    service.save_editor_effects(id, initial, adjusted).unwrap();
+    service.apply_video(second, Framing::default()).unwrap();
+    assert!(service.save_editor_effects(id, adjusted, initial).is_err());
+    assert!(EditorEffects::from(&service.snapshot("").unwrap()) == adjusted);
+    service.shutdown().unwrap();
+    let restored = ThemeService::new(state);
+    let (_scripts, _) = fake_worker(&restored);
+    assert!(EditorEffects::from(&restored.snapshot("").unwrap()) == adjusted);
+    restored.shutdown().unwrap();
+}
+
+#[test]
+fn media_editor_full_style_switch_keeps_defaults_without_activating_another_item() {
+    use crate::media_library::Framing;
+    let temp = tempfile::tempdir().unwrap();
+    let active = temp.path().join("active.mp4");
+    let other = temp.path().join("other.mp4");
+    for path in [&active, &other] {
+        fs::write(path, b"video fixture").unwrap();
+    }
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+    service.apply_video(active, Framing::default()).unwrap();
+    let selected = service.snapshot("").unwrap().selected.unwrap();
+    let other_id = format!("video:{}", other.display());
+    let count = scripts.lock().unwrap().len();
+    let original = service.read_document("", &other_id).unwrap();
+    let (updated, _) = service
+        .save_editor_document("", &original, &original.json, "", (None, Some(true)))
+        .unwrap();
+    let updated = updated.unwrap();
+    assert_eq!(updated.json, original.json);
+    let reopened = ThemeService::new(state)
+        .read_document("", &other_id)
+        .unwrap();
+    assert_eq!(reopened.json, original.json);
+    assert!(reopened.full_ui);
+    service
+        .save_editor_document("", &updated, &updated.json, "", (None, Some(false)))
+        .unwrap();
+    assert!(!service.read_document("", &other_id).unwrap().full_ui);
+    assert_eq!(
+        service.snapshot("").unwrap().selected.as_deref(),
+        Some(selected.as_str())
+    );
+    assert_eq!(scripts.lock().unwrap().len(), count);
+    service.shutdown().unwrap();
+}
+
+#[test]
+fn resetting_media_sections_preserves_the_other_sections_and_the_full_style_switch() {
     use crate::media_library::{Framing, MediaLibrary};
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("reset.png");
     image::RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 255]))
         .save(&source)
         .unwrap();
+    fs::write(temp.path().join("theme.css"), "body { color: hotpink; }").unwrap();
     let source = fs::canonicalize(source).unwrap();
     let state = temp.path().join("state.json");
     let service = ThemeService::new(state.clone());
@@ -2712,10 +2828,12 @@ fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() 
     let id = format!("image:{}", source.display());
     let document = service.read_document("", &id).unwrap();
     assert_eq!(document.json, super::editor::DEFAULT_MEDIA_JSON);
-    assert_eq!(
-        document.css.as_deref(),
-        Some(super::editor::DEFAULT_MEDIA_CSS)
-    );
+    assert!(document.css.is_none());
+    service.set_effects(30, 100, true).unwrap();
+    let script = scripts.lock().unwrap().last().unwrap().clone();
+    assert!(script.contains(r#""ui":"full""#));
+    assert!(!script.contains("color: hotpink"));
+    let document = service.read_document("", &id).unwrap();
     service
         .save_document(
             "",
@@ -2724,7 +2842,6 @@ fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() 
             "body { color: red; }",
         )
         .unwrap();
-    service.set_effects(30, 100, true).unwrap();
     assert!(
         scripts
             .lock()
@@ -2736,11 +2853,43 @@ fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() 
     let media = MediaLibrary::new(temp.path().join("media-library.json"));
     assert!(media.style(&source).unwrap().is_some());
 
-    let reset = service.reset_media_style(&id).unwrap();
-    assert_eq!(reset.json, super::editor::DEFAULT_MEDIA_JSON);
-    assert_eq!(reset.css.as_deref(), Some(super::editor::DEFAULT_MEDIA_CSS));
-    assert!(media.style(&source).unwrap().is_none());
-    assert!(!service.snapshot("").unwrap().full_ui);
+    let styled = service.read_document("", &id).unwrap();
+    let css = styled.css.as_deref().unwrap();
+    let frame = Framing {
+        zoom: 1.5,
+        flip_horizontal: true,
+        ..Framing::default()
+    };
+    service
+        .save_editor_document("", &styled, &styled.json, css, (Some(frame), None))
+        .unwrap();
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""flipHorizontal":true"#)
+    );
+    service
+        .save_document("", &styled, super::editor::DEFAULT_MEDIA_JSON, css)
+        .unwrap();
+    let reset = service.read_document("", &id).unwrap();
+    assert_eq!(reset.css, styled.css);
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""flipHorizontal":true"#)
+    );
+
+    service.save_document("", &reset, &reset.json, "").unwrap();
+    let cleared = service.read_document("", &id).unwrap();
+    assert_eq!(cleared.json, reset.json);
+    assert!(cleared.css.is_none());
+    assert!(media.style(&source).unwrap().unwrap().full_ui);
     assert!(
         !scripts
             .lock()
@@ -2749,11 +2898,24 @@ fn resetting_a_media_style_restores_the_defaults_and_reapplies_an_active_item() 
             .unwrap()
             .contains("color: red")
     );
-    // Theme packages are not media and cannot be reset through this path.
+    service
+        .save_editor_document(
+            "",
+            &cleared,
+            &cleared.json,
+            "",
+            (Some(Framing::default()), None),
+        )
+        .unwrap();
+    assert_eq!(service.read_document("", &id).unwrap().json, cleared.json);
+    assert!(service.snapshot("").unwrap().full_ui);
     assert!(
-        service
-            .reset_media_style(temp.path().to_str().unwrap())
-            .is_err()
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""flipHorizontal":false"#)
     );
     service.shutdown().unwrap();
 }

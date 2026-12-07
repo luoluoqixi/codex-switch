@@ -53,7 +53,7 @@
   const VERSION = __DREAM_SKIN_VERSION_JSON__;
   const STYLE_REVISION = __DREAM_SKIN_STYLE_REVISION_JSON__;
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
-  const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
+  let THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
   // "wallpaper-only" (default) keeps the official UI untouched: the renderer
   // only writes the wallpaper layers and the surface-transparency knobs, and
   // the CSS gates every color/font/layout override behind
@@ -99,7 +99,7 @@
   for (const { selector, replacement } of CSS_PREDICATES) {
     cssText = cssText.replaceAll(selector, replacement);
   }
-  const ART = THEME.art && typeof THEME.art === "object" ? THEME.art : {};
+  let ART = THEME.art && typeof THEME.art === "object" ? THEME.art : {};
   const ART_METADATA = THEME.artMetadata && typeof THEME.artMetadata === "object"
     ? THEME.artMetadata : null;
   const ANALYSIS_CACHE_KEY = "__CODEX_DREAM_SKIN_ANALYSIS_CACHE__";
@@ -115,7 +115,7 @@
     "--dream-skin-focus-x", "--dream-skin-focus-y", "--dream-skin-art-position",
     "--dream-skin-name", "--dream-skin-tagline", "--dream-skin-project-prefix",
     "--dream-skin-project-label", "--dream-skin-brand-subtitle", "--dream-skin-status",
-    "--dream-skin-quote", "--dream-skin-art",
+    "--dream-skin-quote", "--dream-skin-art", "--dream-wallpaper-mirror-art",
     "--dream-wallpaper-fit", "--dream-wallpaper-position", "--ds-art-position",
     "--dream-wallpaper-image-size", "--dream-wallpaper-view-box", "--dream-wallpaper-flip-shift",
     "--ds-theme-color-background", "--ds-theme-color-panel",
@@ -479,7 +479,7 @@
   };
 
   const resolvedShell = () => {
-    if (THEME.appearance === "light" || THEME.appearance === "dark") return THEME.appearance;
+    if (UI_MODE === "full" && (THEME.appearance === "light" || THEME.appearance === "dark")) return THEME.appearance;
     // Image luminance may tune accents and scrims, but auto appearance follows
     // Codex/ChatGPT (or the OS fallback) so a bright wallpaper cannot flip a
     // native dark session back to a light shell after analysis.
@@ -499,6 +499,7 @@
     }
     if (typeof legacyPalette.accent === "string") explicit.add("accent");
     const explicitAlpha = (name) => {
+      if (UI_MODE !== "full") return null;
       const value = declaredColors[name];
       if (!explicit.has(name) || typeof value !== "string") return null;
       const source = value.trim();
@@ -625,13 +626,13 @@
   const applyArtMetadata = (root) => {
     const profile = artAnalysis || ART_METADATA;
     const inferredSafe = profile?.safeArea || "center";
-    const safeArea = ART.safeArea && ART.safeArea !== "auto" ? ART.safeArea : inferredSafe;
+    const safeArea = UI_MODE === "full" && ART.safeArea && ART.safeArea !== "auto" ? ART.safeArea : inferredSafe;
     const canonicalSafe = ["left", "right", "center", "none"].includes(safeArea)
       ? safeArea : "center";
     const focusX = typeof ART.focusX === "number" ? ART.focusX
       : profile?.focusX ?? (safeArea === "left" ? 0.72 : safeArea === "right" ? 0.28 : 0.5);
     const focusY = typeof ART.focusY === "number" ? ART.focusY : profile?.focusY ?? 0.5;
-    const taskMode = ART.taskMode && ART.taskMode !== "auto"
+    const taskMode = UI_MODE === "full" && ART.taskMode && ART.taskMode !== "auto"
       ? ART.taskMode : profile?.taskMode || "ambient";
     // Video wallpapers cover the full window like a wide artwork. Without
     // this, the shell keeps its opaque --ds-bg and the fixed video layer is
@@ -658,7 +659,7 @@
     setStyleProperty(root, "--ds-theme-image-focus-x", String(Number(focusX.toFixed(4))));
     setStyleProperty(root, "--ds-theme-image-focus-y", String(Number(focusY.toFixed(4))));
     const framing = THEME.wallpaperFraming;
-    const flip = UI_MODE === "wallpaper-only" && framing?.flipHorizontal === true;
+    const flip = framing?.flipHorizontal === true;
     if (flip) {
       setAttribute(root, "data-dream-wallpaper-flip", videoActive || webFrames ? "video" : "image");
     } else if (root.getAttribute("data-dream-wallpaper-flip") !== null) {
@@ -666,7 +667,7 @@
       root.style.removeProperty("--dream-wallpaper-flip-shift");
     }
     if (framing) {
-      const { mode, zoom, x, y } = framing;
+      const { mode = "cover", zoom = 1, x = focusX, y = focusY } = framing;
       const positionX = flip ? 100 - x * 100 : x * 100;
       const position = `${positionX}% ${y * 100}%`;
       const ratio = posterAspect ?? profile?.ratio;
@@ -901,7 +902,11 @@
     // Poster transport swaps in one captured frame as static art once the
     // video element has been reclaimed.
     const effectiveArtUrl = posterArtUrl || artUrl;
-    setStyleProperty(root, "--dream-skin-art", effectiveArtUrl ? `url("${effectiveArtUrl}")` : "none");
+    const art = effectiveArtUrl ? `url("${effectiveArtUrl}")` : "none";
+    const mirrorFullArt = UI_MODE === "full" && THEME.wallpaperFraming?.flipHorizontal === true
+      && videoConfig.mediaType !== "video" && !webFrames;
+    setStyleProperty(root, "--dream-skin-art", mirrorFullArt ? "none" : art);
+    setStyleProperty(root, "--dream-wallpaper-mirror-art", mirrorFullArt ? art : "none");
     applyWallpaperReveal(root);
     applyTheme(root, shell);
     applyArtMetadata(root);
@@ -941,7 +946,7 @@
   const canUpdateLocalVideo = (next) => {
     const media = document.getElementById(MEDIA_ID);
     return !window[DISABLED_KEY] && window[STATE_KEY]?.installToken === installToken &&
-      UI_MODE === "wallpaper-only" && next?.ui === UI_MODE && next.id === THEME.id &&
+      next?.ui === UI_MODE && next.id === THEME.id &&
       rawMedia.localFile === true && next.media?.localFile === true &&
       videoConfig.mediaType === "video" && next.media.type === "video" &&
       videoConfig.transport === "video" && next.media.transport !== "poster" &&
@@ -1071,11 +1076,15 @@
     return true;
   };
 
+  const updateThemeConfig = (next) => {
+    THEME = next;
+    ART = next.art && typeof next.art === "object" ? next.art : {};
+  };
+
   const updateLocalVideo = (next, revision) => {
     if (!canUpdateLocalVideo(next)) return false;
     videoConfig.backgroundPlayback = next.backgroundPlayback !== false;
-    THEME.wallpaperFraming = next.wallpaperFraming;
-    THEME.userTransparency = next.userTransparency;
+    updateThemeConfig(next);
     const wasMuted = videoConfig.muted;
     videoConfig.muted = next.media.muted !== false;
     if (videoConfig.muted) clearAudioGesture();
@@ -2082,7 +2091,9 @@
         next?.id !== THEME.id || next.ui !== UI_MODE || next.media?.type !== "web-frames") return false;
     state.config.backgroundPlayback = next.backgroundPlayback !== false;
     videoConfig.backgroundPlayback = next.backgroundPlayback !== false;
-    THEME.wallpaperFraming = next.wallpaperFraming;
+    updateThemeConfig(next);
+    videoConfig.wallpaperReveal = numberIn(next.media.opacity, 0, 1, 1);
+    state.config.wallpaperReveal = videoConfig.wallpaperReveal;
     state.revision = revision;
     applyRootState(document.documentElement);
     return true;

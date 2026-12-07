@@ -8,7 +8,6 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
 };
 use std::path::Path;
-mod adjustment;
 #[cfg(all(test, target_os = "windows"))]
 pub(super) mod drop_tests;
 mod selection;
@@ -51,7 +50,7 @@ impl WorkshopFilter {
 pub(super) struct MediaPanel {
     pub(super) mode: MediaMode,
     library: MediaLibrary,
-    snapshot: MediaSnapshot,
+    pub(super) snapshot: MediaSnapshot,
     selected: std::collections::BTreeMap<u8, String>,
     scroll: UniformListScrollHandle,
     busy: bool,
@@ -112,6 +111,27 @@ impl MediaPanel {
         let selected = self.selected.get(&(self.mode as u8))?;
         self.entries()
             .find(|entry| entry.path.to_string_lossy() == selected.as_str())
+    }
+
+    fn wallpaper_neighbors(
+        &self,
+        active: Option<&Path>,
+    ) -> (Option<&MediaEntry>, Option<&MediaEntry>) {
+        let mut first = None;
+        let mut previous = None;
+        let mut found_active = false;
+        for entry in self.entries() {
+            if active.is_some_and(|path| entry.path == path) {
+                found_active = true;
+            } else if entry.can_apply(self.mode) {
+                if found_active {
+                    return (previous, Some(entry));
+                }
+                first.get_or_insert(entry);
+                previous = Some(entry);
+            }
+        }
+        (previous, if found_active { None } else { first })
     }
 
     fn set_workshop_filter(&mut self, filter: WorkshopFilter) {
@@ -753,13 +773,16 @@ impl Switcher {
         });
     }
 
-    fn activate_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.operation_pending()
+    fn media_activation_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.operation_pending()
             || self.theme_ui.media.busy
             || self.theme_ui.media.multi_select
             || window.has_active_dialog(cx)
             || crate::native_modal::active(cx).is_some()
-        {
+    }
+
+    fn activate_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media_activation_blocked(window, cx) {
             return;
         }
         if let Some(entry) = self.theme_ui.media.selected() {
@@ -776,6 +799,76 @@ impl Switcher {
                 Err(error) => self.report_shell_error(format!("{error:#}"), cx),
             }
         }
+    }
+
+    fn wallpaper_navigation_targets(&self) -> (Option<&MediaEntry>, Option<&MediaEntry>) {
+        let media = &self.theme_ui.media;
+        if !matches!(media.mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+            || !self.can_switch_media()
+            || self.checking_themes
+            || media.multi_select
+        {
+            return (None, None);
+        }
+        let active = (MediaMode::from_selection(self.themes.selected.as_deref()) == media.mode)
+            .then(|| self.themes.media_path())
+            .flatten();
+        media.wallpaper_neighbors(active)
+    }
+
+    fn switch_adjacent_wallpaper(
+        &mut self,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.media_activation_blocked(window, cx) {
+            return;
+        }
+        let (before, after) = self.wallpaper_navigation_targets();
+        let Some(id) = (if previous { before } else { after }).map(MediaEntry::id) else {
+            return;
+        };
+        let media = &mut self.theme_ui.media;
+        media.selected.insert(media.mode as u8, id);
+        self.scroll_to_selected_media();
+        self.activate_media(window, cx);
+        cx.notify();
+    }
+
+    fn render_wallpaper_transport(&self, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+        let (previous, next) = self.wallpaper_navigation_targets();
+        let previous_label = crate::tr!("media.previous_wallpaper");
+        let next_label = crate::tr!("media.next_wallpaper");
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .child(
+                Button::new("previous-wallpaper")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SkipBack)
+                    .tooltip(previous_label)
+                    .accessibility_label(previous_label)
+                    .disabled(previous.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_adjacent_wallpaper(true, window, cx);
+                    })),
+            )
+            .child(self.render_playback_toggle(disabled, cx))
+            .child(
+                Button::new("next-wallpaper")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SkipForward)
+                    .tooltip(next_label)
+                    .accessibility_label(next_label)
+                    .disabled(next.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.switch_adjacent_wallpaper(false, window, cx);
+                    })),
+            )
     }
 
     fn show_unsupported_wallpaper(
@@ -1012,27 +1105,12 @@ impl Switcher {
                         }),
                     );
                 }
-                if can_adjust {
-                    let adjust_owner = owner.clone();
-                    let adjust_path = context_path.clone();
-                    menu = menu.item(PopupMenuItem::new(crate::tr!("media.adjust")).on_click(
-                        move |_, window, cx| {
-                            let _ = adjust_owner.update(cx, |this, cx| {
-                                this.theme_ui
-                                    .media
-                                    .selected
-                                    .insert(mode as u8, adjust_path.to_string_lossy().into_owned());
-                                this.adjust_image(window, cx);
-                            });
-                        },
-                    ));
-                }
                 // Every applicable wallpaper, including Wallpaper Engine web
                 // and scene projects, can carry its own full style.
                 if let Some(style_id) = style_id.clone() {
                     let style_owner = owner.clone();
                     let style_path = context_path.clone();
-                    menu = menu.item(PopupMenuItem::new(crate::tr!("media.edit_style")).on_click(
+                    menu = menu.item(PopupMenuItem::new(crate::tr!("media.adjust")).on_click(
                         move |_, window, cx| {
                             let _ = style_owner.update(cx, |this, cx| {
                                 this.theme_ui
@@ -1463,41 +1541,19 @@ impl Switcher {
                                                 this.activate_media(window, cx)
                                             })),
                                     )
-                                    .children(can_adjust.then(|| {
-                                        Button::new("adjust-image")
-                                            .outline()
-                                            .label(crate::tr!("media.adjust"))
-                                            .disabled(disabled || !can_apply)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.adjust_image(window, cx)
-                                            }))
-                                    }))
                                     .children(
                                         media
                                             .selected()
-                                            .and_then(|entry| {
-                                                media_style_id(entry, mode)
-                                                    .map(|id| (id, entry.path.clone()))
-                                            })
-                                            .map(|(style_id, style_path)| {
-                                                Button::new("edit-media-style")
+                                            .and_then(|entry| media_style_id(entry, mode))
+                                            .map(|id| {
+                                                Button::new("adjust-media")
                                                     .outline()
-                                                    .icon(IconName::FilePen)
-                                                    .label(crate::tr!("media.edit_style"))
+                                                    .icon(IconName::SlidersHorizontal)
+                                                    .label(crate::tr!("media.adjust"))
                                                     .disabled(disabled || media.multi_select)
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            this.theme_ui.media.selected.insert(
-                                                                mode as u8,
-                                                                style_path
-                                                                    .to_string_lossy()
-                                                                    .into_owned(),
-                                                            );
-                                                            this.edit_theme(
-                                                                style_id.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
+                                                            this.edit_theme(id.clone(), window, cx)
                                                         },
                                                     ))
                                             }),
@@ -1566,46 +1622,53 @@ impl Switcher {
                                 },
                             )),
                     )
-                    .children((video_controls || web_controls).then(|| {
-                        let disabled = disabled || !self.theme_ui.synced;
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .min_w_0()
-                            .gap_2()
-                            .child(self.render_playback_toggle(disabled, cx))
-                            .children(
-                                video_controls.then(|| self.render_video_progress(disabled, cx)),
-                            )
-                            .children(video_controls.then(|| self.render_video_speed(disabled, cx)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .ml_auto()
-                                    .flex_shrink_0()
-                                    .min_h(rems(1.5)) // Match the horizontal slider track.
-                                    .gap_2()
-                                    .children(
-                                        (!self.themes.video_muted)
-                                            .then(|| self.render_video_volume(disabled, cx)),
-                                    )
-                                    .child(
-                                        Checkbox::new("video-muted")
-                                            .label(crate::tr!("media.video_muted"))
-                                            .checked(self.themes.video_muted)
-                                            .disabled(disabled)
-                                            .on_click(cx.listener(|this, checked, window, cx| {
-                                                this.run(
-                                                    Operation::VideoMuted(*checked),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            )
-                    }))
+                    .children(
+                        matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine).then(|| {
+                            let disabled = disabled || !self.theme_ui.synced;
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .min_w_0()
+                                .gap_2()
+                                .child(self.render_wallpaper_transport(disabled, cx))
+                                .children(
+                                    video_controls
+                                        .then(|| self.render_video_progress(disabled, cx)),
+                                )
+                                .children(
+                                    video_controls.then(|| self.render_video_speed(disabled, cx)),
+                                )
+                                .children((video_controls || web_controls).then(|| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .ml_auto()
+                                        .flex_shrink_0()
+                                        .min_h(rems(1.5)) // Match the horizontal slider track.
+                                        .gap_2()
+                                        .children(
+                                            (!self.themes.video_muted)
+                                                .then(|| self.render_video_volume(disabled, cx)),
+                                        )
+                                        .child(
+                                            Checkbox::new("video-muted")
+                                                .label(crate::tr!("media.video_muted"))
+                                                .checked(self.themes.video_muted)
+                                                .disabled(disabled)
+                                                .on_click(cx.listener(
+                                                    |this, checked, window, cx| {
+                                                        this.run(
+                                                            Operation::VideoMuted(*checked),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                }))
+                        }),
+                    )
                     .children(
                         (mode != MediaMode::WallpaperEngine
                             || can_apply

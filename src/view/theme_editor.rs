@@ -1,28 +1,45 @@
 mod autosave;
+mod css_help;
+mod history;
 mod parameters;
 
 use super::*;
-use crate::themes::ThemeDocument;
+use crate::media_library::{Framing, FramingMode};
+use crate::themes::{EditorEffects, ThemeDocument};
 use autosave::Autosave;
 use gpui_kit::component::{
-    Colorize as _,
+    Colorize as _, WindowExt,
     color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect},
     input::{Editor, EditorState},
+    radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
     slider::{Slider, SliderEvent, SliderState},
     tab::{Tab, TabBar},
 };
+use history::{EditField, History};
 use parameters::{ParameterKind, ThemeParameters};
 use serde_json::Value;
 
 struct ThemeEditor {
     owner: Entity<Switcher>,
     original: ThemeDocument,
+    full_ui: bool,
+    saved_full_ui: bool,
+    effects: EditorEffects,
+    saved_effects: EditorEffects,
+    effect_sliders: [Entity<SliderState>; 3],
+    history: History<EditorForm>,
     name: Entity<InputState>,
     image: Entity<InputState>,
     parameters: ThemeParameters,
     focus_x: Entity<SliderState>,
     focus_y: Entity<SliderState>,
+    zoom: Entity<SliderState>,
+    framing: Framing,
+    saved_media_framing: Framing,
+    focus_values: [String; 2],
+    dragging_slider: bool,
+    reset_theme_framing: bool,
     colors: Vec<Entity<ColorPickerState>>,
     css: Entity<EditorState>,
     tab: usize,
@@ -35,6 +52,20 @@ struct ThemeEditor {
     error: String,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, PartialEq)]
+struct EditorForm {
+    name: String,
+    image: String,
+    parameters: ThemeParameters,
+    framing: Framing,
+    focus_values: [String; 2],
+    reset_theme_framing: bool,
+    colors: Vec<Option<Hsla>>,
+    css: String,
+    full_ui: bool,
+    effects: EditorEffects,
 }
 
 /// The renderer's palette keys and their labels. Values are optional; an empty
@@ -157,7 +188,7 @@ impl Switcher {
 
 fn editor_title(document: &ThemeDocument) -> &'static str {
     if document.is_media() {
-        crate::tr!("media.edit_style")
+        crate::tr!("media.adjust")
     } else {
         crate::tr!("theme_panel.edit")
     }
@@ -239,6 +270,16 @@ impl ThemeEditor {
         });
         let image = cx.new(|cx| InputState::new(window, cx).default_value(image_reference(&raw)));
         let parameters = ThemeParameters::from_json(&raw);
+        let framing = if let Some(path) = original.media_path() {
+            owner.read(cx).theme_ui.media.snapshot.framing(&path)
+        } else {
+            Framing::from_json(&raw["wallpaperFraming"])
+        };
+        let focus_values = if original.is_media() {
+            [framing.x.to_string(), framing.y.to_string()]
+        } else {
+            theme_focus(&raw)
+        };
         let slider = |value: &str| {
             SliderState::new()
                 .min(0.)
@@ -246,8 +287,25 @@ impl ThemeEditor {
                 .step(1.)
                 .default_value(focus_percentage(value))
         };
-        let focus_x = cx.new(|_| slider(&parameters.focus_x));
-        let focus_y = cx.new(|_| slider(&parameters.focus_y));
+        let focus_x = cx.new(|_| slider(&focus_values[0]));
+        let focus_y = cx.new(|_| slider(&focus_values[1]));
+        let zoom = cx.new(|_| {
+            SliderState::new()
+                .min(100.)
+                .max(300.)
+                .step(1.)
+                .default_value(framing.zoom * 100.)
+        });
+        let effects = EditorEffects::from(owner.read(cx).theme_snapshot());
+        let effect_sliders = [effects.panel, effects.wallpaper, effects.volume].map(|value| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(100.)
+                    .step(1.)
+                    .default_value(f32::from(value))
+            })
+        });
         let colors: Vec<_> = COLOR_KEYS
             .iter()
             .map(|(key, _)| {
@@ -266,55 +324,76 @@ impl ThemeEditor {
                 .language("css")
                 .default_value(original.css.clone().unwrap_or_default())
         });
-        let mut subscriptions = [&name, &image]
+        let mut subscriptions = [(&name, EditField::Name), (&image, EditField::Image)]
             .into_iter()
-            .map(|state| {
-                cx.subscribe_in(state, window, |this, _, event, window, cx| {
+            .map(|(state, field)| {
+                cx.subscribe_in(state, window, move |this, _, event, window, cx| {
                     if matches!(event, InputEvent::Change) {
-                        this.changed(true, window, cx);
+                        this.changed_field(Some(field), window, cx);
                     }
                 })
             })
             .collect::<Vec<_>>();
-        subscriptions.extend(colors.iter().map(|state| {
+        subscriptions.extend(colors.iter().enumerate().map(|(index, state)| {
             cx.subscribe_in(
                 state,
                 window,
-                |this, _, _: &ColorPickerEvent, window, cx| {
-                    this.changed(true, window, cx);
+                move |this, _, _: &ColorPickerEvent, window, cx| {
+                    this.changed_field(Some(EditField::Color(index)), window, cx);
                 },
             )
         }));
         subscriptions.push(cx.subscribe_in(&css, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.changed(true, window, cx);
+                this.changed_field(Some(EditField::Css), window, cx);
             }
         }));
-        for (horizontal, state) in [(true, &focus_x), (false, &focus_y)] {
+        for (axis, state) in [&focus_x, &focus_y, &zoom].into_iter().enumerate() {
             subscriptions.push(cx.subscribe_in(
                 state,
                 window,
                 move |this, _, event, window, cx| match event {
                     SliderEvent::Change(value) => {
-                        let value = format!("{:.2}", value.start() / 100.);
-                        let focus = if horizontal {
-                            &mut this.parameters.focus_x
-                        } else {
-                            &mut this.parameters.focus_y
-                        };
-                        if *focus != value {
-                            *focus = value;
-                            this.changed(true, window, cx);
+                        if !this.dragging_slider {
+                            this.finish_slider(axis, value.start(), window, cx);
                         }
+                        cx.notify();
                     }
-                    SliderEvent::Release(_) => {
-                        this.release_focus(window, cx);
+                    SliderEvent::Release(value) => {
+                        this.dragging_slider = false;
+                        this.finish_slider(axis, value.start(), window, cx)
                     }
                 },
             ));
         }
+        for (index, state) in effect_sliders.iter().enumerate() {
+            subscriptions.push(cx.subscribe_in(
+                state,
+                window,
+                move |this, _, event, window, cx| {
+                    let value = match event {
+                        SliderEvent::Change(value) if !this.dragging_slider => value,
+                        SliderEvent::Release(value) => {
+                            this.dragging_slider = false;
+                            value
+                        }
+                        _ => {
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let target = match index {
+                        0 => &mut this.effects.panel,
+                        1 => &mut this.effects.wallpaper,
+                        _ => &mut this.effects.volume,
+                    };
+                    *target = value.start().round() as u8;
+                    this.changed(false, window, cx);
+                },
+            ));
+        }
         let focus = cx.focus_handle();
-        name.focus_handle(cx).focus(window, cx);
+        focus.focus(window, cx);
         let editor = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let allow = editor
@@ -325,14 +404,27 @@ impl ThemeEditor {
             }
             allow
         });
-        Self {
+        let full_ui = original.full_ui;
+        let mut editor = Self {
             owner,
             original,
+            full_ui,
+            saved_full_ui: full_ui,
+            effects,
+            saved_effects: effects,
+            effect_sliders,
+            history: History::default(),
             name,
             image,
             parameters,
             focus_x,
             focus_y,
+            zoom,
+            framing,
+            saved_media_framing: framing,
+            focus_values,
+            dragging_slider: false,
+            reset_theme_framing: false,
             colors,
             css,
             tab: 0,
@@ -345,7 +437,77 @@ impl ThemeEditor {
             error: String::new(),
             focus,
             _subscriptions: subscriptions,
+        };
+        editor.history.replace_current(editor.capture_form(cx));
+        editor
+    }
+
+    fn capture_form(&self, cx: &App) -> EditorForm {
+        EditorForm {
+            name: self.name.read(cx).value().to_string(),
+            image: self.image.read(cx).value().to_string(),
+            parameters: self.parameters.clone(),
+            framing: self.framing,
+            focus_values: self.focus_values.clone(),
+            reset_theme_framing: self.reset_theme_framing,
+            colors: self
+                .colors
+                .iter()
+                .map(|picker| picker.read(cx).value())
+                .collect(),
+            css: self.css.read(cx).value().to_string(),
+            full_ui: self.full_ui,
+            effects: self.effects,
         }
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.history.undo() else {
+            return;
+        };
+        if self.name.read(cx).value().as_str() != form.name {
+            self.name
+                .update(cx, |state, cx| state.set_value(form.name, window, cx));
+        }
+        if self.image.read(cx).value().as_str() != form.image {
+            self.image
+                .update(cx, |state, cx| state.set_value(form.image, window, cx));
+        }
+        if self.css.read(cx).value().as_str() != form.css {
+            self.css
+                .update(cx, |state, cx| state.set_value(form.css, window, cx));
+        }
+        for (state, value) in self.colors.iter().zip(form.colors) {
+            if state.read(cx).value() != value {
+                state.update(cx, |state, cx| match value {
+                    Some(value) => state.set_value(value, window, cx),
+                    None => state.clear_value(window, cx),
+                });
+            }
+        }
+        self.parameters = form.parameters;
+        self.framing = form.framing;
+        self.focus_values = form.focus_values;
+        self.reset_theme_framing = form.reset_theme_framing;
+        self.full_ui = form.full_ui;
+        self.effects = form.effects;
+        for (state, value) in self.effect_sliders.iter().zip([
+            self.effects.panel,
+            self.effects.wallpaper,
+            self.effects.volume,
+        ]) {
+            state.update(cx, |state, cx| {
+                state.set_value(f32::from(value), window, cx)
+            });
+        }
+        for (state, value) in [
+            (&self.focus_x, focus_percentage(&self.focus_values[0])),
+            (&self.focus_y, focus_percentage(&self.focus_values[1])),
+            (&self.zoom, self.framing.zoom * 100.),
+        ] {
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        self.mark_changed(false, window, cx);
     }
 
     fn form_json(&self, cx: &App) -> anyhow::Result<String> {
@@ -358,116 +520,101 @@ impl ThemeEditor {
             raw["image"] = Value::String(self.image.read(cx).value().trim().into());
         }
         self.parameters.apply(&mut raw)?;
+        if !self.original.is_media() {
+            update_theme_framing(
+                &mut raw,
+                self.framing,
+                &self.focus_values,
+                self.reset_theme_framing,
+            );
+        }
         let colors: Vec<_> = self
             .colors
             .iter()
             .map(|picker| picker.read(cx).value())
             .collect();
-        apply_colors(&mut raw, &colors);
+        if COLOR_KEYS
+            .iter()
+            .zip(&colors)
+            .any(|((key, _), value)| color_value(&raw, key) != *value)
+        {
+            apply_colors(&mut raw, &colors);
+        }
         Ok(serde_json::to_string_pretty(&raw)?)
     }
 
     fn set_tab(&mut self, next: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.picking || self.tab == next || next > 1 {
+        if self.busy || self.picking || self.tab == next || next > 2 {
             return;
         }
         self.tab = next;
         cx.notify();
     }
 
-    /// Discard every edit: a theme returns to its saved files, a media style to
-    /// the built-in defaults. Media resets are persisted and reapplied at once.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.picking {
+        if self.busy || self.picking || (self.tab != 0 && !self.original.is_media()) {
             return;
         }
-        self.busy = true;
-        self.autosave_timer = None;
-        self.autosave.stop_retrying();
-        self.error.clear();
-        self.message.clear();
-        let service = self.owner.read(cx).theme_service.clone();
-        let directory = self
-            .owner
-            .read(cx)
-            .snapshot
-            .settings
-            .theme_directory
-            .clone();
-        let id = self.original.id.clone();
-        let origin = window.window_handle();
-        let job = cx.background_spawn(async move {
-            if crate::themes::media_style_key(&id).is_some() {
-                service.reset_media_style(&id)
-            } else {
-                service.read_document(&directory, &id)
+        match self.tab {
+            0 => {
+                self.framing = Framing::default();
+                self.reset_theme_framing = !self.original.is_media();
+                self.focus_values = if self.original.is_media() {
+                    ["0.5".into(), "0.5".into()]
+                } else {
+                    Default::default()
+                };
+                for (state, value) in [
+                    (&self.focus_x, 50.),
+                    (&self.focus_y, 50.),
+                    (&self.zoom, 100.),
+                ] {
+                    state.update(cx, |state, cx| state.set_value(value, window, cx));
+                }
             }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            cx.update(|cx| {
-                let _ = cx.update_window(origin, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.busy = false;
-                        match result {
-                            Ok(document) => {
-                                this.apply_document(document, window, cx);
-                                this.autosave.mark_saved(this.autosave.revision());
-                                this.message = crate::tr!("theme_editor.reset_done").into();
-                                this.owner.update(cx, |owner, cx| {
-                                    owner.message = crate::tr!("theme_editor.reset_done").into();
-                                    owner.is_error = false;
-                                    owner.app_revision += 1;
-                                    owner.refresh_themes(cx);
-                                    cx.notify();
-                                });
-                            }
-                            Err(error) => this.error = format!("{error:#}"),
-                        }
-                        cx.notify();
-                    });
-                });
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Replace every field with a document; used when the editor opens or resets.
-    fn apply_document(
-        &mut self,
-        document: ThemeDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let raw: Value =
-            serde_json::from_str(document.json.trim_start_matches('\u{feff}')).unwrap_or_default();
-        let name = raw["name"]
-            .as_str()
-            .or_else(|| raw["displayName"].as_str())
-            .or_else(|| raw["title"].as_str())
-            .unwrap_or_default();
-        self.name
-            .update(cx, |state, cx| state.set_value(name, window, cx));
-        self.image.update(cx, |state, cx| {
-            state.set_value(image_reference(&raw), window, cx)
-        });
-        for (index, (key, _)) in COLOR_KEYS.iter().enumerate() {
-            let value = color_value(&raw, key);
-            self.colors[index].update(cx, |state, cx| match value {
-                Some(value) => state.set_value(value, window, cx),
-                None => state.clear_value(window, cx),
-            });
+            1 => {
+                for kind in [
+                    ParameterKind::Appearance,
+                    ParameterKind::SafeArea,
+                    ParameterKind::TaskMode,
+                ] {
+                    self.parameters.set_selected(kind, None);
+                }
+                for state in &self.colors {
+                    state.update(cx, |state, cx| state.clear_value(window, cx));
+                }
+            }
+            _ => self
+                .css
+                .update(cx, |state, cx| state.set_value("", window, cx)),
         }
-        self.css.update(cx, |state, cx| {
-            state.set_value(document.css.clone().unwrap_or_default(), window, cx)
-        });
-        self.parameters = ThemeParameters::from_json(&raw);
-        self.sync_focus_sliders(window, cx);
-        self.original = document;
+        self.changed(false, window, cx);
     }
 
     fn changed(&mut self, debounce: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .history
+            .record(self.capture_form(cx), None, std::time::Instant::now())
+        {
+            self.mark_changed(debounce, window, cx);
+        }
+    }
+
+    fn changed_field(
+        &mut self,
+        field: Option<EditField>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .history
+            .record(self.capture_form(cx), field, std::time::Instant::now())
+        {
+            self.mark_changed(true, window, cx);
+        }
+    }
+
+    fn mark_changed(&mut self, debounce: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.autosave.changed();
         self.error.clear();
         self.message.clear();
@@ -550,10 +697,27 @@ impl ThemeEditor {
             .theme_directory
             .clone();
         let original = self.original.clone();
+        let full_ui = (self.full_ui != self.saved_full_ui).then_some(self.full_ui);
+        let media_framing = (original.is_media() && self.framing != self.saved_media_framing)
+            .then_some(self.framing);
         let css = self.css.read(cx).value().to_string();
         let origin = window.window_handle();
+        let saved_effects = self.saved_effects;
+        let effects = self.effects;
         let job = cx.background_spawn(async move {
-            service.save_document(&directory, &original, &json, &css)
+            let (document, message) = service.save_editor_document(
+                &directory,
+                &original,
+                &json,
+                &css,
+                (media_framing, full_ui),
+            )?;
+            let effects_result = if saved_effects != effects {
+                service.save_editor_effects(&original.id, saved_effects, effects)
+            } else {
+                Ok(())
+            };
+            anyhow::Ok((document, message, effects_result))
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -562,7 +726,7 @@ impl ThemeEditor {
                     let _ = this.update(cx, |this, cx| {
                         this.busy = false;
                         match result {
-                            Ok((document, message)) => {
+                            Ok((document, message, effects_result)) => {
                                 if let Some(document) = &document {
                                     // Keep the form's own values; only mirror a
                                     // background path the save may have rewritten.
@@ -580,17 +744,42 @@ impl ThemeEditor {
                                 }
                                 if let Some(document) = document {
                                     this.original = document;
+                                    if revision == this.autosave.revision() {
+                                        this.reset_theme_framing = false;
+                                    }
                                 }
-                                this.autosave.mark_saved(revision);
+                                if let Some(full_ui) = full_ui {
+                                    this.saved_full_ui = full_ui;
+                                }
+                                this.history.replace_current(this.capture_form(cx));
+                                if let Some(framing) = media_framing {
+                                    this.saved_media_framing = framing;
+                                }
+                                let media_path = this.original.media_path();
+                                if effects_result.is_ok() {
+                                    this.saved_effects = effects;
+                                    this.autosave.mark_saved(revision);
+                                }
                                 this.message = message.clone();
                                 this.owner.update(cx, |owner, cx| {
+                                    if let Some((path, framing)) = media_path.zip(media_framing) {
+                                        owner
+                                            .theme_ui
+                                            .media
+                                            .snapshot
+                                            .remember_framing(&path, framing);
+                                    }
                                     owner.message = message;
                                     owner.is_error = false;
                                     owner.app_revision += 1;
                                     owner.refresh_themes(cx);
                                     cx.notify();
                                 });
-                                if this.close_requested {
+                                if let Err(error) = effects_result {
+                                    this.error = format!("{error:#}");
+                                    this.close_requested = false;
+                                    this.autosave.stop_retrying();
+                                } else if this.close_requested {
                                     if this.autosave.dirty() {
                                         this.start_save(window, cx);
                                     } else {
@@ -639,22 +828,31 @@ impl ThemeEditor {
         }
     }
 
-    fn sync_focus_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for (state, value) in [
-            (&self.focus_x, &self.parameters.focus_x),
-            (&self.focus_y, &self.parameters.focus_y),
-        ] {
-            state.update(cx, |state, cx| {
-                state.set_value(focus_percentage(value), window, cx)
-            });
+    fn finish_slider(
+        &mut self,
+        axis: usize,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if axis == 2 {
+            if self.framing.zoom == value / 100. {
+                return;
+            }
+            self.framing.zoom = value / 100.;
+        } else {
+            let position = value / 100.;
+            if self.focus_values[axis].parse::<f32>().ok() == Some(position) {
+                return;
+            }
+            self.focus_values[axis] = position.to_string();
+            if axis == 0 {
+                self.framing.x = position;
+            } else {
+                self.framing.y = position;
+            }
         }
-    }
-
-    fn release_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.autosave.set_adjusting(false);
-        self.autosave_timer = None;
-        self.autosave.make_ready();
-        self.try_autosave(window, cx);
+        self.changed(false, window, cx);
     }
 
     fn render_parameter(
@@ -702,7 +900,13 @@ impl ThemeEditor {
         .into_any_element()
     }
 
-    fn render_basic(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_framing(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let effects_disabled = disabled
+            || self.owner.read(cx).theme_snapshot().selected.as_deref()
+                != Some(self.original.id.as_str());
+        let supports_audio = self.original.id.starts_with("video:")
+            || self.original.id.starts_with("wallpaper-engine:")
+            || self.original.id.starts_with("wallpaper-engine-live-");
         div().flex_1().min_h_0().overflow_y_scrollbar().child(
             div()
                 .flex()
@@ -746,6 +950,130 @@ impl ThemeEditor {
                             ),
                     )
                 }))
+                .child(form_field(
+                    crate::tr!("media.fit"),
+                    RadioGroup::new("wallpaper-fit")
+                        .layout(Axis::Horizontal)
+                        .selected_index(
+                            FramingMode::ALL
+                                .iter()
+                                .position(|mode| *mode == self.framing.mode),
+                        )
+                        .children([
+                            Radio::new("fit-cover").label(crate::tr!("media.cover")),
+                            Radio::new("fit-contain").label(crate::tr!("media.contain")),
+                            Radio::new("fit-stretch").label(crate::tr!("media.stretch")),
+                        ])
+                        .on_change(cx.listener(|this, index, window, cx| {
+                            let Some(&mode) = FramingMode::ALL.get(*index) else {
+                                return;
+                            };
+                            if this.framing.mode != mode {
+                                this.framing.mode = mode;
+                                this.changed(false, window, cx);
+                            }
+                        })),
+                ))
+                .child(self.render_focus(2, disabled, cx))
+                .child(self.render_focus(0, disabled, cx))
+                .child(self.render_focus(1, disabled, cx))
+                .child(form_field(
+                    crate::tr!("media.flip_horizontal"),
+                    Checkbox::new("wallpaper-flip")
+                        .accessibility_label(crate::tr!("media.flip_horizontal"))
+                        .checked(self.framing.flip_horizontal)
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, checked, window, cx| {
+                            this.framing.flip_horizontal = *checked;
+                            this.changed(false, window, cx);
+                        })),
+                ))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .pt_4()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(form_field(
+                            crate::tr!("theme_editor.panel_transparency"),
+                            self.render_percent_slider(
+                                &self.effect_sliders[0],
+                                crate::tr!("theme_controls.panel_transparency_0_to_100"),
+                                effects_disabled,
+                                cx,
+                            ),
+                        ))
+                        .child(form_field(
+                            crate::tr!("theme_editor.wallpaper_transparency"),
+                            self.render_percent_slider(
+                                &self.effect_sliders[1],
+                                crate::tr!("theme_controls.wallpaper_reveal_0_to_100"),
+                                effects_disabled,
+                                cx,
+                            ),
+                        ))
+                        .children(supports_audio.then(|| {
+                            form_field(
+                                crate::tr!("media.video_muted"),
+                                Checkbox::new("theme-editor-muted")
+                                    .accessibility_label(crate::tr!("media.video_muted"))
+                                    .checked(self.effects.muted)
+                                    .disabled(effects_disabled)
+                                    .on_click(cx.listener(|this, checked, window, cx| {
+                                        if this.effects.muted && !*checked {
+                                            this.effects.global_muted = false;
+                                        }
+                                        this.effects.muted = *checked;
+                                        this.changed(false, window, cx);
+                                    })),
+                            )
+                        }))
+                        .children(supports_audio.then(|| {
+                            form_field(
+                                crate::tr!("theme_editor.volume"),
+                                self.render_percent_slider(
+                                    &self.effect_sliders[2],
+                                    crate::tr!("media.video_volume_range"),
+                                    effects_disabled,
+                                    cx,
+                                ),
+                            )
+                        })),
+                ),
+        )
+    }
+
+    fn render_style(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div().flex_1().min_h_0().overflow_y_scrollbar().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_3()
+                .child(form_field(
+                    crate::tr!("theme_controls.full_ui"),
+                    Checkbox::new("theme-editor-full-style")
+                        .accessibility_label(crate::tr!("theme_controls.full_ui"))
+                        .tooltip(if self.original.is_media() {
+                            crate::tr!("theme_panel.media_effects_help")
+                        } else {
+                            crate::tr!("theme_panel.effects_help")
+                        })
+                        .checked(self.full_ui)
+                        .disabled(disabled)
+                        .on_click(cx.listener(|this, checked, window, cx| {
+                            this.full_ui = *checked;
+                            this.changed(false, window, cx);
+                        })),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(crate::tr!("theme_editor.full_style_only")),
+                )
                 .children(
                     [
                         ParameterKind::Appearance,
@@ -760,19 +1088,6 @@ impl ThemeEditor {
                         )
                     }),
                 )
-                // Focus follows "Adjust framing", which every media item has.
-                .children(
-                    (!self.original.is_media()).then(|| self.render_focus(true, disabled, cx)),
-                )
-                .children(
-                    (!self.original.is_media()).then(|| self.render_focus(false, disabled, cx)),
-                )
-                .children((!self.original.is_media()).then(|| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(crate::tr!("theme_editor.focus_help"))
-                }))
                 .child(
                     div()
                         .text_sm()
@@ -830,93 +1145,95 @@ impl ThemeEditor {
 
     fn render_focus(
         &self,
-        horizontal: bool,
+        axis: usize,
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (state, value, label, id) = if horizontal {
-            (
+        let (state, label, id) = match axis {
+            0 => (
                 &self.focus_x,
-                &self.parameters.focus_x,
-                crate::tr!("theme_editor.focus_x"),
+                crate::tr!("media.focus_x"),
                 "theme-focus-x-auto",
-            )
-        } else {
-            (
+            ),
+            1 => (
                 &self.focus_y,
-                &self.parameters.focus_y,
-                crate::tr!("theme_editor.focus_y"),
+                crate::tr!("media.focus_y"),
                 "theme-focus-y-auto",
-            )
+            ),
+            _ => (&self.zoom, crate::tr!("media.zoom"), "theme-zoom"),
         };
+        let auto = !self.original.is_media() && axis < 2;
         form_field(
             label,
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .capture_any_mouse_down(cx.listener(
-                            move |this, event: &MouseDownEvent, _, _| {
-                                if !disabled && event.button == MouseButton::Left {
-                                    this.autosave.set_adjusting(true);
-                                }
-                            },
-                        ))
-                        .capture_any_mouse_up(cx.listener(
-                            |this, event: &MouseUpEvent, window, cx| {
-                                if event.button == MouseButton::Left && this.autosave.adjusting() {
-                                    this.release_focus(window, cx);
-                                }
-                            },
-                        ))
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                if this.autosave.adjusting() {
-                                    this.release_focus(window, cx);
-                                }
-                            }),
-                        )
-                        .child(
-                            Slider::new(state)
-                                .accessibility_label(label)
-                                .disabled(disabled),
-                        ),
-                )
-                .child(div().w_12().text_right().child(if value.is_empty() {
-                    "—".to_owned()
-                } else {
-                    value.clone()
-                }))
-                .child(
+            self.render_percent_slider(state, label, disabled, cx)
+                .children(auto.then(|| {
                     Checkbox::new(id)
                         .label(crate::tr!("theme_editor.option_auto"))
-                        .checked(value.is_empty())
+                        .checked(self.focus_values[axis].is_empty())
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, checked, window, cx| {
-                            let state = if horizontal {
-                                &this.focus_x
-                            } else {
-                                &this.focus_y
-                            };
-                            let value = if *checked {
+                            this.focus_values[axis] = if *checked {
                                 String::new()
                             } else {
-                                format!("{:.2}", state.read(cx).value().start() / 100.)
+                                let state = if axis == 0 {
+                                    &this.focus_x
+                                } else {
+                                    &this.focus_y
+                                };
+                                (state.read(cx).value().start() / 100.).to_string()
                             };
-                            if horizontal {
-                                this.parameters.focus_x = value;
-                            } else {
-                                this.parameters.focus_y = value;
-                            }
                             this.changed(false, window, cx);
-                        })),
-                ),
+                        }))
+                })),
         )
+    }
+
+    fn render_percent_slider(
+        &self,
+        state: &Entity<SliderState>,
+        label: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_any_mouse_down(cx.listener(
+                        move |this, event: &MouseDownEvent, _, _| {
+                            if !disabled && event.button == MouseButton::Left {
+                                this.dragging_slider = true;
+                            }
+                        },
+                    ))
+                    .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
+                        if event.button == MouseButton::Left {
+                            this.dragging_slider = false;
+                        }
+                    }))
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.dragging_slider = false;
+                        }),
+                    )
+                    .child(
+                        Slider::new(state)
+                            .w_full()
+                            .accessibility_label(label)
+                            .disabled(disabled),
+                    ),
+            )
+            .child(
+                div()
+                    .w_12()
+                    .text_right()
+                    .child(format!("{:.0}%", state.read(cx).value().start())),
+            )
     }
 
     fn choose_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1002,6 +1319,73 @@ fn focus_percentage(value: &str) -> f32 {
         * 100.
 }
 
+fn theme_focus(raw: &Value) -> [String; 2] {
+    [("x", "focusX"), ("y", "focusY")].map(|(axis, legacy)| {
+        match raw["wallpaperFraming"]
+            .get(axis)
+            .unwrap_or(&raw["art"][legacy])
+        {
+            Value::Number(value) => value.to_string(),
+            Value::String(value) => value.clone(),
+            _ => String::new(),
+        }
+    })
+}
+
+fn update_theme_framing(raw: &mut Value, frame: Framing, focus: &[String; 2], reset: bool) {
+    let old_focus = theme_focus(raw);
+    let old = Framing::from_json(&raw["wallpaperFraming"]);
+    if !reset
+        && *focus == old_focus
+        && old.mode == frame.mode
+        && old.zoom == frame.zoom
+        && old.flip_horizontal == frame.flip_horizontal
+    {
+        return;
+    }
+    let mut output = raw["wallpaperFraming"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let next = frame.json();
+    for (key, changed) in [
+        ("mode", old.mode != frame.mode),
+        ("zoom", old.zoom != frame.zoom),
+        (
+            "flipHorizontal",
+            old.flip_horizontal != frame.flip_horizontal,
+        ),
+    ] {
+        if reset {
+            output.remove(key);
+        }
+        if changed && (!reset || next[key] != Framing::default().json()[key]) {
+            output.insert(key.into(), next[key].clone());
+        }
+    }
+    for (index, (axis, legacy)) in [("x", "focusX"), ("y", "focusY")].into_iter().enumerate() {
+        if reset || focus[index] != old_focus[index] {
+            if let Some(value) = focus[index]
+                .parse::<f64>()
+                .ok()
+                .filter(|value| (0.0..=1.0).contains(value))
+            {
+                output.insert(axis.into(), serde_json::json!(value));
+            } else {
+                output.remove(axis);
+                if let Some(art) = raw["art"].as_object_mut() {
+                    art.remove(legacy);
+                }
+            }
+        }
+    }
+    if !output.is_empty() {
+        raw["wallpaperFraming"] = Value::Object(output);
+    } else if let Some(object) = raw.as_object_mut() {
+        object.remove("wallpaperFraming");
+    }
+}
+
 fn parameter_label(kind: ParameterKind) -> &'static str {
     match kind {
         ParameterKind::Appearance => crate::tr!("theme_editor.appearance"),
@@ -1032,6 +1416,7 @@ fn parameter_value_label(value: Option<&str>) -> String {
 impl Render for ThemeEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.close_requested || self.picking;
+        let media = self.original.is_media();
         div()
             .flex()
             .flex_col()
@@ -1042,10 +1427,16 @@ impl Render for ThemeEditor {
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
             .key_context("ThemeEditor")
-            .on_action(cx.listener(|this, _: &SaveTheme, window, cx| this.save(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &CloseAuxiliary, window, cx| this.request_close(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &SaveTheme, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    this.save(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseAuxiliary, window, cx| {
+                if !window.has_active_dialog(cx) {
+                    this.request_close(window, cx);
+                }
+            }))
             .child(
                 crate::window_chrome::modal_title_bar(editor_title(&self.original))
                     .on_close_window(cx.listener(|this, _, window, cx| {
@@ -1060,7 +1451,12 @@ impl Render for ThemeEditor {
                     .selected_index(self.tab)
                     .child(
                         Tab::new()
-                            .label(crate::tr!("theme_editor.basic"))
+                            .label(crate::tr!("media.adjust"))
+                            .disabled(disabled || self.busy),
+                    )
+                    .child(
+                        Tab::new()
+                            .label(crate::tr!("theme_editor.full_style_tab"))
                             .disabled(disabled || self.busy),
                     )
                     .child(
@@ -1073,14 +1469,38 @@ impl Render for ThemeEditor {
                     ),
             )
             .child(match self.tab {
-                0 => self.render_basic(disabled, cx).into_any_element(),
-                _ => Editor::new(&self.css)
-                    .w_full()
+                0 => self.render_framing(disabled, cx).into_any_element(),
+                1 => self.render_style(disabled, cx).into_any_element(),
+                _ => div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
-                    .h(relative(1.))
                     .min_h_0()
-                    .readonly(disabled)
-                    .aria_label("theme.css")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(crate::tr!("theme_editor.full_style_only")),
+                            )
+                            .child(css_help::button(disabled)),
+                    )
+                    .child(
+                        Editor::new(&self.css)
+                            .w_full()
+                            .flex_1()
+                            .h(relative(1.))
+                            .min_h_0()
+                            .readonly(disabled)
+                            .aria_label("theme.css"),
+                    )
                     .into_any_element(),
             })
             .children((!self.error.is_empty()).then(|| {
@@ -1121,20 +1541,24 @@ impl Render for ThemeEditor {
                     .border_color(cx.theme().border)
                     .flex_shrink_0()
                     .child(
+                        Button::new("undo-theme-editor")
+                            .outline()
+                            .icon(IconName::Undo2)
+                            .tooltip(crate::tr!("theme_editor.undo"))
+                            .accessibility_label(crate::tr!("theme_editor.undo"))
+                            .disabled(disabled || !self.history.can_undo())
+                            .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
+                    )
+                    .children((media || self.tab == 0).then(|| {
                         Button::new("reset-editor-theme")
                             .outline()
                             .icon(IconName::RotateCcw)
-                            .label(crate::tr!("theme_editor.reset"))
-                            .tooltip(if self.original.is_media() {
-                                crate::tr!("theme_editor.reset_help_media")
-                            } else {
-                                crate::tr!("theme_editor.reset_help_theme")
-                            })
+                            .label(crate::tr!("theme_editor.reset_tab"))
                             .disabled(disabled || self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
-                    )
+                            .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx)))
+                    }))
                     // A media style has no theme folder to reveal.
-                    .children((!self.original.is_media()).then(|| {
+                    .children((!media).then(|| {
                         Button::new("open-editor-theme-folder")
                             .outline()
                             .icon(IconName::FolderOpen)
@@ -1178,5 +1602,41 @@ impl Render for ThemeEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Framing, theme_focus, update_theme_framing};
+    use serde_json::json;
+
+    #[test]
+    fn changing_or_resetting_theme_framing_preserves_unrelated_theme_fields() {
+        let mut raw = json!({
+            "name": "Existing", "image": "background.png",
+            "art": {"focusX": 0.2, "safeArea": "left", "taskMode": "banner"},
+            "colors": {"accent": "#123456"}
+        });
+        let focus = theme_focus(&raw);
+        update_theme_framing(
+            &mut raw,
+            Framing {
+                zoom: 2.,
+                ..Framing::default()
+            },
+            &focus,
+            false,
+        );
+        assert_eq!(raw["wallpaperFraming"], json!({"zoom": 2.}));
+        assert_eq!(theme_focus(&raw), focus);
+        update_theme_framing(&mut raw, Framing::default(), &Default::default(), true);
+        assert_eq!(
+            raw,
+            json!({
+                "name": "Existing", "image": "background.png",
+                "art": {"safeArea": "left", "taskMode": "banner"},
+                "colors": {"accent": "#123456"}
+            })
+        );
     }
 }

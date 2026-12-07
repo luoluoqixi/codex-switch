@@ -105,17 +105,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some("ThemeEditor"),
         ),
         KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
-        KeyBinding::new("enter", SaveTheme, Some("ImageAdjustment")),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            },
-            SaveTheme,
-            Some("ImageAdjustment"),
-        ),
-        KeyBinding::new("escape", CloseAuxiliary, Some("ImageAdjustment")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -164,7 +153,6 @@ enum Operation {
     ApplyImage(PathBuf, crate::media_library::Framing),
     ApplyVideo(PathBuf, crate::media_library::Framing, Option<PathBuf>),
     ApplyLiveWallpaper(PathBuf, crate::media_library::Framing, LiveWallpaperKind),
-    SaveFraming(PathBuf, crate::media_library::Framing),
     DeleteMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     OpenThemes,
     OpenTheme(String),
@@ -510,7 +498,6 @@ impl Switcher {
             Operation::ApplyLiveWallpaper(_, _, LiveWallpaperKind::Scene) => {
                 crate::tr!("media.applying_scene").into()
             }
-            Operation::SaveFraming(_, _) => crate::tr!("media.framing_saving").into(),
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
             Operation::GlobalMuted(_) | Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
                 crate::tr!("media.video_sound_saving").into()
@@ -538,11 +525,9 @@ impl Switcher {
         let applied_image = match &operation {
             Operation::ApplyImage(path, framing)
             | Operation::ApplyVideo(path, framing, _)
-            | Operation::ApplyLiveWallpaper(path, framing, _)
-            | Operation::SaveFraming(path, framing) => Some((path.clone(), *framing)),
+            | Operation::ApplyLiveWallpaper(path, framing, _) => Some((path.clone(), *framing)),
             _ => None,
         };
-        let image_editor = applied_image.is_some() && crate::native_modal::active(cx).is_some();
         let theme_operation = matches!(
             operation,
             Operation::SelectTheme(_)
@@ -681,15 +666,6 @@ impl Switcher {
                         message,
                         ..Default::default()
                     }),
-                Operation::SaveFraming(path, framing) => {
-                    media_library.clone().save_framing(&path, framing).map(|_| {
-                        image_framing_saved = true;
-                        Outcome {
-                            message: crate::tr!("media.framing_saved").into(),
-                            ..Default::default()
-                        }
-                    })
-                }
                 Operation::DeleteMedia(mode, paths) => {
                     let media = media_library.clone();
                     let configured = if mode == crate::media_library::MediaMode::Images {
@@ -908,7 +884,7 @@ impl Switcher {
                 this.refresh_media(cx);
                 this.check_updates_on_startup(cx);
                 this.show_pending_update_notice(cx);
-                if (theme_operation || debug_launch) && !success && !image_editor && !cancelled {
+                if (theme_operation || debug_launch) && !success && !cancelled {
                     this.show_theme_error_with_recovery(this.message.clone(), webview2, cx);
                 }
                 cx.emit(OperationFinished {

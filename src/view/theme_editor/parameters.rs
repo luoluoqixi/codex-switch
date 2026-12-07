@@ -30,24 +30,15 @@ pub(super) struct ThemeParameters {
     appearance: Option<String>,
     safe_area: Option<String>,
     task_mode: Option<String>,
-    pub(super) focus_x: String,
-    pub(super) focus_y: String,
 }
 
 impl ThemeParameters {
     pub(super) fn from_json(raw: &Value) -> Self {
         let text = |value: &Value| value.as_str().map(str::to_owned);
-        let focus = |value: &Value| match value {
-            Value::Null => String::new(),
-            Value::String(value) => value.clone(),
-            value => value.to_string(),
-        };
         Self {
             appearance: text(&raw["appearance"]),
             safe_area: text(&raw["art"]["safeArea"]),
             task_mode: text(&raw["art"]["taskMode"]),
-            focus_x: focus(&raw["art"]["focusX"]),
-            focus_y: focus(&raw["art"]["focusY"]),
         }
     }
 
@@ -98,34 +89,6 @@ impl ThemeParameters {
                 object.remove(kind.key());
             }
         }
-        for (key, value, before) in [
-            ("focusX", &self.focus_x, &original.focus_x),
-            ("focusY", &self.focus_y, &original.focus_y),
-        ] {
-            if value == before {
-                continue;
-            }
-            let value = value.trim();
-            let number = if value.is_empty() {
-                None
-            } else {
-                Some(
-                    value
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(crate::tr!("theme_editor.focus_range"; field = key))
-                        })?,
-                )
-            };
-            let art = art_object(&mut updated)?;
-            if let Some(number) = number {
-                art.insert(key.into(), json!(number));
-            } else {
-                art.remove(key);
-            }
-        }
         *raw = updated;
         Ok(())
     }
@@ -167,34 +130,20 @@ mod tests {
         parameters.set_selected(ParameterKind::Appearance, Some("dark".into()));
         parameters.set_selected(ParameterKind::SafeArea, Some("right".into()));
         parameters.set_selected(ParameterKind::TaskMode, Some("banner".into()));
-        parameters.focus_x = "0.25".into();
-        parameters.focus_y = "1".into();
         parameters.apply(&mut raw).unwrap();
         assert_eq!(raw["appearance"], "dark");
         assert_eq!(raw["art"]["safeArea"], "right");
         assert_eq!(raw["art"]["taskMode"], "banner");
-        assert_eq!(raw["art"]["focusX"].as_f64(), Some(0.25));
-        assert_eq!(raw["art"]["focusY"].as_f64(), Some(1.0));
         assert!(raw["art"]["other"].as_bool().unwrap());
         assert!(raw["palette"].is_object());
         parameters.set_selected(ParameterKind::SafeArea, None);
-        parameters.focus_x.clear();
         parameters.apply(&mut raw).unwrap();
         assert!(raw["art"].get("safeArea").is_none());
         assert!(raw["art"].get("focusX").is_none());
     }
 
     #[test]
-    fn invalid_focus_or_art_does_not_partially_apply_other_edits() {
-        for value in ["-0.1", "1.01", "NaN", "inf", "not-a-number"] {
-            let mut raw = json!({"appearance": "auto"});
-            let before = raw.clone();
-            let mut parameters = ThemeParameters::from_json(&raw);
-            parameters.appearance = Some("light".into());
-            parameters.focus_x = value.into();
-            assert!(parameters.apply(&mut raw).is_err());
-            assert_eq!(raw, before);
-        }
+    fn invalid_art_does_not_partially_apply_other_edits() {
         let mut raw = json!({"art": "custom"});
         let mut parameters = ThemeParameters::from_json(&raw);
         parameters.safe_area = Some("left".into());
