@@ -808,6 +808,7 @@
   "media.cache_working": "Processing cache…",
   "media.cache_cleared": "All library thumbnail caches were cleared. Previews will regenerate on demand; original files are unchanged.",
   "media.video_muted": "Mute",
+  "media.video_unmute": "Unmute",
   "media.global_muted_label_on": "Mute all wallpapers: On",
   "media.global_muted_label_off": "Mute all wallpapers: Off",
   "media.global_muted_on": "Global mute is on. All wallpapers are muted.",

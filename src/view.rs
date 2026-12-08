@@ -54,6 +54,8 @@ actions!(
         LastTheme,
         DecreaseVideoSpeed,
         IncreaseVideoSpeed,
+        DecreaseVideoVolume,
+        IncreaseVideoVolume,
         PreviousTheme,
         NextTheme,
         ToggleThemeSelection,
@@ -82,6 +84,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", DecreaseVideoSpeed, Some("VideoSpeed")),
         KeyBinding::new("right", IncreaseVideoSpeed, Some("VideoSpeed")),
         KeyBinding::new("up", IncreaseVideoSpeed, Some("VideoSpeed")),
+        KeyBinding::new("down", DecreaseVideoVolume, Some("VideoVolume")),
+        KeyBinding::new("up", IncreaseVideoVolume, Some("VideoVolume")),
         KeyBinding::new("home", FirstTheme, Some("Themes")),
         KeyBinding::new("end", LastTheme, Some("Themes")),
         KeyBinding::new("enter", SwitchProfile, Some("Themes")),
@@ -473,6 +477,10 @@ impl Switcher {
             )),
             _ => None,
         };
+        let volume_update = match &operation {
+            Operation::VideoVolume(volume) => Some(*volume),
+            _ => None,
+        };
         let close_auxiliary = matches!(operation, Operation::Create(_));
         self.message = match &operation {
             Operation::Refresh => crate::tr!("view.loading_configuration").into(),
@@ -808,6 +816,9 @@ impl Switcher {
                     if let Some(muted) = video_muted {
                         this.themes.video_muted = muted;
                     }
+                }
+                if success && let Some(volume) = volume_update {
+                    this.themes.video_volume = volume;
                 }
                 let webview2 = result.as_ref().is_err_and(|error| error.is::<crate::themes::WebView2Initialization>());
                 if image_framing_saved && let Some((path, framing)) = applied_image {

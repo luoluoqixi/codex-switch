@@ -21,6 +21,8 @@ assets::icon_assets!(
         SlidersHorizontal,
         Trash,
         RotateCcw,
+        Volume2,
+        VolumeX,
         X
     ]
 );
@@ -78,6 +80,8 @@ mod tests {
             IconName::SkipBack,
             IconName::SkipForward,
             IconName::Undo2,
+            IconName::Volume2,
+            IconName::VolumeX,
         ] {
             let bytes = AppAssets.load(icon.path().as_ref()).unwrap().unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains("<svg"));

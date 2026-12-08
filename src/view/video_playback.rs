@@ -321,12 +321,10 @@ impl Switcher {
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .w_48()
+            .gap_1()
             .flex_shrink_0()
             .child(
                 div()
-                    .w_20()
                     .flex_shrink_0()
                     .text_xs()
                     .child(crate::tr!("media.video_speed_value"; value = speed_label(tenths))),
@@ -335,8 +333,7 @@ impl Switcher {
                 div()
                     .id("video-speed")
                     .flex()
-                    .flex_1()
-                    .min_w_0()
+                    .w(rems(7.))
                     .track_focus(&controls.speed_focus)
                     .key_context("VideoSpeed")
                     .rounded_md()

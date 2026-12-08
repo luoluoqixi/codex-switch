@@ -808,6 +808,7 @@
   "media.cache_working": "正在处理缓存…",
   "media.cache_cleared": "已清除所有库的缩略图缓存；浏览时会按需重新生成，原文件不受影响。",
   "media.video_muted": "静音",
+  "media.video_unmute": "取消静音",
   "media.global_muted_label_on": "全局静音：开",
   "media.global_muted_label_off": "全局静音：关",
   "media.global_muted_on": "已开启全局静音，所有壁纸均静音。",

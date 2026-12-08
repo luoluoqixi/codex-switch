@@ -844,7 +844,12 @@ impl Switcher {
         cx.notify();
     }
 
-    fn render_wallpaper_transport(&self, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn render_wallpaper_transport(
+        &self,
+        disabled: bool,
+        show_volume: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (previous, next) = self.wallpaper_navigation_targets();
         let previous_label = crate::tr!("media.previous_wallpaper");
         let next_label = crate::tr!("media.next_wallpaper");
@@ -877,6 +882,7 @@ impl Switcher {
                         this.switch_adjacent_wallpaper(false, window, cx);
                     })),
             )
+            .children(show_volume.then(|| self.render_video_volume(disabled, cx)))
     }
 
     fn show_unsupported_wallpaper(
@@ -1698,7 +1704,11 @@ impl Switcher {
                                 .flex_wrap()
                                 .min_w_0()
                                 .gap_2()
-                                .child(self.render_wallpaper_transport(disabled, cx))
+                                .child(self.render_wallpaper_transport(
+                                    disabled,
+                                    video_controls || web_controls,
+                                    cx,
+                                ))
                                 .children(
                                     video_controls
                                         .then(|| self.render_video_progress(disabled, cx)),
@@ -1706,34 +1716,6 @@ impl Switcher {
                                 .children(
                                     video_controls.then(|| self.render_video_speed(disabled, cx)),
                                 )
-                                .children((video_controls || web_controls).then(|| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .ml_auto()
-                                        .flex_shrink_0()
-                                        .min_h(rems(1.5)) // Match the horizontal slider track.
-                                        .gap_2()
-                                        .children(
-                                            (!self.themes.video_muted)
-                                                .then(|| self.render_video_volume(disabled, cx)),
-                                        )
-                                        .child(
-                                            Checkbox::new("video-muted")
-                                                .label(crate::tr!("media.video_muted"))
-                                                .checked(self.themes.video_muted)
-                                                .disabled(disabled)
-                                                .on_click(cx.listener(
-                                                    |this, checked, window, cx| {
-                                                        this.run(
-                                                            Operation::VideoMuted(*checked),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                )),
-                                        )
-                                }))
                         }),
                     )
                     .children(

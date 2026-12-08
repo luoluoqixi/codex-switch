@@ -925,6 +925,7 @@ dependencies = [
  "tungstenite",
  "webview2-com",
  "windows 0.62.2",
+ "windows-capture",
  "windows-registry 0.6.1",
  "zip",
 ]
