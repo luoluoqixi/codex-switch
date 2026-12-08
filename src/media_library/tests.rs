@@ -95,11 +95,11 @@ fn scanning_recurses_deduplicates_overlaps_and_keeps_video_separate() {
     let metadata = fs::metadata(images.join("movie.mp4")).unwrap();
     assert_eq!(
         snapshot.videos[0].modified,
-        crate::library_order::timestamp(metadata.modified())
+        crate::media_library::library_order::timestamp(metadata.modified())
     );
     assert_eq!(
         snapshot.videos[0].created,
-        crate::library_order::timestamp(metadata.created())
+        crate::media_library::library_order::timestamp(metadata.created())
     );
     let video_preview = snapshot.videos[0].preview.as_ref().unwrap();
     assert!(video_preview.is_video());
@@ -118,27 +118,6 @@ fn scanning_recurses_deduplicates_overlaps_and_keeps_video_separate() {
             .unwrap()
             .sources(MediaMode::Images)
             .is_empty()
-    );
-}
-
-#[test]
-fn startup_mode_uses_the_active_background_kind() {
-    assert_eq!(MediaMode::from_selection(None), MediaMode::Themes);
-    assert_eq!(
-        MediaMode::from_selection(Some("E:/Themes/one")),
-        MediaMode::Themes
-    );
-    assert_eq!(
-        MediaMode::from_selection(Some("image:E:/Pictures/background.png")),
-        MediaMode::Images
-    );
-    assert_eq!(
-        MediaMode::from_selection(Some("video:E:/Movies/background.mp4")),
-        MediaMode::Videos
-    );
-    assert_eq!(
-        MediaMode::from_selection(Some("wallpaper-engine:12345")),
-        MediaMode::WallpaperEngine
     );
 }
 
@@ -379,6 +358,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
     let temp = tempfile::tempdir().unwrap();
     let images = temp.path().join("images");
     fs::create_dir(&images).unwrap();
+    let images = fs::canonicalize(images).unwrap();
     let first = images.join("first.png");
     let second = images.join("second.png");
     fs::write(&first, b"original").unwrap();
@@ -393,9 +373,7 @@ fn image_adjustments_follow_only_the_path_and_reset_removes_only_its_record() {
         mode: FramingMode::Cover,
         flip_horizontal: true,
     };
-    library
-        .save_framing(&fs::canonicalize(&first).unwrap(), frame)
-        .unwrap();
+    library.save_framing(&first, frame).unwrap();
     library
         .save_framing(
             &second,
@@ -702,12 +680,11 @@ fn styles_share_the_framing_key_and_expire_with_deleted_media() {
     let style = library.style(&image).unwrap().unwrap();
     assert_eq!(style.css.as_deref(), Some("body { color: red; }"));
     assert!(style.json.as_object().unwrap().is_empty());
-    // The key ignores case and extended prefixes exactly like framing.
-    assert!(
-        library
-            .style(Path::new(&image.display().to_string().to_uppercase()))
-            .unwrap()
-            .is_some()
+    // Style and framing share the platform's path normalization.
+    let uppercase = image.to_string_lossy().to_uppercase();
+    assert_eq!(
+        library.style(Path::new(&uppercase)).unwrap().is_some(),
+        cfg!(windows),
     );
     // Sources and framing are untouched by style records.
     let raw = library.read().unwrap();

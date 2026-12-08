@@ -52,7 +52,7 @@ wallpaper-only 不加载作者自定义 CSS，避免自定义配色或布局覆�
 
 生成器统一替换选择器、CSS 谓词缓存与内置兼容映射。Windows 生成文件位于 assets/dreamskin/，macOS 生成文件位于 assets/dreamskin/macos/；不要手工维护两份不同的渲染器。Node 仅用于开发阶段的生成与测试，用户运行 Codex Switch 不需要 Node。
 
-Rust 入口为 src/themes/payload.rs（平台资源、模式及清理）、src/themes.rs（状态与偏好）、src/themes/cdp.rs（共享就绪探测）和 src/themes/image_import.rs（图片默认模式）。效果界面位于 src/view/theme_controls.rs。
+Rust 入口为 src/codex/themes/payload.rs（平台资源、模式及清理）、src/codex/themes.rs（状态与偏好）、src/codex/themes/cdp.rs（共享就绪探测）和 src/codex/themes/image_import.rs（图片默认模式）。效果界面位于 src/codex/view/theme_controls.rs。
 
 ## 验证记录
 
@@ -77,7 +77,7 @@ Rust 入口为 src/themes/payload.rs（平台资源、模式及清理）、src/t
 
 本地视频借鉴分叉版的 CDP 分块传输，通过页面 Blob 播放。Rust 每次发送最多 256 KiB 原始数据，单文件上限 512 MiB，不把视频数据写入启动脚本；切换前等待首帧解码，失败则保留原背景并恢复后台脚本。效果／构图调整复用已传输的 Blob；切换或关闭时释放 Blob URL、暂停并卸载 video 元素。文件源使用路径、长度与修改时间识别，传输前后校验以拒绝中途替换的文件。没有采用场景直播专用的 CSP bypass 或 reload，也没有引入本地 HTTP 服务。
 
-四个库共用独立的磁盘缩略图模块 src/thumbnail_cache.rs，最大 480×320，后台生成，缓存键包含源路径及元数据。Windows 使用系统 Shell 的 THUMBNAILONLY 提取真实视频预览，macOS 使用 Quick Look；缺少解码器时回退占位图。缓存位于用户缓存目录的 codex-switch 子目录并按库隔离。重建仅移除指定库旧缓存、重新生成当前资源预览并更新 GPUI 资源版本；设置提供打开缓存目录入口。缓存损坏和源文件替换均会重新生成预览。
+四个库共用独立的磁盘缩略图模块 src/media_library/thumbnail_cache.rs，最大 480×320，后台生成，缓存键包含源路径及元数据。Windows 使用系统 Shell 的 THUMBNAILONLY 提取真实视频预览，macOS 使用 Quick Look；缺少解码器时回退占位图。缓存位于用户缓存目录的 codex-switch 子目录并按库隔离。重建仅移除指定库旧缓存、重新生成当前资源预览并更新 GPUI 资源版本；设置提供打开缓存目录入口。缓存损坏和源文件替换均会重新生成预览。
 
 新增自动回归覆盖视频恢复、效果偏好保留、主题／图片／视频互切、传输失败回退、首次快照前切换、分块传输及中途文件变更、缩略图持久化／损坏恢复／库隔离，以及双平台渲染器的本地 Blob 生命周期。实机 UI、系统视频解码与缩略图质量由用户验收，未向真实 Codex 会话注入或控制进程。
 

@@ -1,0 +1,11 @@
+pub(crate) mod animation;
+pub(crate) mod app_assets;
+pub(crate) mod appearance;
+pub(crate) mod i18n;
+pub(crate) mod logging;
+pub(crate) mod shell;
+pub(crate) mod single_instance;
+pub(crate) mod startup;
+pub(crate) mod update;
+pub(crate) mod window;
+pub(crate) mod workspace;

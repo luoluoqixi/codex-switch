@@ -1,0 +1,241 @@
+//! Exercises production views with isolated theme state and the headless GPUI platform.
+use super::{MainPanel, Switcher, ThemeService, WindowKind, auxiliary_window::AuxiliaryWindow};
+use crate::app::{window::window_state, workspace::Workspace};
+use crate::media_library::{MediaEntry, MediaMode, theme_catalog};
+use crate::persistence::store::{Settings, Store};
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    AppContext, Bounds, Entity, Pixels, Size, TestAppContext, WindowBounds, WindowOptions, px, size,
+};
+use std::path::Path;
+
+fn options(dimensions: Size<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            dimensions,
+        ))),
+        ..Default::default()
+    }
+}
+
+fn open_workspace(
+    cx: &mut TestAppContext,
+    fixture: &Path,
+) -> (gpui_kit::AnyWindowHandle, Entity<Workspace>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(options(window_state::default_size()), cx, |window, cx| {
+            let codex = cx.new(|cx| {
+                let mut codex = Switcher::with_theme_state(
+                    Store::new(fixture.to_path_buf()),
+                    MainPanel::Themes,
+                    fixture.join("theme-view.json"),
+                    ThemeService::new(fixture.join("theme-state.json")),
+                    window,
+                    cx,
+                );
+                codex.loaded = true;
+                codex.theme_ui.media.mode = MediaMode::WallpaperEngine;
+                codex.theme_ui.media.snapshot.wallpapers.push(MediaEntry {
+                    path: fixture.join("video-wallpaper"),
+                    name: "Video wallpaper".into(),
+                    kind: "video".into(),
+                    preview: None,
+                    dimensions: Some((1280, 720)),
+                    bytes: None,
+                    modified: 0,
+                    created: 0,
+                });
+                codex
+            });
+            cx.new(|cx| Workspace::new(codex, cx))
+        })
+        .unwrap()
+    })
+}
+
+#[gpui_kit::test]
+fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, workspace) = open_workspace(cx, fixture.path());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("toggle-sidebar").is_none());
+        let codex_button = window.find("Codex").bounds();
+        let antigravity_button = window.find("Antigravity").bounds();
+        let settings = window.find("workspace-settings").bounds();
+        let mute = window.find("wallpaper-mute").bounds();
+        let button_size = window.rem_size() * 2.;
+        let inset = window.rem_size() * 0.5;
+        let sidebar = window.find("workspace-targets").bounds();
+        assert_eq!(sidebar.size.width, button_size + inset * 2. + px(1.));
+        assert_eq!(codex_button.left() - sidebar.left(), inset);
+        assert_eq!(codex_button.top() - sidebar.top(), inset);
+        assert_eq!(sidebar.bottom() - settings.bottom(), inset);
+        for button in [codex_button, antigravity_button, mute, settings] {
+            assert_eq!(button.size, size(button_size, button_size));
+        }
+        assert_eq!(codex_button.center().x, settings.center().x);
+        assert_eq!(antigravity_button.center().x, settings.center().x);
+        assert_eq!(mute.center().x, settings.center().x);
+        assert!(mute.bottom() <= settings.top());
+        let viewport = window.find("media-drop-target").bounds();
+        assert!(viewport.size.height > px(140.), "{viewport:?}");
+        let wallpaper = window.find_by_label("Video wallpaper");
+        assert!(wallpaper.visible());
+        window.click(
+            gpui_kit::SharedString::from(format!(
+                "media:{}",
+                fixture.path().join("video-wallpaper").display()
+            )),
+            cx,
+        );
+        assert_eq!(
+            workspace
+                .read(cx)
+                .codex()
+                .read(cx)
+                .theme_ui
+                .media
+                .selected()
+                .unwrap()
+                .name,
+            "Video wallpaper",
+        );
+        window.click("Antigravity", cx);
+        assert!(window.try_find("media-drop-target").is_none());
+        assert_eq!(window.find("wallpaper-mute").bounds(), mute);
+        assert_eq!(window.find("workspace-settings").bounds(), settings);
+        window.click("Codex", cx);
+        assert!(window.find("media-drop-target").bounds().size.height > px(140.));
+        assert_eq!(window.find("Codex").bounds(), codex_button);
+        assert_eq!(
+            workspace.read(cx).codex().read(cx).theme_ui.media.mode,
+            MediaMode::WallpaperEngine,
+        );
+    })
+    .unwrap();
+
+    let theme = fixture.path().join("Themes/Sunset");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(theme.join("theme.json"), r#"{"name":"Sunset"}"#).unwrap();
+    let entries = theme_catalog::scan_root(theme.parent().unwrap()).unwrap();
+    let theme_id = &entries[0].id;
+    let row = gpui_kit::SharedString::from(format!("theme:{theme_id}"));
+    let card = gpui_kit::SharedString::from(format!("theme-card:{theme_id}"));
+    cx.simulate_window_resize(handle, window_state::minimum_size());
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("media-drop-target").bounds().size.height >= px(40.));
+        assert!(window.find_by_label("Video wallpaper").visible());
+        workspace.read(cx).codex().clone().update(cx, |codex, cx| {
+            codex.theme_ui.media.mode = MediaMode::Themes;
+            codex.themes.themes = entries;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("theme-drop-target").bounds().size.height >= px(40.));
+        window.click("theme-layout-list", cx);
+        assert_eq!(window.find("switch-theme").disabled(), Some(true));
+        assert!(window.find(row.clone()).visible());
+        window.click(row, cx);
+        assert_ne!(window.find("switch-theme").disabled(), Some(true));
+        window.click("theme-layout-grid", cx);
+        assert!(window.find(card).visible());
+        assert_ne!(window.find("switch-theme").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_about_tab_shows_version_links_and_update_action(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, workspace) = open_workspace(cx, fixture.path());
+    let handle = cx.update(|cx| {
+        let codex = workspace.read(cx).codex().clone();
+        gpui_kit::open_window(options(size(px(600.), px(520.))), cx, |window, cx| {
+            cx.new(|cx| {
+                AuxiliaryWindow::new(
+                    codex,
+                    WindowKind::Settings,
+                    None,
+                    Settings::default(),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .0
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("check-for-updates").is_none());
+        window.click("more", cx);
+        let about = window
+            .find_all_by_label(crate::tr!("settings_window.tab_about"))
+            .into_iter()
+            .find(|item| item.role() == Some(gpui_kit::Role::MenuItem) && item.visible())
+            .expect("About tab in the settings overflow menu");
+        window.pointer_down(about.bounds().center(), gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(about.bounds().center(), gpui_kit::MouseButton::Left, cx);
+        assert!(window.find("check-for-updates").visible());
+        assert!(window.find("about-version").visible());
+        assert!(window.find("about-repository").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn sidebar_mute_reflects_bootstrap_and_persisted_changes(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, workspace) = open_workspace(cx, fixture.path());
+    let codex = cx.read(|cx| workspace.read(cx).codex().clone());
+    cx.update(|cx| {
+        codex.update(cx, |codex, cx| {
+            codex.loaded = false;
+            cx.notify();
+        })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("wallpaper-mute").disabled(), Some(true));
+        codex.update(cx, |codex, cx| {
+            codex.loaded = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_ne!(window.find("wallpaper-mute").disabled(), Some(true));
+        assert!(window.find("media-drop-target").visible());
+        window.click("Antigravity", cx);
+        assert!(window.try_find("media-drop-target").is_none());
+    })
+    .unwrap();
+    for muted in [true, false] {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("wallpaper-mute", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let button = window.find("wallpaper-mute");
+            assert_ne!(button.selected(), Some(true));
+            let saved = std::fs::read(fixture.path().join("theme-state.json")).unwrap();
+            let state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+            assert_eq!(state["effects"]["globalMuted"], muted);
+            assert_eq!(
+                button.label(),
+                Some(if muted {
+                    crate::tr!("workspace.unmute_wallpapers")
+                } else {
+                    crate::tr!("workspace.mute_wallpapers")
+                })
+            );
+        })
+        .unwrap();
+    }
+}

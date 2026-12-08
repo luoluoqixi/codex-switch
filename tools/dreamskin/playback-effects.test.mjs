@@ -6,8 +6,8 @@ import { makeFixture, fixture } from './renderer-runtime.test.mjs';
 export async function runPlaybackEffectsTests(assetRoot) {
   fixture.template = await fs.readFile(new URL('renderer-inject.js', assetRoot), 'utf8');
   const css = await fs.readFile(new URL('dream-skin.css', assetRoot), 'utf8');
-  const rust = await fs.readFile(new URL('../../src/themes/payload.rs', import.meta.url), 'utf8');
-  const playbackRust = await fs.readFile(new URL('../../src/themes/playback.rs', import.meta.url), 'utf8');
+  const rust = await fs.readFile(new URL('../../src/codex/themes/payload.rs', import.meta.url), 'utf8');
+  const playbackRust = await fs.readFile(new URL('../../src/codex/themes/playback.rs', import.meta.url), 'utf8');
   const patchTemplate = rust.match(/Some\(format!\(\s*r#"(\(\(\) => .*?const effects = \{value\};.*?)"#\s*\)\)/s)?.[1];
   const playbackTemplate = playbackRust.match(/Ok\(format!\(\s*r#"(.*?)"#\s*\)\)/s)?.[1];
   assert.ok(patchTemplate, 'Test the actual effects patch used by the CDP worker');

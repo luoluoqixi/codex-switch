@@ -165,7 +165,7 @@ function captureScreenshots(requested, staged, values, maxWidth) {
       env.CODEX_SWITCH_PREVIEW_WORKSHOP_DIR = values.workshop ? resolve(values.workshop) : '';
       env.CODEX_SWITCH_PREVIEW_WORKSHOP_ROW = values['workshop-row'];
     }
-    run(artifact.executable, ['view::theme_controls::tests::main_panels_visual_smoke', '--exact', '--ignored', '--nocapture'], {
+    run(artifact.executable, ['codex::view::theme_controls::tests::main_panels_visual_smoke', '--exact', '--ignored', '--nocapture'], {
       env, stdio: 'inherit', timeout: 20_000,
     });
     prepareScreenshot(path, join(staged, name + '.jpg'), maxWidth);

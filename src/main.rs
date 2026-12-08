@@ -3,29 +3,15 @@
     windows_subsystem = "windows"
 )]
 
-mod animation;
-mod app_assets;
-mod appearance;
-mod desktop;
-mod i18n;
-mod library_order;
-mod logging;
+mod antigravity;
+mod app;
+mod codex;
 mod media_library;
-mod native_modal;
-mod native_prompt;
-mod shell;
-mod single_instance;
-mod startup;
-mod state_file;
-mod store;
-mod themes;
-mod thumbnail_cache;
-mod update;
-mod view;
-mod window_chrome;
-mod window_placement;
-mod window_state;
+mod persistence;
+mod platform;
 
+use crate::app::{animation, app_assets, appearance, i18n, logging, shell, single_instance};
+use crate::persistence::store;
 use gpui_kit::*;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -49,7 +35,7 @@ impl StartupOptions {
         let mut options = Self::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
-            if arg == crate::startup::LAUNCH_AT_LOGIN_ARG {
+            if arg == crate::app::startup::LAUNCH_AT_LOGIN_ARG {
                 anyhow::ensure!(
                     !options.launched_at_login,
                     crate::tr!("main.too_many_arguments")
@@ -127,7 +113,7 @@ fn main() -> anyhow::Result<()> {
         appearance::apply(appearance, cx);
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
-        view::bind_keys(cx);
+        codex::view::bind_keys(cx);
         shell::start(store, options.launched_at_login, startup_page, cx);
         cx.spawn(async move |cx| {
             while activation_requests.recv().await.is_ok() {
@@ -167,7 +153,7 @@ mod tests {
 
     #[test]
     fn login_marker_supports_default_and_custom_directories_in_either_order() {
-        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        let marker = crate::app::startup::LAUNCH_AT_LOGIN_ARG;
         let options = parse(&[marker]).unwrap();
         assert!(options.launched_at_login);
         assert!(options.config_directory.is_none());
@@ -187,7 +173,7 @@ mod tests {
 
     #[test]
     fn login_marker_as_directory_value_does_not_mark_a_manual_launch() {
-        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        let marker = crate::app::startup::LAUNCH_AT_LOGIN_ARG;
         let options = parse(&["--codex-dir", marker]).unwrap();
         assert!(!options.launched_at_login);
         assert_eq!(options.config_directory, Some(PathBuf::from(marker)));
@@ -195,7 +181,7 @@ mod tests {
 
     #[test]
     fn startup_options_reject_missing_duplicate_and_unknown_arguments() {
-        let marker = crate::startup::LAUNCH_AT_LOGIN_ARG;
+        let marker = crate::app::startup::LAUNCH_AT_LOGIN_ARG;
         for args in [
             vec!["--codex-dir"],
             vec![marker, "--codex-dir"],

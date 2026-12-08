@@ -1,7 +1,17 @@
-//! Local media discovery and preferences. No playback or process control lives here.
-use crate::themes::ThemePreview;
+//! Local media discovery, preferences, and external wallpaper tool integration.
+pub(crate) use preview::ThemePreview;
 pub(crate) mod import;
+pub(crate) mod library_order;
+pub(crate) mod paths;
+mod preview;
+pub(crate) mod tabs;
+pub(crate) mod theme_catalog;
+pub(crate) mod theme_items;
+pub(crate) mod theme_package;
+pub(crate) mod thumbnail_cache;
+pub(crate) mod thumbnail_view;
 mod video_metadata;
+pub(crate) mod wallpaper_app;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -33,20 +43,6 @@ impl MediaMode {
             Self::Images => crate::tr!("media.images"),
             Self::Videos => crate::tr!("media.videos"),
             Self::WallpaperEngine => "Wallpaper Engine",
-        }
-    }
-    pub(crate) fn from_selection(selected: Option<&str>) -> Self {
-        match selected {
-            Some(id) if id.starts_with("image:") => Self::Images,
-            Some(id) if id.starts_with("video:") => Self::Videos,
-            Some(id)
-                if id.starts_with("wallpaper-engine:")
-                    || crate::themes::live_wallpaper_selection(id).is_some()
-                    || id.starts_with("wallpaper:") =>
-            {
-                Self::WallpaperEngine
-            }
-            _ => Self::Themes,
         }
     }
     fn key(self) -> &'static str {
@@ -250,14 +246,17 @@ impl MediaLibrary {
     }
     fn read(&self) -> Result<Value> {
         Ok(
-            match crate::state_file::read(&self.path, crate::state_file::DEFAULT_MAX_BYTES)? {
+            match crate::persistence::state_file::read(
+                &self.path,
+                crate::persistence::state_file::DEFAULT_MAX_BYTES,
+            )? {
                 Value::Null => json!({}),
                 value => value,
             },
         )
     }
     fn save(&self, value: &Value) -> Result<()> {
-        crate::state_file::write(&self.path, value)
+        crate::persistence::state_file::write(&self.path, value)
     }
     pub(crate) fn set_source(&self, mode: MediaMode, path: PathBuf, add: bool) -> Result<()> {
         if add {
@@ -369,7 +368,9 @@ impl MediaLibrary {
         } else {
             let parent = sheet.parent().context("Missing media styles directory")?;
             fs::create_dir_all(parent)?;
-            crate::store::replace_all(vec![(sheet, css.as_bytes().to_vec())], |_| Ok(()))?;
+            crate::persistence::files::replace_all(vec![(sheet, css.as_bytes().to_vec())], |_| {
+                Ok(())
+            })?;
         }
         self.update_style(&mut raw, path, |record| record["json"] = json.clone())
     }
@@ -440,7 +441,7 @@ impl MediaLibrary {
         ensure!(!paths.is_empty(), crate::tr!("media.select_first"));
         let raw = self.read()?;
         let primary = default_directory(mode, configured)?;
-        let legacy = crate::themes::compatibility_roots(resource_folder(mode), &primary);
+        let legacy = paths::compatibility_roots(resource_folder(mode), &primary);
         let mut roots = vec![primary];
         roots.extend(
             raw[mode.key()]
@@ -465,7 +466,7 @@ impl MediaLibrary {
             );
             let path = fs::canonicalize(path)?;
             ensure!(
-                !crate::themes::in_compatibility_root(&path, &legacy),
+                !paths::in_compatibility_root(&path, &legacy),
                 crate::tr!("theme_editor.read_only_library")
             );
             ensure!(
@@ -559,7 +560,7 @@ impl MediaLibrary {
                     .map(|root| (root, false)),
             );
             roots.extend(
-                crate::themes::compatibility_roots(resource_folder(mode), &default)
+                paths::compatibility_roots(resource_folder(mode), &default)
                     .into_iter()
                     .map(|root| (root, true)),
             );
@@ -627,7 +628,7 @@ impl MediaLibrary {
 }
 
 pub(crate) fn default_directory(mode: MediaMode, configured: &str) -> Result<PathBuf> {
-    crate::themes::resource_directory(resource_folder(mode), configured)
+    paths::resource_directory(resource_folder(mode), configured)
 }
 
 fn resource_folder(mode: MediaMode) -> &'static str {
@@ -754,8 +755,8 @@ fn scan_files(
             let preview = Some(ThemePreview::from_file(path.clone()).for_library(mode));
             entries.push(MediaEntry {
                 bytes: (mode == MediaMode::Videos).then_some(meta.len()),
-                modified: crate::library_order::timestamp(meta.modified()),
-                created: crate::library_order::timestamp(meta.created()),
+                modified: crate::media_library::library_order::timestamp(meta.modified()),
+                created: crate::media_library::library_order::timestamp(meta.created()),
                 dimensions: (mode == MediaMode::Videos)
                     .then(|| video_metadata::dimensions(&path))
                     .flatten(),
@@ -947,8 +948,8 @@ fn scan_wallpapers(source: &[PathBuf], warnings: &mut Vec<String>) -> Vec<MediaE
                     } else {
                         None
                     },
-                    modified: crate::library_order::timestamp(metadata.modified()),
-                    created: crate::library_order::timestamp(
+                    modified: crate::media_library::library_order::timestamp(metadata.modified()),
+                    created: crate::media_library::library_order::timestamp(
                         fs::metadata(&path).and_then(|meta| meta.created()),
                     ),
                     dimensions: (kind == "video")

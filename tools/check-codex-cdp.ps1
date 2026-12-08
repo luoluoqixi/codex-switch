@@ -4,7 +4,7 @@
   "调试通道已连接，但 Codex 主窗口尚未就绪或页面结构已变化" 报错。
 
 .DESCRIPTION
-  复现 Codex Switch (src/themes/cdp.rs) 的判定逻辑：
+  复现 Codex Switch (src/codex/themes/cdp.rs) 的判定逻辑：
     1. 找到 Codex(进程名 ChatGPT/Codex) 监听的调试端口，默认 9347 / 9335。
     2. 读取 /json/list，筛选 type=page 且 url 以 app:// 开头的目标。
     3. 对每个目标通过 WebSocket 执行与 assets/dreamskin/probe.js 相同的探测：
