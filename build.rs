@@ -10,7 +10,7 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        let source = "src/codex/themes/web_wallpaper/macos.m";
+        let source = "src/media_library/live_wallpaper/macos.m";
         println!("cargo:rerun-if-changed={source}");
         for framework in [
             "AppKit",

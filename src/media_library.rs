@@ -2,6 +2,7 @@
 pub(crate) use preview::ThemePreview;
 pub(crate) mod import;
 pub(crate) mod library_order;
+pub(crate) mod live_wallpaper;
 pub(crate) mod paths;
 mod preview;
 pub(crate) mod quality;

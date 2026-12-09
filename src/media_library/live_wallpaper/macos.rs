@@ -122,7 +122,7 @@ impl Drop for PreviewWindow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::targets::codex::themes) struct Renderer(LiveWallpaperKind);
+pub(crate) struct Renderer(LiveWallpaperKind);
 
 impl Renderer {
     pub fn for_kind(kind: LiveWallpaperKind) -> Self {
@@ -138,7 +138,7 @@ struct Output {
     error: Option<String>,
 }
 
-pub(in crate::targets::codex::themes) struct Capture {
+pub(crate) struct Capture {
     pub project: PathBuf,
     pub renderer: Renderer,
     pub quality: CaptureQuality,
@@ -159,7 +159,7 @@ impl Capture {
         audio: Audio,
         quality: CaptureQuality,
     ) -> Result<Self> {
-        let entry = renderer.0.entry(&project)?;
+        let entry = super::live_entry(renderer.0, &project)?;
         let mut entry_url = reqwest::Url::parse("codex-wallpaper://project/")?;
         {
             let mut segments = entry_url

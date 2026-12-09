@@ -208,13 +208,22 @@ impl CdpConnection {
     }
 
     pub(crate) fn evaluate(&mut self, expression: &str) -> Result<Value> {
-        let result = self.call(
+        self.evaluate_with_timeout(expression, DEFAULT_COMMAND_TIMEOUT)
+    }
+
+    pub(crate) fn evaluate_with_timeout(
+        &mut self,
+        expression: &str,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let result = self.call_with_timeout(
             "Runtime.evaluate",
             json!({
                 "expression": expression,
                 "returnByValue": true,
                 "awaitPromise": false,
             }),
+            timeout,
         )?;
         if let Some(exception) = result.get("exceptionDetails") {
             let text = exception["exception"]["description"]

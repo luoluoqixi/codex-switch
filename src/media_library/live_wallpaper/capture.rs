@@ -38,7 +38,7 @@ const MAX_FRAME: usize = 8 * 1024 * 1024;
 type Latest = Arc<Mutex<Option<(u64, Arc<str>)>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::targets::codex::themes) enum Renderer {
+pub(crate) enum Renderer {
     #[allow(dead_code)] // Available as a manual fallback.
     DirectWeb,
     WebWallGl(LiveWallpaperKind),
@@ -56,7 +56,7 @@ impl Renderer {
     }
 }
 
-pub(in crate::targets::codex::themes) struct Capture {
+pub(crate) struct Capture {
     pub project: PathBuf,
     pub renderer: Renderer,
     pub quality: CaptureQuality,
@@ -79,7 +79,7 @@ impl Capture {
             Renderer::DirectWeb => LiveWallpaperKind::Web,
             Renderer::WebWallGl(kind) => kind,
         };
-        let entry = kind.entry(&project)?;
+        let entry = super::live_entry(kind, &project)?;
         let latest = Latest::default();
         let stop = Arc::new(AtomicBool::new(false));
         let audio = Arc::new(Mutex::new(prefs));
@@ -735,7 +735,7 @@ fn configure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::targets::codex::themes::WallpaperPerformance;
+    use crate::media_library::quality::WallpaperPerformance;
 
     #[test]
     #[ignore = "Set CODEX_SWITCH_SCENE_TEST_PROJECT to a downloaded Workshop scene directory"]

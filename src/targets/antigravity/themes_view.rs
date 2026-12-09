@@ -71,12 +71,15 @@ impl WorkshopTypeFilter {
 
 impl ThemeTarget for AntigravityPanel {
     fn theme_capabilities(&self) -> TargetCapabilities {
+        let live_wallpapers = cfg!(any(windows, target_os = "macos"));
         TargetCapabilities {
-            live_wallpapers: false,
+            live_wallpapers,
             theme_editor: true,
             video_transport: true,
-            unsupported_media_badge: Some(crate::tr!("antigravity.theme_codex_only_badge")),
-            unsupported_media_hint: Some(crate::tr!("antigravity.theme_codex_only_hint")),
+            unsupported_media_badge: (!live_wallpapers)
+                .then(|| crate::tr!("antigravity.theme_codex_only_badge")),
+            unsupported_media_hint: (!live_wallpapers)
+                .then(|| crate::tr!("antigravity.theme_codex_only_hint")),
         }
     }
 
@@ -151,6 +154,9 @@ impl AntigravityPanel {
             | AntigravityThemeSource::Video { path, .. } => Ok(path.clone()),
             AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. } => {
                 media_library::wallpaper_video(project_dir)
+            }
+            AntigravityThemeSource::WallpaperEngineLive { project_dir, .. } => {
+                Ok(project_dir.clone())
             }
         }
     }
@@ -488,7 +494,7 @@ impl AntigravityPanel {
                 .theme_state
                 .selected
                 .as_ref()
-                .is_some_and(AntigravityThemeSource::is_video)
+                .is_some_and(AntigravityThemeSource::has_playback_controls)
     }
 
     pub(super) fn start_playback_monitor(&mut self, cx: &mut Context<Self>) {
@@ -651,7 +657,8 @@ impl AntigravityPanel {
                 }
                 (
                     MediaMode::WallpaperEngine,
-                    AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. },
+                    AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. }
+                    | AntigravityThemeSource::WallpaperEngineLive { project_dir, .. },
                 ) => Some(project_dir.to_string_lossy().into_owned()),
                 _ => None,
             });
@@ -683,14 +690,9 @@ impl AntigravityPanel {
             return;
         };
         let source = match self.media_mode {
-            MediaMode::Videos => AntigravityThemeSource::Video {
-                path: entry.path.clone(),
-                name: entry.name.clone(),
-            },
-            MediaMode::WallpaperEngine => AntigravityThemeSource::WallpaperEngineVideo {
-                project_dir: entry.path.clone(),
-                name: entry.name.clone(),
-            },
+            MediaMode::Videos | MediaMode::WallpaperEngine => {
+                media_entry_source(&entry, self.media_mode)
+            }
             _ => return,
         };
         self.selected_item_id = Some(entry.id());
@@ -740,7 +742,8 @@ impl AntigravityPanel {
             AntigravityThemeSource::ThemePackage { .. } => MediaMode::Themes,
             AntigravityThemeSource::Image { .. } => MediaMode::Images,
             AntigravityThemeSource::Video { .. } => MediaMode::Videos,
-            AntigravityThemeSource::WallpaperEngineVideo { .. } => MediaMode::WallpaperEngine,
+            AntigravityThemeSource::WallpaperEngineVideo { .. }
+            | AntigravityThemeSource::WallpaperEngineLive { .. } => MediaMode::WallpaperEngine,
         };
         self.multi_select = false;
         self.checked_ids.clear();
@@ -1497,6 +1500,11 @@ impl AntigravityPanel {
             .selected
             .as_ref()
             .is_some_and(AntigravityThemeSource::is_video);
+        let active_has_playback = self
+            .theme_state
+            .selected
+            .as_ref()
+            .is_some_and(AntigravityThemeSource::has_playback_controls);
         let detected_external =
             matches!(snap.theme_state, ThemeRuntimeState::DetectedExternal { .. });
         let state_text = self.active_theme_status();
@@ -1704,7 +1712,9 @@ impl AntigravityPanel {
         let selected_is_video = self
             .selected_media_entry(mode)
             .is_some_and(|e| mode == MediaMode::Videos || e.kind == "video");
-        let show_video_controls = mode == MediaMode::Videos || active_is_video || selected_is_video;
+        let show_video_controls = mode == MediaMode::Videos
+            || active_is_video
+            || (!active_has_playback && selected_is_video);
 
         let library_viewport =
             self.render_library_viewport(mode, visible_media, active_id.as_deref(), disabled, cx);
@@ -1947,7 +1957,7 @@ impl AntigravityPanel {
                         let current_playback = self
                             .playback_state
                             .as_ref()
-                            .filter(|_| active_is_video);
+                            .filter(|_| active_has_playback);
                         let paused = current_playback.is_some_and(|p| p.paused);
                         let toggle_disabled = disabled
                             || self.video_seeking
@@ -2065,34 +2075,32 @@ impl AntigravityPanel {
                                         });
                                     },
                                 )
-                                .children(show_video_controls.then(|| {
-                                    transport::render_volume_popover(
-                                        VolumeControlProps {
-                                            id_prefix: "ag-",
-                                            trigger_id: None,
-                                            slider: &self.video_volume_slider,
-                                            focus: &self.video_volume_focus,
-                                            anchor: Anchor::BottomCenter,
-                                            muted: effective_muted,
-                                            disabled,
-                                            wheel_enabled: volume_wheel_enabled,
-                                            compact: true,
-                                            mute_label: None,
-                                            unmute_label: None,
-                                        },
-                                        move |_, cx| {
-                                            let _ = mute_view.update(cx, |this, cx| {
-                                                this.toggle_video_muted(cx);
-                                            });
-                                        },
-                                        move |step, debounce, window, cx| {
-                                            let _ = vol_step_view.update(cx, |this, cx| {
-                                                this.step_video_volume(step, debounce, window, cx);
-                                            });
-                                        },
-                                        cx,
-                                    )
-                                }))
+                                .child(transport::render_volume_popover(
+                                    VolumeControlProps {
+                                        id_prefix: "ag-",
+                                        trigger_id: None,
+                                        slider: &self.video_volume_slider,
+                                        focus: &self.video_volume_focus,
+                                        anchor: Anchor::BottomCenter,
+                                        muted: effective_muted,
+                                        disabled,
+                                        wheel_enabled: volume_wheel_enabled,
+                                        compact: true,
+                                        mute_label: None,
+                                        unmute_label: None,
+                                    },
+                                    move |_, cx| {
+                                        let _ = mute_view.update(cx, |this, cx| {
+                                            this.toggle_video_muted(cx);
+                                        });
+                                    },
+                                    move |step, debounce, window, cx| {
+                                        let _ = vol_step_view.update(cx, |this, cx| {
+                                            this.step_video_volume(step, debounce, window, cx);
+                                        });
+                                    },
+                                    cx,
+                                ))
                             }))
                             .children((show_transport && show_video_controls).then(|| {
                                 transport::render_video_speed(
@@ -2664,10 +2672,20 @@ fn media_entry_source(entry: &MediaEntry, mode: MediaMode) -> AntigravityThemeSo
             path: entry.path.clone(),
             name: entry.name.clone(),
         },
-        MediaMode::WallpaperEngine => AntigravityThemeSource::WallpaperEngineVideo {
-            project_dir: entry.path.clone(),
-            name: entry.name.clone(),
-        },
+        MediaMode::WallpaperEngine => {
+            if let Some(kind) = entry.live_kind(mode) {
+                AntigravityThemeSource::WallpaperEngineLive {
+                    project_dir: entry.path.clone(),
+                    name: entry.name.clone(),
+                    kind,
+                }
+            } else {
+                AntigravityThemeSource::WallpaperEngineVideo {
+                    project_dir: entry.path.clone(),
+                    name: entry.name.clone(),
+                }
+            }
+        }
         MediaMode::Themes => AntigravityThemeSource::ThemePackage {
             dir: entry.path.clone(),
             name: entry.name.clone(),

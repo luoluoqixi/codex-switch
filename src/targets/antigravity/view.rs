@@ -361,7 +361,10 @@ impl AntigravityPanel {
         let media_mode = match theme_state.selected.as_ref() {
             Some(AntigravityThemeSource::Image { .. }) => MediaMode::Images,
             Some(AntigravityThemeSource::Video { .. }) => MediaMode::Videos,
-            Some(AntigravityThemeSource::WallpaperEngineVideo { .. }) => MediaMode::WallpaperEngine,
+            Some(
+                AntigravityThemeSource::WallpaperEngineVideo { .. }
+                | AntigravityThemeSource::WallpaperEngineLive { .. },
+            ) => MediaMode::WallpaperEngine,
             Some(AntigravityThemeSource::ThemePackage { .. }) | None => MediaMode::Themes,
         };
 
@@ -492,6 +495,8 @@ impl AntigravityPanel {
             theme: theme_state.clone(),
             media_library_path,
             custom_app_path: settings.antigravity_app_path,
+            background_playback: settings.background_playback,
+            wallpaper_performance: settings.wallpaper_performance,
         }
     }
 

@@ -1,6 +1,8 @@
-use super::{LiveWallpaperKind, WallpaperPerformance, stage_player};
-use crate::media_library::ThemePreview;
-use crate::targets::codex::themes::{SceneAntialiasing, WallpaperQuality};
+use super::{LiveWallpaperKind, live_entry, stage_player};
+use crate::media_library::{
+    ThemePreview,
+    quality::{SceneAntialiasing, WallpaperPerformance, WallpaperQuality},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use std::{
@@ -65,7 +67,7 @@ impl Source {
             }
             Self::Live(project, kind) => {
                 let project = fs::canonicalize(project)?;
-                let entry = kind.entry(&project)?;
+                let entry = live_entry(kind, &project)?;
                 let entry = project_url(entry.strip_prefix(&project)?)?;
                 url.query_pairs_mut()
                     .append_pair(

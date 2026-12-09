@@ -10,9 +10,9 @@ mod video_apply;
 mod video_transfer;
 mod video_wallpaper;
 mod web_wallpaper;
-pub(crate) use crate::media_library::quality::{
-    SceneAntialiasing, WallpaperPerformance, WallpaperQuality,
-};
+pub(crate) use crate::media_library::quality::WallpaperPerformance;
+#[cfg(test)]
+use crate::media_library::quality::WallpaperQuality;
 pub(crate) use crate::media_library::theme_document::ComposerTransparency;
 use crate::media_library::{
     paths::{compatibility_roots, in_compatibility_root},

@@ -5,7 +5,8 @@
 //! DOM/CSS tokens, state file (`antigravity-theme-state.json`), and CDP globals
 //! isolated from both Codex and Antigravity-Hans localization.
 use crate::media_library::{
-    Framing, FramingMode, MediaLibrary, image_extension,
+    Framing, FramingMode, LiveWallpaperKind, MediaLibrary, image_extension,
+    live_wallpaper::live_entry,
     theme_package::{image_reference, read_theme},
     video_extension, wallpaper_video,
 };
@@ -35,10 +36,27 @@ pub(crate) const DIRECT_FILE_STAGE_JS: &str = r#"function (size, identity) {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AntigravityThemeSource {
-    ThemePackage { dir: PathBuf, name: String },
-    Image { path: PathBuf, name: String },
-    Video { path: PathBuf, name: String },
-    WallpaperEngineVideo { project_dir: PathBuf, name: String },
+    ThemePackage {
+        dir: PathBuf,
+        name: String,
+    },
+    Image {
+        path: PathBuf,
+        name: String,
+    },
+    Video {
+        path: PathBuf,
+        name: String,
+    },
+    WallpaperEngineVideo {
+        project_dir: PathBuf,
+        name: String,
+    },
+    WallpaperEngineLive {
+        project_dir: PathBuf,
+        name: String,
+        kind: LiveWallpaperKind,
+    },
 }
 
 impl AntigravityThemeSource {
@@ -51,7 +69,8 @@ impl AntigravityThemeSource {
             Self::ThemePackage { name, .. }
             | Self::Image { name, .. }
             | Self::Video { name, .. }
-            | Self::WallpaperEngineVideo { name, .. } => name,
+            | Self::WallpaperEngineVideo { name, .. }
+            | Self::WallpaperEngineLive { name, .. } => name,
         }
     }
 
@@ -59,12 +78,21 @@ impl AntigravityThemeSource {
         match self {
             Self::ThemePackage { dir, .. } => dir,
             Self::Image { path, .. } | Self::Video { path, .. } => path,
-            Self::WallpaperEngineVideo { project_dir, .. } => project_dir,
+            Self::WallpaperEngineVideo { project_dir, .. }
+            | Self::WallpaperEngineLive { project_dir, .. } => project_dir,
         }
     }
 
     pub(crate) fn is_video(&self) -> bool {
         matches!(self, Self::Video { .. } | Self::WallpaperEngineVideo { .. })
+    }
+
+    pub(crate) fn is_live_wallpaper(&self) -> bool {
+        matches!(self, Self::WallpaperEngineLive { .. })
+    }
+
+    pub(crate) fn has_playback_controls(&self) -> bool {
+        self.is_video() || self.is_live_wallpaper()
     }
 
     fn to_json(&self) -> Value {
@@ -88,6 +116,19 @@ impl AntigravityThemeSource {
                 "kind": "wallpaperEngineVideo",
                 "projectDir": project_dir,
                 "name": name,
+            }),
+            Self::WallpaperEngineLive {
+                project_dir,
+                name,
+                kind,
+            } => json!({
+                "kind": "wallpaperEngineLive",
+                "projectDir": project_dir,
+                "name": name,
+                "liveKind": match kind {
+                    LiveWallpaperKind::Web => "web",
+                    LiveWallpaperKind::Scene => "scene",
+                },
             }),
         }
     }
@@ -127,6 +168,19 @@ impl AntigravityThemeSource {
                 Some(Self::WallpaperEngineVideo {
                     project_dir: PathBuf::from(project_dir),
                     name,
+                })
+            }
+            "wallpaperEngineLive" => {
+                let project_dir = obj.get("projectDir")?.as_str().filter(|s| !s.is_empty())?;
+                let live_kind = match obj.get("liveKind").and_then(Value::as_str)? {
+                    "web" => LiveWallpaperKind::Web,
+                    "scene" => LiveWallpaperKind::Scene,
+                    _ => return None,
+                };
+                Some(Self::WallpaperEngineLive {
+                    project_dir: PathBuf::from(project_dir),
+                    name,
+                    kind: live_kind,
                 })
             }
             _ => None,
@@ -237,6 +291,12 @@ impl AntigravityThemeEffects {
         }
     }
 
+    pub(crate) fn effective_volume_percent(&self) -> u8 {
+        let target = u16::from(self.video_volume.min(100));
+        let global = u16::from(self.global_volume.min(100));
+        ((target * global + 50) / 100) as u8
+    }
+
     fn to_json(&self) -> Value {
         let clamped = self.clamped();
         json!({
@@ -340,10 +400,18 @@ pub(crate) struct DirectVideoSpec {
     pub(crate) identity: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveWallpaperSpec {
+    pub(crate) project_dir: PathBuf,
+    pub(crate) kind: LiveWallpaperKind,
+    pub(crate) identity: String,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedThemePayload {
     pub(crate) fingerprint: String,
     pub(crate) direct_video: Option<DirectVideoSpec>,
+    pub(crate) live_wallpaper: Option<LiveWallpaperSpec>,
     pub(crate) install_script: String,
 }
 
@@ -478,6 +546,10 @@ pub(crate) fn probe_theme_expression(
     )
 }
 
+pub(crate) fn exchange_web_frame_expression(arg: &str) -> String {
+    format!("window.__CODEX_SWITCH_AG_WEB_FRAMES__?.exchange?.({arg}) ?? null")
+}
+
 pub(crate) fn restore_theme_expression() -> &'static str {
     r#"(() => {
   const wasInstalled = Boolean(
@@ -491,6 +563,9 @@ pub(crate) fn restore_theme_expression() -> &'static str {
   }
   if (typeof window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__ === 'function') {
     try { window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__(); } catch {}
+  }
+  if (typeof window.__CODEX_SWITCH_AG_WEB_DISPOSE__ === 'function') {
+    try { window.__CODEX_SWITCH_AG_WEB_DISPOSE__(); } catch {}
   }
   try { delete document.documentElement.dataset.codexSwitchComposerOccluded; } catch {}
   for (const id of [
@@ -512,6 +587,8 @@ pub(crate) fn restore_theme_expression() -> &'static str {
   try { delete window.__CODEX_SWITCH_AG_THEME_FP__; } catch {}
   try { delete window.__CODEX_SWITCH_AG_THEME_CLEANUP__; } catch {}
   try { delete window.__CODEX_SWITCH_AG_PLAYBACK__; } catch {}
+  try { delete window.__CODEX_SWITCH_AG_WEB_FRAMES__; } catch {}
+  try { delete window.__CODEX_SWITCH_AG_WEB_DISPOSE__; } catch {}
   return wasInstalled ? 'restored' : 'clean';
 })()"#
 }
@@ -520,11 +597,21 @@ enum ResolvedMedia {
     None,
     ImageDataUri { data_uri: String, identity: String },
     DirectVideo(DirectVideoSpec),
+    LiveFrames(LiveWallpaperSpec),
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_payload(
     state: &AntigravityThemeState,
     media_library_path: Option<&Path>,
+) -> Result<Option<PreparedThemePayload>> {
+    prepare_payload_with_options(state, media_library_path, true)
+}
+
+pub(crate) fn prepare_payload_with_options(
+    state: &AntigravityThemeState,
+    media_library_path: Option<&Path>,
+    background_playback: bool,
 ) -> Result<Option<PreparedThemePayload>> {
     let Some(source) = state.selected.as_ref() else {
         return Ok(None);
@@ -562,6 +649,18 @@ pub(crate) fn prepare_payload(
                 custom_css,
             )
         }
+        AntigravityThemeSource::WallpaperEngineLive {
+            project_dir, kind, ..
+        } => {
+            ensure!(
+                cfg!(any(windows, target_os = "macos")),
+                "Web and Scene wallpapers require Windows or macOS"
+            );
+            let spec = resolve_live_spec(project_dir, *kind)?;
+            let (style_json, custom_css) =
+                resolve_media_style(media_library_path, &spec.project_dir, effects.full_ui)?;
+            (ResolvedMedia::LiveFrames(spec), style_json, custom_css)
+        }
     };
 
     let custom_css =
@@ -571,12 +670,14 @@ pub(crate) fn prepare_payload(
         ResolvedMedia::None => "none",
         ResolvedMedia::ImageDataUri { identity, .. } => identity.as_str(),
         ResolvedMedia::DirectVideo(spec) => spec.identity.as_str(),
+        ResolvedMedia::LiveFrames(spec) => spec.identity.as_str(),
     };
     let fingerprint = compute_fingerprint(
         source,
         media_identity,
         custom_css.as_deref().unwrap_or_default(),
         &effects,
+        background_playback,
     );
 
     let css = build_theme_css(&effects);
@@ -584,12 +685,23 @@ pub(crate) fn prepare_payload(
         ResolvedMedia::DirectVideo(spec) => Some(spec.clone()),
         _ => None,
     };
-    let install_script =
-        build_install_script(&fingerprint, &css, custom_css.as_deref(), &media, &effects)?;
+    let live_wallpaper = match &media {
+        ResolvedMedia::LiveFrames(spec) => Some(spec.clone()),
+        _ => None,
+    };
+    let install_script = build_install_script(
+        &fingerprint,
+        &css,
+        custom_css.as_deref(),
+        &media,
+        &effects,
+        background_playback,
+    )?;
 
     Ok(Some(PreparedThemePayload {
         fingerprint,
         direct_video,
+        live_wallpaper,
         install_script,
     }))
 }
@@ -848,6 +960,33 @@ pub(crate) fn resolve_video_spec(path: &Path) -> Result<DirectVideoSpec> {
     })
 }
 
+fn resolve_live_spec(project_dir: &Path, kind: LiveWallpaperKind) -> Result<LiveWallpaperSpec> {
+    let canonical = fs::canonicalize(project_dir).with_context(|| {
+        format!(
+            "Could not resolve wallpaper folder {}",
+            project_dir.display()
+        )
+    })?;
+    let entry = live_entry(kind, &canonical)?;
+    let kind_code = match kind {
+        LiveWallpaperKind::Web => "web",
+        LiveWallpaperKind::Scene => "scene",
+    };
+    let digest = Sha256::digest(
+        format!(
+            "live:{kind_code}:{}:{}",
+            canonical.display(),
+            entry.display()
+        )
+        .as_bytes(),
+    );
+    Ok(LiveWallpaperSpec {
+        project_dir: canonical,
+        kind,
+        identity: format!("{digest:x}"),
+    })
+}
+
 fn file_identity(path: &Path, metadata: &fs::Metadata) -> Result<String> {
     let modified = metadata.modified().ok();
     let digest =
@@ -878,9 +1017,10 @@ fn compute_fingerprint(
     media_identity: &str,
     custom_css: &str,
     effects: &AntigravityThemeEffects,
+    background_playback: bool,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"ag-theme-v3:");
+    hasher.update(b"ag-theme-v4:");
     hasher.update(source.id().as_bytes());
     hasher.update(b"\nmedia:");
     hasher.update(media_identity.as_bytes());
@@ -888,7 +1028,7 @@ fn compute_fingerprint(
     hasher.update(custom_css.as_bytes());
     hasher.update(
         format!(
-            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};gv={};f={}",
+            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};gv={};bp={};f={}",
             effects.transparency,
             effects.wallpaper_reveal,
             effects.wallpaper_blur,
@@ -900,6 +1040,7 @@ fn compute_fingerprint(
             effects.video_speed_tenths,
             effects.global_muted,
             effects.global_volume,
+            background_playback,
             effects.framing.json()
         )
         .as_bytes(),
@@ -1036,7 +1177,8 @@ body[data-agy-theme] .agy-sheet,
   opacity: {media_opacity:.3};
 }}
 #codex-switch-ag-theme-media > img,
-#codex-switch-ag-theme-media > video {{
+#codex-switch-ag-theme-media > video,
+#codex-switch-ag-theme-media > canvas {{
   width: 100%;
   height: 100%;
   display: block;
@@ -1084,6 +1226,7 @@ fn build_install_script(
     custom_css: Option<&str>,
     media: &ResolvedMedia,
     effects: &AntigravityThemeEffects,
+    background_playback: bool,
 ) -> Result<String> {
     let media_config = match media {
         ResolvedMedia::None => json!({ "kind": "none" }),
@@ -1098,6 +1241,13 @@ fn build_install_script(
             "muted": effects.effective_muted(),
             "volume": effects.effective_volume_ratio(),
             "playbackRate": f64::from(effects.video_speed_tenths) / 10.0,
+        }),
+        ResolvedMedia::LiveFrames(spec) => json!({
+            "kind": "web-frames",
+            "identity": spec.identity,
+            "framing": effects.framing.json(),
+            "wallpaperReveal": f64::from(effects.wallpaper_reveal) / 100.0,
+            "backgroundPlayback": background_playback,
         }),
     };
 
@@ -1139,6 +1289,11 @@ fn build_install_script(
       try {{ URL.revokeObjectURL(holder.url); }} catch {{}}
     }}
   }};
+
+  if (typeof window.__CODEX_SWITCH_AG_WEB_DISPOSE__ === 'function') {{
+    try {{ window.__CODEX_SWITCH_AG_WEB_DISPOSE__(); }} catch {{}}
+  }}
+  delete window.__CODEX_SWITCH_AG_WEB_FRAMES__;
 
   let host = document.getElementById('codex-switch-ag-theme-media');
   if (media.kind === 'none') {{
@@ -1210,13 +1365,168 @@ fn build_install_script(
         const p = videoEl.play();
         if (p && typeof p.catch === 'function') p.catch(() => {{}});
       }}
+    }} else if (media.kind === 'web-frames') {{
+      const prevState = window.__CODEX_SWITCH_AG_THEME_STATE__;
+      const keepPaused = Boolean(
+        prevState && prevState.kind === 'web-frames' && prevState.identity === media.identity && prevState.userPaused
+      );
+      if (prevState && prevState.url) revokeHolder(prevState);
+      const active = {{
+        kind: 'web-frames',
+        identity: media.identity,
+        userPaused: keepPaused,
+        framing: media.framing || {{}},
+        wallpaperReveal: Number(media.wallpaperReveal ?? 1),
+        backgroundPlayback: media.backgroundPlayback !== false,
+      }};
+      window.__CODEX_SWITCH_AG_THEME_STATE__ = active;
+
+      let canvas = host.querySelector(':scope > canvas');
+      if (!canvas) {{
+        host.textContent = '';
+        canvas = document.createElement('canvas');
+        host.appendChild(canvas);
+      }}
+      if (canvas.dataset.codexSwitchIdentity !== media.identity) {{
+        canvas.dataset.codexSwitchIdentity = media.identity;
+        const ctx = canvas.getContext('2d');
+        if (ctx && canvas.width > 0 && canvas.height > 0) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }}
+
+      const WEB_POINTER_EVENTS = ['pointermove', 'pointerdown', 'pointerup', 'pointerout', 'pointercancel'];
+      const webInput = [];
+      let webButtons = 0;
+      let webHover = false;
+      let webDecoding = false;
+      const webClicks = new Map();
+      const playbackBlocked = () => Boolean(active.userPaused || (!active.backgroundPlayback && document.hidden));
+      const queueWebPointer = (ev) => {{
+        if (ev.type === 'move' && webInput.length && webInput[webInput.length - 1].type === 'move') webInput.pop();
+        if (webInput.length >= 48) {{
+          webInput.length = 0;
+          webInput.push({{ type: 'reset' }});
+          webButtons = 0;
+          webClicks.clear();
+          return;
+        }}
+        webInput.push(ev);
+      }};
+      const leaveWebWallpaper = () => {{
+        if (webHover || webButtons) queueWebPointer({{ type: 'reset' }});
+        webHover = false;
+        webButtons = 0;
+      }};
+      const webPointerEvent = (event) => {{
+        if (!event.isTrusted || event.pointerType !== 'mouse') return;
+        if (event.type === 'pointercancel' || (event.type === 'pointerout' && !event.relatedTarget)) {{
+          leaveWebWallpaper();
+          return;
+        }}
+        if (event.type === 'pointerout') return;
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        if (!canvas.isConnected || !canvas.width || !canvas.height || document.hidden || active.wallpaperReveal <= 0 || !width || !height) {{
+          leaveWebWallpaper();
+          return;
+        }}
+        const {{ mode = 'cover', zoom = 1, x = 0.5, y = 0.5, flipHorizontal = false }} = active.framing || {{}};
+        const scale = (mode === 'contain' ? Math.min : Math.max)(width / canvas.width, height / canvas.height) * zoom;
+        const w = mode === 'stretch' ? width * zoom : canvas.width * scale;
+        const h = mode === 'stretch' ? height * zoom : canvas.height * scale;
+        const px = (event.clientX - (width - w) * x) / w;
+        const py = (event.clientY - (height - h) * y) / h;
+        const inside = px >= 0 && px < 1 && py >= 0 && py < 1;
+        const type = event.type === 'pointerdown' ? 'down' : event.type === 'pointerup' ? 'up' : 'move';
+        const mask = [1, 4, 2][event.button] ?? 0;
+        if (type !== 'move' && (!mask || (type === 'down' ? !inside : !(webButtons & mask)))) return;
+        if (type === 'move' && !inside && !webButtons) {{ leaveWebWallpaper(); return; }}
+        webHover = inside;
+        let clicks = 0;
+        if (type === 'down') {{
+          const previous = webClicks.get(event.button);
+          clicks = previous && event.timeStamp - previous.at < 500 &&
+            Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 5 ? (previous.count % 3) + 1 : 1;
+          webClicks.set(event.button, {{ at: event.timeStamp, x: event.clientX, y: event.clientY, count: clicks }});
+          webButtons |= mask;
+        }} else if (type === 'up') {{
+          clicks = webClicks.get(event.button)?.count ?? 1;
+          webButtons &= ~mask;
+        }}
+        queueWebPointer({{
+          type,
+          x: inside ? (flipHorizontal ? 1 - px : px) : -1,
+          y: inside ? py : -1,
+          button: type === 'move' ? 0 : event.button,
+          buttons: webButtons,
+          clicks,
+        }});
+      }};
+      const onVisibility = () => {{ if (document.hidden) leaveWebWallpaper(); }};
+      for (const type of WEB_POINTER_EVENTS) window.addEventListener(type, webPointerEvent, true);
+      window.addEventListener('blur', leaveWebWallpaper, true);
+      document.addEventListener('visibilitychange', onVisibility);
+      window.__CODEX_SWITCH_AG_WEB_DISPOSE__ = () => {{
+        for (const type of WEB_POINTER_EVENTS) window.removeEventListener(type, webPointerEvent, true);
+        window.removeEventListener('blur', leaveWebWallpaper, true);
+        document.removeEventListener('visibilitychange', onVisibility);
+        delete window.__CODEX_SWITCH_AG_WEB_DISPOSE__;
+      }};
+
+      const drawWebFrame = (jpeg) => {{
+        if (webDecoding || document.hidden || playbackBlocked() || typeof jpeg !== 'string' || jpeg.length > 8 * 1024 * 1024) return false;
+        if (!canvas.isConnected) return false;
+        webDecoding = true;
+        const expectedId = media.identity;
+        void (async () => {{
+          let frame;
+          try {{
+            const bytes = typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(jpeg) : (() => {{
+              const raw = atob(jpeg);
+              const decoded = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) decoded[i] = raw.charCodeAt(i);
+              return decoded;
+            }})();
+            frame = await createImageBitmap(new Blob([bytes], {{ type: 'image/jpeg' }}));
+            if (window.__CODEX_SWITCH_AG_THEME_STATE__?.identity !== expectedId || !canvas.isConnected) return;
+            if (canvas.width !== frame.width) canvas.width = frame.width;
+            if (canvas.height !== frame.height) canvas.height = frame.height;
+            canvas.getContext('2d')?.drawImage(frame, 0, 0);
+          }} catch {{
+            // Ignore malformed frames; the capture loop sends newer frames.
+          }} finally {{
+            frame?.close();
+            webDecoding = false;
+          }}
+        }})();
+        return true;
+      }};
+
+      window.__CODEX_SWITCH_AG_WEB_FRAMES__ = {{
+        exchange: (jpeg) => {{
+          const accepted = jpeg !== null && drawWebFrame(jpeg);
+          return {{ accepted, input: webInput.splice(0), paused: playbackBlocked() }};
+        }},
+        leave: leaveWebWallpaper,
+      }};
     }}
   }}
 
   const readPlayback = () => {{
-    const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
     const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
-    if (!videoEl || !st || !st.identity) return null;
+    if (!st || !st.identity) return null;
+    if (st.kind === 'web-frames') {{
+      const canvas = document.querySelector('#codex-switch-ag-theme-media > canvas');
+      if (!canvas) return null;
+      return {{
+        position: 0,
+        duration: 0,
+        seekable: false,
+        paused: Boolean(st.userPaused),
+        identity: String(st.identity),
+      }};
+    }}
+    const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
+    if (!videoEl) return null;
     const duration = Number(videoEl.duration);
     const position = Number(videoEl.currentTime);
     const seekable = Number.isFinite(duration) && duration > 0;
@@ -1231,10 +1541,15 @@ fn build_install_script(
   window.__CODEX_SWITCH_AG_PLAYBACK__ = {{
     read: readPlayback,
     setPaused: (paused) => {{
-      const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
       const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
-      if (!videoEl || !st) return null;
+      if (!st) return null;
       st.userPaused = Boolean(paused);
+      if (st.kind === 'web-frames') {{
+        if (paused) window.__CODEX_SWITCH_AG_WEB_FRAMES__?.leave?.();
+        return readPlayback();
+      }}
+      const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
+      if (!videoEl) return null;
       if (paused) {{
         videoEl.pause();
       }} else {{
@@ -1246,7 +1561,7 @@ fn build_install_script(
     seek: (position) => {{
       const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
       const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
-      if (!videoEl || !st) return null;
+      if (!videoEl || !st || st.kind === 'web-frames') return readPlayback();
       const duration = Number(videoEl.duration);
       if (!Number.isFinite(duration) || duration <= 0) return readPlayback();
       const target = Math.max(0, Math.min(duration, Number(position) || 0));
@@ -1293,6 +1608,9 @@ fn build_install_script(
     if (typeof window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__ === 'function') {{
       try {{ window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__(); }} catch {{}}
     }}
+    if (typeof window.__CODEX_SWITCH_AG_WEB_DISPOSE__ === 'function') {{
+      try {{ window.__CODEX_SWITCH_AG_WEB_DISPOSE__(); }} catch {{}}
+    }}
     for (const id of [
       'codex-switch-ag-theme-style',
       'codex-switch-ag-theme-custom-css',
@@ -1309,6 +1627,7 @@ fn build_install_script(
     delete window.__CODEX_SWITCH_AG_THEME_FP__;
     delete window.__CODEX_SWITCH_AG_THEME_CLEANUP__;
     delete window.__CODEX_SWITCH_AG_PLAYBACK__;
+    delete window.__CODEX_SWITCH_AG_WEB_FRAMES__;
   }};
   window.__CODEX_SWITCH_AG_THEME_INSTALLED__ = true;
   window.__CODEX_SWITCH_AG_THEME_FP__ = fp;
@@ -1533,6 +1852,71 @@ mod tests {
         };
         let we_payload = prepare_payload(&we_state, None).unwrap().unwrap();
         assert!(we_payload.direct_video.is_some());
+        assert!(we_payload.live_wallpaper.is_none());
+    }
+
+    #[test]
+    fn live_web_and_scene_projects_roundtrip_and_build_canvas_frame_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let web_proj = temp.path().join("we-web");
+        fs::create_dir_all(&web_proj).unwrap();
+        fs::write(web_proj.join("index.html"), "<html></html>").unwrap();
+        fs::write(
+            web_proj.join("project.json"),
+            r#"{"title":"Web Live","type":"web","file":"index.html"}"#,
+        )
+        .unwrap();
+
+        let scene_proj = temp.path().join("we-scene");
+        fs::create_dir_all(&scene_proj).unwrap();
+        fs::write(scene_proj.join("scene.pkg"), b"PKGV0001").unwrap();
+        fs::write(
+            scene_proj.join("project.json"),
+            r#"{"title":"Scene Live","type":"scene","file":"scene.json"}"#,
+        )
+        .unwrap();
+
+        for (proj, name, kind) in [
+            (&web_proj, "Web Live", LiveWallpaperKind::Web),
+            (&scene_proj, "Scene Live", LiveWallpaperKind::Scene),
+        ] {
+            let state_path = temp.path().join("state.json");
+            let state = AntigravityThemeState {
+                selected: Some(AntigravityThemeSource::WallpaperEngineLive {
+                    project_dir: proj.clone(),
+                    name: name.into(),
+                    kind,
+                }),
+                effects: AntigravityThemeEffects::default(),
+            };
+            save_state(&state_path, &state).unwrap();
+            let loaded = load_state(&state_path).unwrap();
+            assert_eq!(loaded.selected, state.selected);
+
+            let bg_on = prepare_payload_with_options(&loaded, None, true)
+                .unwrap()
+                .unwrap();
+            let bg_off = prepare_payload_with_options(&loaded, None, false)
+                .unwrap()
+                .unwrap();
+            let spec = bg_on
+                .live_wallpaper
+                .expect("live wallpaper should produce LiveWallpaperSpec");
+            assert_eq!(spec.kind, kind);
+            assert!(bg_on.direct_video.is_none());
+            assert!(
+                bg_on
+                    .install_script
+                    .contains("#codex-switch-ag-theme-media > canvas")
+            );
+            assert!(
+                bg_on
+                    .install_script
+                    .contains("__CODEX_SWITCH_AG_WEB_FRAMES__")
+            );
+            assert!(bg_on.install_script.contains("\"kind\":\"web-frames\""));
+            assert_ne!(bg_on.fingerprint, bg_off.fingerprint);
+        }
     }
 
     #[test]

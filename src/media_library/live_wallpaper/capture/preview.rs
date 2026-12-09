@@ -1,5 +1,8 @@
+use super::super::{
+    WebView2Initialization,
+    preview::{Page, Preview},
+};
 use super::*;
-use crate::targets::codex::themes::web_wallpaper::preview::{Page, Preview};
 use std::{cell::Cell, rc::Rc, sync::OnceLock};
 use windows::Win32::{
     Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
@@ -79,10 +82,9 @@ fn run(
             })),
         )?;
     }
-    let (status, env) =
-        wait(rx, stop).context(crate::targets::codex::themes::WebView2Initialization)?;
-    status.context(crate::targets::codex::themes::WebView2Initialization)?;
-    let env = env.context(crate::targets::codex::themes::WebView2Initialization)?;
+    let (status, env) = wait(rx, stop).context(WebView2Initialization)?;
+    status.context(WebView2Initialization)?;
+    let env = env.context(WebView2Initialization)?;
     let window = PreviewWindow::new(title)?;
     let (tx, rx) = mpsc::channel();
     unsafe {
@@ -516,9 +518,7 @@ impl Drop for Controller<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        media_library::ThemePreview, targets::codex::themes::web_wallpaper::preview::Source,
-    };
+    use crate::media_library::{ThemePreview, live_wallpaper::preview::Source};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, GetWindowRect, HTCAPTION, HTRIGHT, IsIconic, IsZoomed, SC_CLOSE,
         SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CYCAPTION, SM_CYSIZEFRAME, SW_MAXIMIZE,

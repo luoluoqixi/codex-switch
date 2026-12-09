@@ -12,14 +12,18 @@ use super::{
     target::{self, ClassifiedTarget, TargetKind},
     themes::{
         AgPlaybackControl, AgPlaybackState, AntigravityThemeState, DIRECT_FILE_INPUT_JS,
-        DIRECT_FILE_OBJECT_GROUP, DIRECT_FILE_STAGE_JS, DirectVideoSpec, PreparedThemePayload,
-        ThemeProbeState, ThemeRestoreOutcome, parse_theme_restore_outcome, playback_expression,
-        prepare_payload, probe_theme_expression, restore_theme_expression,
+        DIRECT_FILE_OBJECT_GROUP, DIRECT_FILE_STAGE_JS, DirectVideoSpec, LiveWallpaperSpec,
+        PreparedThemePayload, ThemeProbeState, ThemeRestoreOutcome, exchange_web_frame_expression,
+        parse_theme_restore_outcome, playback_expression, prepare_payload_with_options,
+        probe_theme_expression, restore_theme_expression,
     },
 };
 use crate::cdp::{CdpConnection, CdpEndpoint, PageTarget, list_targets};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::media_library::live_wallpaper::{Capture, Renderer};
+use crate::media_library::quality::{CaptureQuality, WallpaperPerformance};
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -28,21 +32,44 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(900);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const EVENT_DRAIN_WAIT: Duration = Duration::from_millis(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const FRAME_EXCHANGE_TIMEOUT: Duration = Duration::from_millis(300);
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LiveAudio {
+    muted: bool,
+    volume: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SessionConfig {
     pub(crate) localization_enabled: bool,
     pub(crate) localization: LocalizationConfig,
     pub(crate) theme: AntigravityThemeState,
     pub(crate) media_library_path: Option<PathBuf>,
     pub(crate) custom_app_path: String,
+    pub(crate) background_playback: bool,
+    pub(crate) wallpaper_performance: WallpaperPerformance,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            localization_enabled: false,
+            localization: LocalizationConfig::default(),
+            theme: AntigravityThemeState::default(),
+            media_library_path: None,
+            custom_app_path: String::new(),
+            background_playback: true,
+            wallpaper_performance: WallpaperPerformance::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -112,10 +139,80 @@ enum SessionCommand {
     Shutdown,
 }
 
+trait LiveFrameStream {
+    fn matches(&self, spec: &LiveWallpaperSpec, quality: CaptureQuality) -> bool;
+    fn frame_interval(&self) -> Duration;
+    fn set_audio(&mut self, audio: LiveAudio);
+    fn set_paused(&self, paused: bool);
+    fn input(&self, events: Value);
+    fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>>;
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl LiveFrameStream for Capture {
+    fn matches(&self, spec: &LiveWallpaperSpec, quality: CaptureQuality) -> bool {
+        self.project == spec.project_dir
+            && self.renderer == Renderer::for_kind(spec.kind)
+            && self.quality == quality
+    }
+
+    fn frame_interval(&self) -> Duration {
+        self.quality.frame_interval()
+    }
+
+    fn set_audio(&mut self, audio: LiveAudio) {
+        Capture::set_audio(
+            self,
+            crate::media_library::live_wallpaper::Audio {
+                muted: audio.muted,
+                volume: audio.volume,
+            },
+        );
+    }
+
+    fn set_paused(&self, paused: bool) {
+        Capture::set_paused(self, paused);
+    }
+
+    fn input(&self, events: Value) {
+        Capture::input(self, events);
+    }
+
+    fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>> {
+        Capture::latest(self)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+struct UnsupportedLiveStream;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl LiveFrameStream for UnsupportedLiveStream {
+    fn matches(&self, _: &LiveWallpaperSpec, _: CaptureQuality) -> bool {
+        false
+    }
+
+    fn frame_interval(&self) -> Duration {
+        ACTIVE_POLL_INTERVAL
+    }
+
+    fn set_audio(&mut self, _: LiveAudio) {}
+
+    fn set_paused(&self, _: bool) {}
+
+    fn input(&self, _: Value) {}
+
+    fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>> {
+        Ok(None)
+    }
+}
+
 /// Abstracts live endpoint/target discovery so tests can drive the real
 /// coordinator against deterministic loopback mock CDP servers without touching
 /// any real Antigravity installation.
 trait SessionBackend: Send + 'static {
+    type LiveStream: LiveFrameStream;
+
     fn discover_endpoint(
         &self,
         custom_app_path: &str,
@@ -126,11 +223,22 @@ trait SessionBackend: Send + 'static {
         port: u16,
         app_path: Option<&PathBuf>,
     ) -> Result<Vec<ClassifiedTarget>>;
+    fn start_live_stream(
+        &self,
+        spec: &LiveWallpaperSpec,
+        audio: LiveAudio,
+        quality: CaptureQuality,
+    ) -> Result<Self::LiveStream>;
 }
 
 struct LiveBackend;
 
 impl SessionBackend for LiveBackend {
+    #[cfg(any(windows, target_os = "macos"))]
+    type LiveStream = Capture;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    type LiveStream = UnsupportedLiveStream;
+
     fn discover_endpoint(
         &self,
         custom_app_path: &str,
@@ -176,6 +284,31 @@ impl SessionBackend for LiveBackend {
             port,
             app_path.map(PathBuf::as_path),
         ))
+    }
+
+    fn start_live_stream(
+        &self,
+        spec: &LiveWallpaperSpec,
+        audio: LiveAudio,
+        quality: CaptureQuality,
+    ) -> Result<Self::LiveStream> {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            Capture::start(
+                spec.project_dir.clone(),
+                Renderer::for_kind(spec.kind),
+                crate::media_library::live_wallpaper::Audio {
+                    muted: audio.muted,
+                    volume: audio.volume,
+                },
+                quality,
+            )
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (spec, audio, quality);
+            bail!("Web and Scene wallpapers require Windows or macOS")
+        }
     }
 }
 
@@ -300,6 +433,7 @@ struct AttachedTarget {
     conn: CdpConnection,
     applied_fingerprint: Option<String>,
     applied_theme_fingerprint: Option<String>,
+    web_frame: u64,
 }
 
 struct WorkerState<B: SessionBackend> {
@@ -307,8 +441,10 @@ struct WorkerState<B: SessionBackend> {
     backend: B,
     attached: HashMap<String, AttachedTarget>,
     attached_port: Option<u16>,
+    live_stream: Option<B::LiveStream>,
     cached_theme: Option<(
         AntigravityThemeState,
+        bool,
         Result<Option<PreparedThemePayload>, String>,
     )>,
     last_restore_notice: Option<String>,
@@ -329,6 +465,7 @@ fn run_worker<B: SessionBackend>(
         backend,
         attached: HashMap::new(),
         attached_port: None,
+        live_stream: None,
         cached_theme: None,
         last_restore_notice: None,
         last_theme_notice: None,
@@ -339,13 +476,21 @@ fn run_worker<B: SessionBackend>(
     // Perform an immediate initial sync/probe so reopening Codex Switch detects
     // already-translated or themed Antigravity instances right away.
     worker.sync_once(false);
+    let mut last_sync = Instant::now();
 
     loop {
         let active = worker.config.localization_enabled || worker.config.theme.selected.is_some();
-        let timeout = if active {
+        let sync_interval = if active {
             ACTIVE_POLL_INTERVAL
         } else {
             IDLE_POLL_INTERVAL
+        };
+        let timeout = if let Some(stream) = &worker.live_stream {
+            stream
+                .frame_interval()
+                .min(sync_interval.saturating_sub(last_sync.elapsed()))
+        } else {
+            sync_interval
         };
         match rx.recv_timeout(timeout) {
             Ok(SessionCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
@@ -362,6 +507,7 @@ fn run_worker<B: SessionBackend>(
                 }
                 if worker.config.theme != next.theme
                     || worker.config.media_library_path != next.media_library_path
+                    || worker.config.background_playback != next.background_playback
                 {
                     worker.cached_theme = None;
                 }
@@ -373,31 +519,42 @@ fn run_worker<B: SessionBackend>(
                     worker.restore_theme_targets();
                 }
                 worker.sync_once(false);
+                last_sync = Instant::now();
             }
             Ok(SessionCommand::ProbeNow) => {
                 worker.cached_theme = None;
                 worker.sync_once(false);
+                last_sync = Instant::now();
             }
             Ok(SessionCommand::RestoreNow) => {
                 worker.config.localization_enabled = false;
                 worker.restore_localization_targets();
                 worker.sync_once(false);
+                last_sync = Instant::now();
             }
             Ok(SessionCommand::RestoreThemeNow) => {
                 worker.config.theme.selected = None;
                 worker.cached_theme = None;
                 worker.restore_theme_targets();
                 worker.sync_once(false);
+                last_sync = Instant::now();
             }
             Ok(SessionCommand::Playback { control, reply }) => {
                 let result = worker.handle_playback(control);
                 let _ = reply.send(result);
             }
             Err(RecvTimeoutError::Timeout) => {
-                worker.sync_once(true);
+                if worker.live_stream.is_some() {
+                    worker.pump_live_wallpaper();
+                }
+                if last_sync.elapsed() >= sync_interval {
+                    worker.sync_once(true);
+                    last_sync = Instant::now();
+                }
             }
         }
     }
+    worker.live_stream = None;
 }
 
 impl<B: SessionBackend> WorkerState<B> {
@@ -427,21 +584,135 @@ impl<B: SessionBackend> WorkerState<B> {
     fn clear_attachments(&mut self) {
         self.attached.clear();
         self.attached_port = None;
+        self.live_stream = None;
     }
 
     fn resolved_theme_payload(&mut self) -> Result<Option<PreparedThemePayload>, String> {
-        if let Some((cached_state, cached_result)) = &self.cached_theme
+        if let Some((cached_state, cached_bg, cached_result)) = &self.cached_theme
             && *cached_state == self.config.theme
+            && *cached_bg == self.config.background_playback
         {
             return cached_result.clone();
         }
-        let result = prepare_payload(
+        let result = prepare_payload_with_options(
             &self.config.theme,
             self.config.media_library_path.as_deref(),
+            self.config.background_playback,
         )
         .map_err(|error| format!("{error:#}"));
-        self.cached_theme = Some((self.config.theme.clone(), result.clone()));
+        self.cached_theme = Some((
+            self.config.theme.clone(),
+            self.config.background_playback,
+            result.clone(),
+        ));
         result
+    }
+
+    fn sync_live_stream(
+        &mut self,
+        payload: Option<&PreparedThemePayload>,
+        has_applied_theme: bool,
+    ) -> Result<()> {
+        let Some(spec) = payload
+            .filter(|_| has_applied_theme)
+            .and_then(|p| p.live_wallpaper.as_ref())
+        else {
+            self.live_stream = None;
+            return Ok(());
+        };
+        let audio = LiveAudio {
+            muted: self.config.theme.effects.effective_muted(),
+            volume: self.config.theme.effects.effective_volume_percent(),
+        };
+        let quality = self.config.wallpaper_performance.capture(spec.kind);
+        let reuse = self
+            .live_stream
+            .as_ref()
+            .is_some_and(|stream| stream.matches(spec, quality));
+        if reuse {
+            if let Some(stream) = &mut self.live_stream {
+                stream.set_audio(audio);
+            }
+            return Ok(());
+        }
+        self.live_stream = None;
+        let stream = self.backend.start_live_stream(spec, audio, quality)?;
+        self.live_stream = Some(stream);
+        for entry in self.attached.values_mut() {
+            entry.web_frame = 0;
+        }
+        self.pump_live_wallpaper();
+        Ok(())
+    }
+
+    fn pump_live_wallpaper(&mut self) {
+        let Some(stream) = &mut self.live_stream else {
+            return;
+        };
+        let frame = match stream.latest() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.live_stream = None;
+                let current = self
+                    .snapshot
+                    .lock()
+                    .map(|g| g.state.clone())
+                    .unwrap_or_default();
+                self.publish(current, ThemeRuntimeState::Failed(format!("{error:#}")));
+                return;
+            }
+        };
+        let Some((version, jpeg)) = frame else {
+            return;
+        };
+        let mut encoded_arg: Option<String> = None;
+        let mut all_paused = true;
+        let mut broken_ids = Vec::new();
+        let mut has_main = false;
+
+        for (id, entry) in &mut self.attached {
+            if !matches!(entry.kind, TargetKind::MainPage { .. })
+                || entry.applied_theme_fingerprint.is_none()
+            {
+                continue;
+            }
+            has_main = true;
+            let arg = if entry.web_frame == version {
+                "null"
+            } else {
+                if encoded_arg.is_none() {
+                    encoded_arg = serde_json::to_string(&*jpeg).ok();
+                }
+                encoded_arg.as_deref().unwrap_or("null")
+            };
+            let expr = exchange_web_frame_expression(arg);
+            match entry
+                .conn
+                .evaluate_with_timeout(&expr, FRAME_EXCHANGE_TIMEOUT)
+            {
+                Ok(mut value) => {
+                    if value["paused"] == false {
+                        all_paused = false;
+                    }
+                    if value["accepted"] == true {
+                        entry.web_frame = version;
+                    }
+                    if let Some(input) = value.get_mut("input") {
+                        stream.input(input.take());
+                    }
+                }
+                Err(_) => {
+                    broken_ids.push(id.clone());
+                }
+            }
+        }
+        stream.set_paused(all_paused);
+        for id in broken_ids {
+            self.attached.remove(&id);
+        }
+        if !has_main {
+            self.live_stream = None;
+        }
     }
 
     fn sync_once(&mut self, periodic: bool) {
@@ -621,6 +892,14 @@ impl<B: SessionBackend> WorkerState<B> {
             }
         }
 
+        let live_stream_error = self
+            .sync_live_stream(
+                theme_payload.as_ref().and_then(|res| res.as_ref().ok()),
+                theme_applied > 0,
+            )
+            .err()
+            .map(|error| format!("{error:#}"));
+
         let loc_state = if !loc_enabled {
             if loc_external > 0 {
                 LocalizationState::DetectedExternal {
@@ -650,7 +929,9 @@ impl<B: SessionBackend> WorkerState<B> {
         let theme_state = match theme_payload {
             Some(Err(err)) => ThemeRuntimeState::Failed(err),
             Some(Ok(_)) => {
-                if !theme_failures.is_empty() && theme_applied == 0 {
+                if let Some(err) = live_stream_error {
+                    ThemeRuntimeState::Failed(err)
+                } else if !theme_failures.is_empty() && theme_applied == 0 {
                     ThemeRuntimeState::Failed(theme_failures.join("; "))
                 } else if theme_applied > 0 {
                     ThemeRuntimeState::Applied {
@@ -749,6 +1030,7 @@ impl<B: SessionBackend> WorkerState<B> {
                         if reloaded {
                             existing.applied_fingerprint = None;
                             existing.applied_theme_fingerprint = None;
+                            existing.web_frame = 0;
                         }
                     }
                     Err(_) => {
@@ -773,6 +1055,7 @@ impl<B: SessionBackend> WorkerState<B> {
                     conn,
                     applied_fingerprint: None,
                     applied_theme_fingerprint: None,
+                    web_frame: 0,
                 },
             );
         }
@@ -920,6 +1203,7 @@ impl<B: SessionBackend> WorkerState<B> {
         let verified = ThemeProbeState::from_cdp_value(&verified_val);
         if verified.matches_fingerprint {
             entry.applied_theme_fingerprint = Some(payload.fingerprint.clone());
+            entry.web_frame = 0;
             Ok(true)
         } else {
             bail!("Theme script ran, but Antigravity did not confirm theme installation");
@@ -973,8 +1257,10 @@ impl<B: SessionBackend> WorkerState<B> {
     }
 
     fn restore_theme_targets(&mut self) {
+        self.live_stream = None;
         for entry in self.attached.values_mut() {
             entry.applied_theme_fingerprint = None;
+            entry.web_frame = 0;
         }
         let Ok(Some((endpoint, app_path))) =
             self.backend.discover_endpoint(&self.config.custom_app_path)
@@ -1033,7 +1319,7 @@ impl<B: SessionBackend> WorkerState<B> {
             .theme
             .selected
             .as_ref()
-            .is_some_and(|s| s.is_video())
+            .is_some_and(|s| s.has_playback_controls())
         {
             return Ok(None);
         }
@@ -1064,6 +1350,11 @@ impl<B: SessionBackend> WorkerState<B> {
                     self.attached.remove(&id);
                 }
             }
+        }
+        if let Some(AgPlaybackControl::Pause(paused)) = control
+            && let Some(stream) = &self.live_stream
+        {
+            stream.set_paused(paused);
         }
         Ok(first_state)
     }
@@ -1150,6 +1441,8 @@ mod tests {
         staged_video_path: Arc<Mutex<String>>,
         playback_paused: Arc<Mutex<bool>>,
         playback_position: Arc<Mutex<f64>>,
+        live_frames_received: Arc<Mutex<Vec<String>>>,
+        live_pending_input: Arc<Mutex<Vec<Value>>>,
         emit_context_cleared: Arc<AtomicBool>,
     }
 
@@ -1169,8 +1462,64 @@ mod tests {
                 staged_video_path: Arc::new(Mutex::new(String::new())),
                 playback_paused: Arc::new(Mutex::new(false)),
                 playback_position: Arc::new(Mutex::new(12.5)),
+                live_frames_received: Arc::new(Mutex::new(Vec::new())),
+                live_pending_input: Arc::new(Mutex::new(Vec::new())),
                 emit_context_cleared: Arc::new(AtomicBool::new(false)),
             }
+        }
+    }
+
+    type MockFrameSlot = Arc<Mutex<Option<(u64, Arc<str>)>>>;
+
+    #[derive(Clone, Default)]
+    struct MockLiveTelemetry {
+        starts: Arc<Mutex<usize>>,
+        drops: Arc<Mutex<usize>>,
+        last_audio: Arc<Mutex<Option<LiveAudio>>>,
+        last_paused: Arc<Mutex<Option<bool>>>,
+        received_inputs: Arc<Mutex<Vec<Value>>>,
+        next_frame: MockFrameSlot,
+    }
+
+    struct MockLiveStream {
+        spec: LiveWallpaperSpec,
+        quality: CaptureQuality,
+        telemetry: MockLiveTelemetry,
+    }
+
+    impl Drop for MockLiveStream {
+        fn drop(&mut self) {
+            *self.telemetry.drops.lock().unwrap() += 1;
+        }
+    }
+
+    impl LiveFrameStream for MockLiveStream {
+        fn matches(&self, spec: &LiveWallpaperSpec, quality: CaptureQuality) -> bool {
+            self.spec.project_dir == spec.project_dir
+                && self.spec.kind == spec.kind
+                && self.quality == quality
+        }
+
+        fn frame_interval(&self) -> Duration {
+            Duration::from_millis(20)
+        }
+
+        fn set_audio(&mut self, audio: LiveAudio) {
+            *self.telemetry.last_audio.lock().unwrap() = Some(audio);
+        }
+
+        fn set_paused(&self, paused: bool) {
+            *self.telemetry.last_paused.lock().unwrap() = Some(paused);
+        }
+
+        fn input(&self, events: Value) {
+            if let Value::Array(items) = events {
+                self.telemetry.received_inputs.lock().unwrap().extend(items);
+            }
+        }
+
+        fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>> {
+            Ok(self.telemetry.next_frame.lock().unwrap().clone())
         }
     }
 
@@ -1178,9 +1527,12 @@ mod tests {
         port: u16,
         target_id: String,
         target_url: String,
+        live: MockLiveTelemetry,
     }
 
     impl SessionBackend for MockBackend {
+        type LiveStream = MockLiveStream;
+
         fn discover_endpoint(
             &self,
             _custom_app_path: &str,
@@ -1216,6 +1568,21 @@ mod tests {
                     origin: "https://127.0.0.1:10150".into(),
                 },
             }])
+        }
+
+        fn start_live_stream(
+            &self,
+            spec: &LiveWallpaperSpec,
+            audio: LiveAudio,
+            quality: CaptureQuality,
+        ) -> Result<Self::LiveStream> {
+            *self.live.starts.lock().unwrap() += 1;
+            *self.live.last_audio.lock().unwrap() = Some(audio);
+            Ok(MockLiveStream {
+                spec: spec.clone(),
+                quality,
+                telemetry: self.live.clone(),
+            })
         }
     }
 
@@ -1352,6 +1719,26 @@ mod tests {
                 "identity": vid,
             });
         }
+        if expr.contains("__CODEX_SWITCH_AG_WEB_FRAMES__?.exchange?.(") {
+            let paused = *state.playback_paused.lock().unwrap();
+            let mut accepted = false;
+            if let Some(rest) = expr
+                .split("__CODEX_SWITCH_AG_WEB_FRAMES__?.exchange?.(")
+                .nth(1)
+                && let Some(arg) = rest.strip_suffix(") ?? null")
+                && arg != "null"
+                && let Ok(jpeg) = serde_json::from_str::<String>(arg)
+            {
+                state.live_frames_received.lock().unwrap().push(jpeg);
+                accepted = true;
+            }
+            let input: Vec<Value> = state.live_pending_input.lock().unwrap().drain(..).collect();
+            return json!({
+                "accepted": accepted,
+                "paused": paused,
+                "input": input,
+            });
+        }
         if expr.contains("__CODEX_SWITCH_AG_THEME_FP__") && expr.contains("hasVideoBlob") {
             let installed = *state.theme_installed.lock().unwrap();
             let fp = state.theme_fingerprint.lock().unwrap().clone();
@@ -1450,15 +1837,13 @@ mod tests {
         let session = AntigravitySession::with_backend(
             SessionConfig {
                 localization_enabled: true,
-                localization: LocalizationConfig::default(),
-                theme: AntigravityThemeState::default(),
-                media_library_path: None,
-                custom_app_path: String::new(),
+                ..SessionConfig::default()
             },
             MockBackend {
                 port,
                 target_id: "win-1".into(),
                 target_url: "https://127.0.0.1:10150/c/conv".into(),
+                live: MockLiveTelemetry::default(),
             },
         );
 
@@ -1476,9 +1861,7 @@ mod tests {
                     target: "设置".into(),
                 }],
             },
-            theme: AntigravityThemeState::default(),
-            media_library_path: None,
-            custom_app_path: String::new(),
+            ..SessionConfig::default()
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while *state.inject_count.lock().unwrap() < 2 && Instant::now() < deadline {
@@ -1495,10 +1878,7 @@ mod tests {
 
         session.configure(SessionConfig {
             localization_enabled: false,
-            localization: LocalizationConfig::default(),
-            theme: AntigravityThemeState::default(),
-            media_library_path: None,
-            custom_app_path: String::new(),
+            ..SessionConfig::default()
         });
         let after_off = wait_for(&session, |s| matches!(s.state, LocalizationState::Off));
         assert!(after_off.last_restore_notice.is_some());
@@ -1517,15 +1897,13 @@ mod tests {
         let session = AntigravitySession::with_backend(
             SessionConfig {
                 localization_enabled: false,
-                localization: LocalizationConfig::default(),
-                theme: AntigravityThemeState::default(),
-                media_library_path: None,
-                custom_app_path: String::new(),
+                ..SessionConfig::default()
             },
             MockBackend {
                 port,
                 target_id: "win-prev".into(),
                 target_url: "https://127.0.0.1:10150/c/conv".into(),
+                live: MockLiveTelemetry::default(),
             },
         );
 
@@ -1566,15 +1944,14 @@ mod tests {
         let session = AntigravitySession::with_backend(
             SessionConfig {
                 localization_enabled: true,
-                localization: LocalizationConfig::default(),
                 theme: initial_theme.clone(),
-                media_library_path: None,
-                custom_app_path: String::new(),
+                ..SessionConfig::default()
             },
             MockBackend {
                 port,
                 target_id: "win-coexist".into(),
                 target_url: "https://127.0.0.1:10150/c/conv".into(),
+                live: MockLiveTelemetry::default(),
             },
         );
 
@@ -1612,10 +1989,8 @@ mod tests {
         updated_theme.effects.transparency = 60;
         session.configure(SessionConfig {
             localization_enabled: true,
-            localization: LocalizationConfig::default(),
             theme: updated_theme.clone(),
-            media_library_path: None,
-            custom_app_path: String::new(),
+            ..SessionConfig::default()
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while *state.theme_inject_count.lock().unwrap() < 2 && Instant::now() < deadline {
@@ -1631,10 +2006,7 @@ mod tests {
         // Disabling ONLY the theme restores theme cleanly while keeping localization active!
         session.configure(SessionConfig {
             localization_enabled: true,
-            localization: LocalizationConfig::default(),
-            theme: AntigravityThemeState::default(),
-            media_library_path: None,
-            custom_app_path: String::new(),
+            ..SessionConfig::default()
         });
         let snap = wait_for(&session, |s| {
             matches!(s.theme_state, ThemeRuntimeState::Off)
@@ -1645,6 +2017,125 @@ mod tests {
         assert_eq!(*state.restore_count.lock().unwrap(), 0);
         assert!(*state.installed.lock().unwrap());
         assert!(!*state.theme_installed.lock().unwrap());
+
+        drop(session);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn live_web_wallpaper_streams_frames_forwards_input_updates_audio_and_cleans_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let proj = temp.path().join("we-web");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("index.html"), "<html><body>live</body></html>").unwrap();
+        fs::write(
+            proj.join("project.json"),
+            r#"{"title":"Neon Web","type":"web","file":"index.html"}"#,
+        )
+        .unwrap();
+
+        let state = MockPageState::new(false, "");
+        state
+            .live_pending_input
+            .lock()
+            .unwrap()
+            .push(json!({"type":"move","x":0.5,"y":0.25}));
+        let (port, stop, handle) = spawn_mock_ws_server(state.clone());
+
+        let live = MockLiveTelemetry::default();
+        *live.next_frame.lock().unwrap() = Some((1, Arc::from("ZmFrZS1qcGVnLTE=")));
+
+        let initial_theme = AntigravityThemeState {
+            selected: Some(AntigravityThemeSource::WallpaperEngineLive {
+                project_dir: proj.clone(),
+                name: "Neon Web".into(),
+                kind: crate::media_library::LiveWallpaperKind::Web,
+            }),
+            effects: AntigravityThemeEffects {
+                video_volume: 80,
+                global_volume: 50,
+                video_muted: false,
+                global_muted: false,
+                ..AntigravityThemeEffects::default()
+            },
+        };
+
+        let session = AntigravitySession::with_backend(
+            SessionConfig {
+                theme: initial_theme.clone(),
+                ..SessionConfig::default()
+            },
+            MockBackend {
+                port,
+                target_id: "win-live".into(),
+                target_url: "https://127.0.0.1:10150/c/conv".into(),
+                live: live.clone(),
+            },
+        );
+
+        wait_for(&session, |s| {
+            matches!(s.theme_state, ThemeRuntimeState::Applied { windows: 1, .. })
+        });
+        assert_eq!(*live.starts.lock().unwrap(), 1);
+        assert_eq!(
+            *live.last_audio.lock().unwrap(),
+            Some(LiveAudio {
+                muted: false,
+                volume: 40
+            })
+        );
+        assert_eq!(*live.last_paused.lock().unwrap(), Some(false));
+        assert_eq!(
+            *state.live_frames_received.lock().unwrap(),
+            vec!["ZmFrZS1qcGVnLTE=".to_owned()]
+        );
+        assert_eq!(
+            *live.received_inputs.lock().unwrap(),
+            vec![json!({"type":"move","x":0.5,"y":0.25})]
+        );
+
+        // Next frame streams automatically without restarting capture.
+        *live.next_frame.lock().unwrap() = Some((2, Arc::from("ZmFrZS1qcGVnLTI=")));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while state.live_frames_received.lock().unwrap().len() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            *state.live_frames_received.lock().unwrap(),
+            vec!["ZmFrZS1qcGVnLTE=".to_owned(), "ZmFrZS1qcGVnLTI=".to_owned()]
+        );
+        assert_eq!(*live.starts.lock().unwrap(), 1);
+
+        // Pausing via playback control propagates to live stream immediately.
+        let _ = session.playback(Some(AgPlaybackControl::Pause(true)));
+        assert_eq!(*live.last_paused.lock().unwrap(), Some(true));
+
+        // Updating volume/mute reuses the existing live stream without restarting it.
+        let mut muted_theme = initial_theme.clone();
+        muted_theme.effects.video_muted = true;
+        session.configure(SessionConfig {
+            theme: muted_theme,
+            ..SessionConfig::default()
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while *live.last_audio.lock().unwrap()
+            != Some(LiveAudio {
+                muted: true,
+                volume: 40,
+            })
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(*live.starts.lock().unwrap(), 1);
+
+        // Turning off theme drops the live capture cleanly.
+        session.configure(SessionConfig::default());
+        wait_for(&session, |s| {
+            matches!(s.theme_state, ThemeRuntimeState::Off)
+        });
+        assert_eq!(*live.drops.lock().unwrap(), 1);
 
         drop(session);
         stop.store(true, Ordering::Relaxed);

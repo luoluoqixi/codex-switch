@@ -26,6 +26,9 @@ pub(super) fn source_document_id(source: &AntigravityThemeSource) -> String {
         AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. } => {
             format!("wallpaper-engine:{}", project_dir.display())
         }
+        AntigravityThemeSource::WallpaperEngineLive {
+            project_dir, kind, ..
+        } => crate::media_library::theme_document::live_selection_id(project_dir, *kind),
     }
 }
 
