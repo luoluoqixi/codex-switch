@@ -143,7 +143,7 @@ trait LiveFrameStream {
     fn matches(&self, spec: &LiveWallpaperSpec, quality: CaptureQuality) -> bool;
     fn frame_interval(&self) -> Duration;
     fn set_audio(&mut self, audio: LiveAudio);
-    fn set_paused(&self, paused: bool);
+    fn set_paused(&mut self, paused: bool);
     fn input(&self, events: Value);
     fn latest(&mut self) -> Result<Option<(u64, Arc<str>)>>;
 }
@@ -170,7 +170,7 @@ impl LiveFrameStream for Capture {
         );
     }
 
-    fn set_paused(&self, paused: bool) {
+    fn set_paused(&mut self, paused: bool) {
         Capture::set_paused(self, paused);
     }
 
@@ -198,7 +198,7 @@ impl LiveFrameStream for UnsupportedLiveStream {
 
     fn set_audio(&mut self, _: LiveAudio) {}
 
-    fn set_paused(&self, _: bool) {}
+    fn set_paused(&mut self, _: bool) {}
 
     fn input(&self, _: Value) {}
 
@@ -1352,7 +1352,7 @@ impl<B: SessionBackend> WorkerState<B> {
             }
         }
         if let Some(AgPlaybackControl::Pause(paused)) = control
-            && let Some(stream) = &self.live_stream
+            && let Some(stream) = &mut self.live_stream
         {
             stream.set_paused(paused);
         }
@@ -1508,7 +1508,7 @@ mod tests {
             *self.telemetry.last_audio.lock().unwrap() = Some(audio);
         }
 
-        fn set_paused(&self, paused: bool) {
+        fn set_paused(&mut self, paused: bool) {
             *self.telemetry.last_paused.lock().unwrap() = Some(paused);
         }
 

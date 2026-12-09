@@ -540,6 +540,7 @@ void codex_wallpaper_close(void *handle) {
     __weak CodexPreview *weak = self;
     [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:@"codex-switch-wallpaper-local-v1"
         encodedContentRuleList:WallpaperRules completionHandler:^(WKContentRuleList *list, NSError *error) {
+        (void)error;
         CodexPreview *preview = weak;
         if (!preview.window) return;
         if (!list || !player || !url) {

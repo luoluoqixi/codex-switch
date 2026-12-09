@@ -5,7 +5,7 @@ use crate::media_library::{
     theme_items::{self, ThemeItemState},
     ui::{
         capabilities::{TargetCapabilities, ThemeTarget},
-        chrome::{self, EffectSliders},
+        chrome::{self, EffectKind, EffectSliders},
         view_prefs::{PreferenceWriter, ThemeLayout, ThemeView},
     },
 };
@@ -44,6 +44,7 @@ pub(super) struct ThemePanel {
     pub(super) full_ui: bool,
     pub(super) dirty: bool,
     adjusting: bool,
+    effects_debounce: Option<Task<()>>,
     pub(super) synced: bool,
     pub(super) editor_closed: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -86,6 +87,7 @@ impl ThemePanel {
         .map(|state| {
             cx.subscribe(state, |this, _, event: &SliderEvent, cx| {
                 if matches!(event, SliderEvent::Change(_)) {
+                    this.theme_ui.effects_debounce = None;
                     this.theme_ui.dirty = true;
                     this.theme_ui.adjusting = true;
                     cx.notify();
@@ -179,6 +181,7 @@ impl ThemePanel {
             full_ui: false,
             dirty: false,
             adjusting: false,
+            effects_debounce: None,
             synced: false,
             editor_closed: None,
             _subscriptions: subscriptions,
@@ -464,11 +467,52 @@ impl Switcher {
         )
     }
 
+    fn step_theme_effect(
+        &mut self,
+        kind: EffectKind,
+        delta: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.loaded || self.themes.selected.is_none() || self.theme_ui.adjusting {
+            return;
+        }
+        let (slider, max) = match kind {
+            EffectKind::Panel => (&self.theme_ui.panel_slider, 100u8),
+            EffectKind::Wallpaper => (&self.theme_ui.wallpaper_slider, 100u8),
+            EffectKind::Blur => (&self.theme_ui.blur_slider, 24u8),
+        };
+        let current = slider.read(cx).value().start().round() as u8;
+        let next = current.saturating_add_signed(delta).min(max);
+        if next != current {
+            slider.update(cx, |slider, cx| {
+                slider.set_value(f32::from(next), window, cx)
+            });
+            self.theme_ui.dirty = true;
+            cx.notify();
+        }
+        if !self.theme_ui.dirty {
+            return;
+        }
+        self.theme_ui.effects_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.theme_ui.effects_debounce = None;
+                this.flush_theme_effects(cx);
+            });
+        }));
+    }
+
     pub(super) fn take_pending_theme_effects(
         &mut self,
         cx: &App,
     ) -> Option<(u8, u8, ComposerTransparency, u8, bool)> {
-        if !self.theme_ui.dirty || self.theme_ui.adjusting {
+        if !self.theme_ui.dirty
+            || self.theme_ui.adjusting
+            || self.theme_ui.effects_debounce.is_some()
+        {
             return None;
         }
         self.theme_ui.dirty = false;
@@ -1054,18 +1098,20 @@ impl Switcher {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_delete_themes(this.theme_targets(), window, cx)
                             }))
-                    }),
+                    })
+                    .child(div().h_4().w(px(1.)).bg(cx.theme().border))
+                    .child(self.render_effect_sliders(inline_effects, effects_disabled, cx)),
             )
-            .child(self.render_effect_sliders(inline_effects, effects_disabled, cx))
     }
 
     pub(super) fn render_effect_sliders(
         &self,
         inline: bool,
         disabled: bool,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> impl IntoElement {
         let panel = &self.theme_ui;
+        let step_view = cx.entity().downgrade();
         chrome::render_effects_bar(
             "codex-eff",
             inline,
@@ -1076,6 +1122,11 @@ impl Switcher {
                 composer: &panel.composer_slider,
                 composer_occluded: &panel.composer_occluded_slider,
                 blur: &panel.blur_slider,
+            },
+            move |kind, delta, window, cx| {
+                let _ = step_view.update(cx, |this, cx| {
+                    this.step_theme_effect(kind, delta, window, cx);
+                });
             },
             cx,
         )
@@ -1154,11 +1205,7 @@ fn theme_context_menu(
             );
         }
         for (label, icon, command) in [
-            (
-                crate::tr!("theme_panel.switch"),
-                IconName::ArrowLeftRight,
-                0,
-            ),
+            (crate::tr!("media.apply"), IconName::ArrowLeftRight, 0),
             (crate::tr!("theme_panel.edit"), IconName::FilePen, 1),
             (
                 crate::tr!("theme_controls.open_theme_folder"),

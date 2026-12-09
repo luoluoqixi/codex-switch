@@ -15,6 +15,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 use gpui_kit::*;
+use std::rc::Rc;
 
 /// Shared slider references for the 5 universal theme appearance controls.
 pub(crate) struct EffectSliders<'a> {
@@ -301,36 +302,58 @@ pub(crate) fn render_layout_controls(
         .child(buttons)
 }
 
-/// Renders the unified effects bar (Panel, Theme, Blur sliders + Composer
-/// transparency Popover button) used identically by Codex and Antigravity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectKind {
+    Panel,
+    Wallpaper,
+    Blur,
+}
+
+/// Renders the unified effects bar as compact Popover buttons (Panel, Theme,
+/// Blur showing their current values with scroll-wheel stepping, plus Composer
+/// transparency) used identically by Codex and Antigravity.
 pub(crate) fn render_effects_bar(
     id_prefix: &'static str,
-    inline: bool,
+    _inline: bool,
     disabled: bool,
     sliders: EffectSliders<'_>,
+    on_step: impl Fn(EffectKind, i8, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    let on_step = Rc::new(on_step);
     let controls = [
         (
+            EffectKind::Panel,
+            "panel",
             sliders.panel,
             "theme_controls.panel_transparency",
             "theme_controls.compact_panel",
             "theme_editor.panel_transparency",
             "%",
+            5i8,
+            Anchor::BottomLeft,
         ),
         (
+            EffectKind::Wallpaper,
+            "wallpaper",
             sliders.wallpaper,
             "theme_controls.theme_transparency",
             "theme_controls.compact_theme",
             "theme_editor.wallpaper_transparency",
             "%",
+            5i8,
+            Anchor::BottomCenter,
         ),
         (
+            EffectKind::Blur,
+            "blur",
             sliders.blur,
             "antigravity.theme_blur",
             "antigravity.theme_compact_blur",
             "antigravity.theme_blur",
             "px",
+            1i8,
+            Anchor::BottomCenter,
         ),
     ];
 
@@ -346,7 +369,7 @@ pub(crate) fn render_effects_bar(
         .disabled(disabled);
     let composer_popover =
         Popover::new(SharedString::from(format!("{id_prefix}-composer-popover")))
-            .anchor(Anchor::BottomRight)
+            .anchor(Anchor::BottomCenter)
             .trigger(composer_trigger)
             .child(
                 div()
@@ -378,45 +401,77 @@ pub(crate) fn render_effects_bar(
     div()
         .flex()
         .items_center()
-        .gap_4()
-        .children(
-            controls
-                .into_iter()
-                .map(|(state, label, short_label, title, unit)| {
-                    let value = state.read(cx).value().start().round() as u8;
-                    let title = crate::app::i18n::text(title);
-                    let slider = Slider::new(state)
-                        .w_full()
-                        .disabled(disabled)
-                        .accessibility_label(title);
-                    if !inline {
-                        return if unit == "px" {
-                            effect_px_slider_column(title, value, slider)
-                        } else {
-                            effect_slider_column(label, value, slider)
+        .flex_wrap()
+        .gap_2()
+        .children(controls.into_iter().map(
+            |(kind, key, state, label, short_label, title, unit, step_size, anchor)| {
+                let value = state.read(cx).value().start().round() as u8;
+                let title = crate::app::i18n::text(title);
+                let short = crate::app::i18n::text(short_label);
+                let trigger_label = format!("{short} {value}{unit}");
+                let slider = Slider::new(state)
+                    .w_full()
+                    .disabled(disabled)
+                    .accessibility_label(title);
+                let content = if unit == "px" {
+                    effect_px_slider_column(title, value, slider)
+                } else {
+                    effect_slider_column(label, value, slider)
+                };
+                let trigger = Button::new(SharedString::from(format!("{id_prefix}-{key}-trigger")))
+                    .outline()
+                    .small()
+                    .label(trigger_label)
+                    .tooltip(title)
+                    .accessibility_label(title)
+                    .disabled(disabled);
+                let on_wheel_trigger = Rc::clone(&on_step);
+                let on_wheel_content = Rc::clone(&on_step);
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-{key}-wheel")))
+                    .flex_shrink_0()
+                    .on_scroll(move |event: &ScrollEvent, window, cx| {
+                        if disabled {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(px(1.)).y;
+                        let step = match delta.partial_cmp(&px(0.)) {
+                            Some(std::cmp::Ordering::Greater) => step_size,
+                            Some(std::cmp::Ordering::Less) => -step_size,
+                            _ => return,
                         };
-                    }
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}:{short_label}")))
-                                .flex()
-                                .items_center()
-                                .flex_shrink_0()
-                                .gap_1()
-                                .text_xs()
-                                .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
-                                .child(crate::app::i18n::text(short_label))
-                                .child(div().w_9().text_right().child(format!("{value}{unit}"))),
-                        )
-                        .child(div().flex_1().min_w_0().child(slider))
-                }),
-        )
+                        cx.stop_propagation();
+                        on_wheel_trigger(kind, step, window, cx);
+                    })
+                    .child(
+                        Popover::new(SharedString::from(format!("{id_prefix}-{key}-popover")))
+                            .anchor(anchor)
+                            .trigger(trigger)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{id_prefix}-{key}-popover-wheel"
+                                    )))
+                                    .w(rems(15.))
+                                    .p_1()
+                                    .on_scroll(move |event: &ScrollEvent, window, cx| {
+                                        if disabled {
+                                            return;
+                                        }
+                                        let delta = event.delta.pixel_delta(px(1.)).y;
+                                        let step = match delta.partial_cmp(&px(0.)) {
+                                            Some(std::cmp::Ordering::Greater) => step_size,
+                                            Some(std::cmp::Ordering::Less) => -step_size,
+                                            _ => return,
+                                        };
+                                        cx.stop_propagation();
+                                        on_wheel_content(kind, step, window, cx);
+                                    })
+                                    .child(content),
+                            ),
+                    )
+            },
+        ))
         .child(div().flex_shrink_0().child(composer_popover))
 }
 

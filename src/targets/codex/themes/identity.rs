@@ -37,11 +37,10 @@ fn looks_like_codex(path: &Path) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn native_listener_table_rejects_this_tools_port_as_codex() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -58,7 +57,6 @@ mod tests {
         verify_listener(port, Some(&std::env::current_exe().unwrap())).unwrap();
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn identity_fallback_does_not_accept_an_executable_name_alone() {
         assert!(!looks_like_codex(Path::new(r"C:\random\ChatGPT.exe")));

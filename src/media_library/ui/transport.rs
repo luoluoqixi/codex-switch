@@ -509,7 +509,7 @@ pub(crate) fn render_video_progress(props: ProgressBarProps<'_>, cx: &App) -> Di
         .flex()
         .items_center()
         .gap_2()
-        .w_56()
+        .w(rems(11.))
         .flex_shrink_0()
         .child(
             Slider::new(props.slider)

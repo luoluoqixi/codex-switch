@@ -944,9 +944,7 @@ impl Switcher {
                 == mode
                 && self.themes.media_path() == Some(path.as_path());
         let can_apply = entry.can_apply(mode);
-        let can_adjust = entry.can_adjust(mode);
         let style_id = media_style_id(entry, mode);
-        let is_live = entry.live_kind(mode).is_some();
         let multi_select = self.theme_ui.media.multi_select
             && matches!(mode, MediaMode::Images | MediaMode::Videos);
         let selected = if multi_select {
@@ -1015,24 +1013,18 @@ impl Switcher {
                 let apply_owner = owner.clone();
                 let apply_path = context_path.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(if !can_adjust || is_live {
-                        crate::tr!("media.apply_wallpaper")
-                    } else if mode != MediaMode::Images {
-                        crate::tr!("media.apply_video")
-                    } else {
-                        crate::tr!("media.apply_image")
-                    })
-                    .icon(IconName::ArrowLeftRight)
-                    .disabled(multi_select)
-                    .on_click(move |_, window, cx| {
-                        let _ = apply_owner.update(cx, |this, cx| {
-                            this.theme_ui
-                                .media
-                                .selected
-                                .insert(mode as u8, apply_path.to_string_lossy().into_owned());
-                            this.activate_media(window, cx);
-                        });
-                    }),
+                    PopupMenuItem::new(crate::tr!("media.apply"))
+                        .icon(IconName::ArrowLeftRight)
+                        .disabled(multi_select)
+                        .on_click(move |_, window, cx| {
+                            let _ = apply_owner.update(cx, |this, cx| {
+                                this.theme_ui
+                                    .media
+                                    .selected
+                                    .insert(mode as u8, apply_path.to_string_lossy().into_owned());
+                                this.activate_media(window, cx);
+                            });
+                        }),
                 );
             }
             // Every applicable wallpaper, including Wallpaper Engine web
@@ -1580,6 +1572,27 @@ impl Switcher {
                                         }))
                                 },
                             ))
+                            .children(
+                                (mode != MediaMode::WallpaperEngine
+                                    || can_apply
+                                    || self.themes.web_active())
+                                .then(|| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().h_4().w(px(1.)).bg(cx.theme().border))
+                                        .child(self.render_effect_sliders(
+                                            inline_effects,
+                                            disabled
+                                                || (self.themes.image.is_none()
+                                                    && self.themes.video.is_none()
+                                                    && !self.themes.web_active())
+                                                || !self.theme_ui.synced,
+                                            cx,
+                                        ))
+                                }),
+                            )
                             .child(div().flex_1())
                             .children(
                                 matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
@@ -1601,23 +1614,7 @@ impl Switcher {
                                     && video_controls)
                                     .then(|| self.render_video_progress(transport_disabled, cx)),
                             )
-                    })
-                    .children(
-                        (mode != MediaMode::WallpaperEngine
-                            || can_apply
-                            || self.themes.web_active())
-                        .then(|| {
-                            self.render_effect_sliders(
-                                inline_effects,
-                                disabled
-                                    || (self.themes.image.is_none()
-                                        && self.themes.video.is_none()
-                                        && !self.themes.web_active())
-                                    || !self.theme_ui.synced,
-                                cx,
-                            )
-                        }),
-                    ),
+                    }),
             )
     }
 }

@@ -26,6 +26,12 @@ struct AppShell {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_media: [Vec<TrayTheme>; 3],
     #[cfg(any(target_os = "windows", target_os = "macos"))]
+    tray_antigravity: TrayAntigravity,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    tray_antigravity_themes: Vec<TrayTheme>,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    tray_antigravity_media: [Vec<TrayTheme>; 3],
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_audio: TrayAudio,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     _tray_observers: Vec<Subscription>,
@@ -41,6 +47,11 @@ enum Command {
     SwitchProfile(String),
     SwitchTheme(Option<String>),
     SwitchMedia(MediaMode, PathBuf),
+    RestartAntigravity,
+    CloseAntigravity,
+    ToggleAntigravityLocalization,
+    SwitchAntigravityTheme(Option<String>),
+    SwitchAntigravityMedia(MediaMode, PathBuf),
     ToggleGlobalMute,
     Quit,
 }
@@ -90,6 +101,12 @@ pub(crate) fn start(
         tray_themes: Vec::new(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_media: Default::default(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        tray_antigravity: TrayAntigravity::default(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        tray_antigravity_themes: Vec::new(),
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        tray_antigravity_media: Default::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_audio: TrayAudio::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -307,6 +324,48 @@ fn dispatch(command: Command, cx: &mut App) {
         });
         return;
     }
+    if matches!(command, Command::ToggleAntigravityLocalization) {
+        if !workspace.read(cx).any_operation_pending(cx) {
+            let antigravity = workspace.read(cx).antigravity().clone();
+            antigravity.update(cx, |panel, cx| panel.toggle_localization_from_tray(cx));
+        }
+        return;
+    }
+    if let Command::SwitchAntigravityTheme(id) = command {
+        if !workspace.read(cx).any_operation_pending(cx) {
+            let antigravity = workspace.read(cx).antigravity().clone();
+            antigravity.update(cx, |panel, cx| panel.select_theme_from_tray(id, cx));
+        }
+        return;
+    }
+    if let Command::SwitchAntigravityMedia(mode, path) = command {
+        if !workspace.read(cx).any_operation_pending(cx) {
+            let antigravity = workspace.read(cx).antigravity().clone();
+            antigravity.update(cx, |panel, cx| {
+                panel.switch_media_from_tray(mode, &path, cx)
+            });
+        }
+        return;
+    }
+    if matches!(
+        command,
+        Command::RestartAntigravity | Command::CloseAntigravity
+    ) {
+        if workspace.read(cx).any_operation_pending(cx) {
+            return;
+        }
+        let origin = main_window_handle(cx).filter(|handle| {
+            cx.update_window(*handle, |_, window, _| window.is_visible())
+                .unwrap_or(false)
+        });
+        let antigravity = workspace.read(cx).antigravity().clone();
+        antigravity.update(cx, |panel, cx| match command {
+            Command::RestartAntigravity => panel.restart_from_tray(origin, cx),
+            Command::CloseAntigravity => panel.close_from_tray(origin, cx),
+            _ => unreachable!(),
+        });
+        return;
+    }
     if matches!(command, Command::Quit)
         && !workspace.read(cx).any_operation_pending(cx)
         && !workspace.read(cx).exit_needs_confirmation(cx)
@@ -325,6 +384,11 @@ fn dispatch(command: Command, cx: &mut App) {
         | Command::SwitchProfile(_)
         | Command::SwitchTheme(_)
         | Command::SwitchMedia(..)
+        | Command::RestartAntigravity
+        | Command::CloseAntigravity
+        | Command::ToggleAntigravityLocalization
+        | Command::SwitchAntigravityTheme(_)
+        | Command::SwitchAntigravityMedia(..)
         | Command::ToggleGlobalMute
         | Command::CloseChatGpt
         | Command::OpenConfigDirectory => {
@@ -338,6 +402,9 @@ const SWITCH_PROFILE_PREFIX: &str = "switch-profile:";
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const SWITCH_THEME_PREFIX: &str = "switch-theme:";
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const ANTIGRAVITY_SWITCH_THEME_PREFIX: &str = "antigravity-switch-theme:";
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(PartialEq, Eq)]
@@ -390,12 +457,31 @@ fn media_menu_prefix(mode: MediaMode) -> &'static str {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+fn antigravity_media_menu_prefix(mode: MediaMode) -> &'static str {
+    match mode {
+        MediaMode::Images => "antigravity-switch-image:",
+        MediaMode::Videos => "antigravity-switch-video:",
+        MediaMode::WallpaperEngine => "antigravity-switch-wallpaper-engine:",
+        MediaMode::Themes => unreachable!(),
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn media_command(id: &str) -> Option<Command> {
-    TRAY_MEDIA_MODES.into_iter().find_map(|mode| {
-        id.strip_prefix(media_menu_prefix(mode))
-            .filter(|path| !path.is_empty())
-            .map(|path| Command::SwitchMedia(mode, PathBuf::from(path)))
-    })
+    TRAY_MEDIA_MODES
+        .into_iter()
+        .find_map(|mode| {
+            id.strip_prefix(media_menu_prefix(mode))
+                .filter(|path| !path.is_empty())
+                .map(|path| Command::SwitchMedia(mode, PathBuf::from(path)))
+        })
+        .or_else(|| {
+            TRAY_MEDIA_MODES.into_iter().find_map(|mode| {
+                id.strip_prefix(antigravity_media_menu_prefix(mode))
+                    .filter(|path| !path.is_empty())
+                    .map(|path| Command::SwitchAntigravityMedia(mode, PathBuf::from(path)))
+            })
+        })
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -447,9 +533,12 @@ fn tray_media(cx: &App) -> [Vec<TrayTheme>; 3] {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn media_menu(mode: MediaMode, choices: &[TrayTheme]) -> anyhow::Result<tray_icon::menu::Submenu> {
+fn media_menu(
+    mode: MediaMode,
+    prefix: &str,
+    choices: &[TrayTheme],
+) -> anyhow::Result<tray_icon::menu::Submenu> {
     use tray_icon::menu::{CheckMenuItem, MenuItem, Submenu};
-    let prefix = media_menu_prefix(mode);
     let label = match mode {
         MediaMode::Images => crate::tr!("shell.switch_image"),
         MediaMode::Videos => crate::tr!("shell.switch_video"),
@@ -476,6 +565,41 @@ fn media_menu(mode: MediaMode, choices: &[TrayTheme]) -> anyhow::Result<tray_ico
         ))?;
     }
     Ok(menu)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn theme_submenu(
+    submenu_id: &str,
+    off_id: &str,
+    prefix: &str,
+    themes: &[TrayTheme],
+) -> anyhow::Result<tray_icon::menu::Submenu> {
+    use tray_icon::menu::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
+    let theme_menu = Submenu::with_id(submenu_id, crate::tr!("shell.switch_theme"), true);
+    for theme in themes {
+        let id = theme
+            .id
+            .as_ref()
+            .map(|id| format!("{prefix}{id}"))
+            .unwrap_or_else(|| off_id.into());
+        let name = if cfg!(target_os = "windows") {
+            theme.name.replace('&', "&&")
+        } else {
+            theme.name.clone()
+        };
+        theme_menu.append(&CheckMenuItem::with_id(
+            id,
+            name,
+            theme.enabled,
+            theme.current,
+            None,
+        ))?;
+    }
+    if themes.iter().all(|theme| theme.id.is_none()) {
+        theme_menu.append(&PredefinedMenuItem::separator())?;
+        theme_menu.append(&MenuItem::new(crate::tr!("shell.no_themes"), false, None))?;
+    }
+    Ok(theme_menu)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -513,6 +637,132 @@ fn tray_profiles(cx: &App) -> Vec<TrayProfile> {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TrayAntigravity {
+    localization_enabled: bool,
+    enabled: bool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn tray_antigravity(cx: &App) -> TrayAntigravity {
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let antigravity = workspace.antigravity().read(cx);
+    let (localization_enabled, _, ready) = antigravity.tray_state(cx);
+    TrayAntigravity {
+        localization_enabled,
+        enabled: ready && !workspace.any_operation_pending(cx),
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn antigravity_theme_choices(
+    entries: &[crate::media_library::theme_catalog::ThemeEntry],
+    active: Option<&crate::targets::antigravity::themes::AntigravityThemeSource>,
+    detected_external: bool,
+    enabled: bool,
+) -> Vec<TrayTheme> {
+    use crate::targets::antigravity::themes::AntigravityThemeSource;
+    let has_active = active.is_some() || detected_external;
+    let mut themes = vec![TrayTheme {
+        id: None,
+        name: crate::tr!("shell.theme_off").into(),
+        current: !has_active,
+        enabled: enabled && has_active,
+    }];
+    themes.extend(entries.iter().map(|theme| {
+        let current = matches!(
+            active,
+            Some(AntigravityThemeSource::ThemePackage { dir, .. })
+                if dir.to_string_lossy() == theme.id
+        );
+        TrayTheme {
+            id: Some(theme.id.clone()),
+            name: theme.name.clone(),
+            current,
+            enabled: enabled && !current,
+        }
+    }));
+    themes
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn tray_antigravity_themes(cx: &App) -> Vec<TrayTheme> {
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let codex = workspace.codex().read(cx);
+    let antigravity = workspace.antigravity().read(cx);
+    let (_, detected_external, _) = antigravity.tray_state(cx);
+    let enabled = !workspace.any_operation_pending(cx);
+    antigravity_theme_choices(
+        &codex.theme_snapshot().themes,
+        antigravity.active_theme_source(),
+        detected_external,
+        enabled,
+    )
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn antigravity_media_choices(
+    snapshot: &MediaSnapshot,
+    active: Option<&crate::targets::antigravity::themes::AntigravityThemeSource>,
+    can_apply: impl Fn(&crate::media_library::MediaEntry, MediaMode) -> bool,
+    enabled: bool,
+    message: Option<&str>,
+) -> [Vec<TrayTheme>; 3] {
+    use crate::targets::antigravity::themes::AntigravityThemeSource;
+    TRAY_MEDIA_MODES.map(|mode| {
+        let mut choices: Vec<_> = snapshot
+            .entries(mode)
+            .iter()
+            .map(|entry| {
+                let current = match (mode, active) {
+                    (MediaMode::Images, Some(AntigravityThemeSource::Image { path, .. }))
+                    | (MediaMode::Videos, Some(AntigravityThemeSource::Video { path, .. })) => {
+                        path == &entry.path
+                    }
+                    (
+                        MediaMode::WallpaperEngine,
+                        Some(
+                            AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. }
+                            | AntigravityThemeSource::WallpaperEngineLive { project_dir, .. },
+                        ),
+                    ) => project_dir == &entry.path,
+                    _ => false,
+                };
+                TrayTheme {
+                    id: Some(entry.id()),
+                    name: entry.name.clone(),
+                    current,
+                    enabled: enabled && !current && can_apply(entry, mode),
+                }
+            })
+            .collect();
+        if choices.is_empty() {
+            choices.push(TrayTheme {
+                id: None,
+                name: message.unwrap_or(crate::tr!("media.empty")).into(),
+                current: false,
+                enabled: false,
+            });
+        }
+        choices
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn tray_antigravity_media(cx: &App) -> [Vec<TrayTheme>; 3] {
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let codex = workspace.codex().read(cx);
+    let antigravity = workspace.antigravity().read(cx);
+    antigravity_media_choices(
+        codex.media_snapshot(),
+        antigravity.active_theme_source(),
+        |entry, mode| antigravity.can_apply_media_entry(entry, mode),
+        !workspace.any_operation_pending(cx),
+        codex.media_library_message(),
+    )
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct TrayAudio {
     muted: bool,
     enabled: bool,
@@ -532,6 +782,9 @@ fn tray_menu(
     profiles: &[TrayProfile],
     themes: &[TrayTheme],
     media: &[Vec<TrayTheme>; 3],
+    antigravity: TrayAntigravity,
+    antigravity_themes: &[TrayTheme],
+    antigravity_media: &[Vec<TrayTheme>; 3],
     audio: TrayAudio,
 ) -> anyhow::Result<tray_icon::menu::Menu> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -557,33 +810,22 @@ fn tray_menu(
             ))?;
         }
     }
-    let theme_menu = Submenu::with_id("switch-theme", crate::tr!("shell.switch_theme"), true);
-    for theme in themes {
-        let id = theme
-            .id
-            .as_ref()
-            .map(|id| format!("{SWITCH_THEME_PREFIX}{id}"))
-            .unwrap_or_else(|| "theme-off".into());
-        let name = if cfg!(target_os = "windows") {
-            theme.name.replace('&', "&&")
-        } else {
-            theme.name.clone()
-        };
-        theme_menu.append(&CheckMenuItem::with_id(
-            id,
-            name,
-            theme.enabled,
-            theme.current,
-            None,
-        ))?;
-    }
-    if themes.iter().all(|theme| theme.id.is_none()) {
-        theme_menu.append(&PredefinedMenuItem::separator())?;
-        theme_menu.append(&MenuItem::new(crate::tr!("shell.no_themes"), false, None))?;
-    }
-    let images = media_menu(MediaMode::Images, &media[0])?;
-    let videos = media_menu(MediaMode::Videos, &media[1])?;
-    let wallpapers = media_menu(MediaMode::WallpaperEngine, &media[2])?;
+    let theme_menu = theme_submenu("switch-theme", "theme-off", SWITCH_THEME_PREFIX, themes)?;
+    let images = media_menu(
+        MediaMode::Images,
+        media_menu_prefix(MediaMode::Images),
+        &media[0],
+    )?;
+    let videos = media_menu(
+        MediaMode::Videos,
+        media_menu_prefix(MediaMode::Videos),
+        &media[1],
+    )?;
+    let wallpapers = media_menu(
+        MediaMode::WallpaperEngine,
+        media_menu_prefix(MediaMode::WallpaperEngine),
+        &media[2],
+    )?;
     let codex_menu = Submenu::with_id("codex-menu", "Codex", true);
     codex_menu.append_items(&[
         &MenuItem::with_id(
@@ -613,10 +855,61 @@ fn tray_menu(
         &videos,
         &wallpapers,
     ])?;
+    let ag_theme_menu = theme_submenu(
+        "antigravity-switch-theme",
+        "antigravity-theme-off",
+        ANTIGRAVITY_SWITCH_THEME_PREFIX,
+        antigravity_themes,
+    )?;
+    let ag_images = media_menu(
+        MediaMode::Images,
+        antigravity_media_menu_prefix(MediaMode::Images),
+        &antigravity_media[0],
+    )?;
+    let ag_videos = media_menu(
+        MediaMode::Videos,
+        antigravity_media_menu_prefix(MediaMode::Videos),
+        &antigravity_media[1],
+    )?;
+    let ag_wallpapers = media_menu(
+        MediaMode::WallpaperEngine,
+        antigravity_media_menu_prefix(MediaMode::WallpaperEngine),
+        &antigravity_media[2],
+    )?;
+    let antigravity_menu = Submenu::with_id("antigravity-menu", "Antigravity", true);
+    antigravity_menu.append_items(&[
+        &MenuItem::with_id(
+            "antigravity-restart",
+            crate::tr!("shell.restart_antigravity"),
+            true,
+            None,
+        ),
+        // Keep this available without querying processes when the menu opens.
+        &MenuItem::with_id(
+            "antigravity-close",
+            crate::tr!("shell.close_antigravity"),
+            true,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
+        &CheckMenuItem::with_id(
+            "antigravity-localization",
+            crate::tr!("shell.antigravity_localization"),
+            antigravity.enabled,
+            antigravity.localization_enabled,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
+        &ag_theme_menu,
+        &ag_images,
+        &ag_videos,
+        &ag_wallpapers,
+    ])?;
     menu.append_items(&[
         &show,
         &PredefinedMenuItem::separator(),
         &codex_menu,
+        &antigravity_menu,
         &PredefinedMenuItem::separator(),
         &CheckMenuItem::with_id(
             "global-mute",
@@ -637,22 +930,39 @@ fn refresh_tray_menu(cx: &mut App) {
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
     let media = tray_media(cx);
+    let antigravity = tray_antigravity(cx);
+    let antigravity_themes = tray_antigravity_themes(cx);
+    let antigravity_media = tray_antigravity_media(cx);
     let audio = tray_audio(cx);
     let shell = cx.global_mut::<AppShell>();
     if shell.tray_profiles == profiles
         && shell.tray_themes == themes
         && shell.tray_media == media
+        && shell.tray_antigravity == antigravity
+        && shell.tray_antigravity_themes == antigravity_themes
+        && shell.tray_antigravity_media == antigravity_media
         && shell.tray_audio == audio
     {
         return;
     }
     if let Some(tray) = &shell.tray {
-        match tray_menu(&profiles, &themes, &media, audio) {
+        match tray_menu(
+            &profiles,
+            &themes,
+            &media,
+            antigravity,
+            &antigravity_themes,
+            &antigravity_media,
+            audio,
+        ) {
             Ok(menu) => {
                 tray.set_menu(Some(Box::new(menu)));
                 shell.tray_profiles = profiles;
                 shell.tray_themes = themes;
                 shell.tray_media = media;
+                shell.tray_antigravity = antigravity;
+                shell.tray_antigravity_themes = antigravity_themes;
+                shell.tray_antigravity_media = antigravity_media;
                 shell.tray_audio = audio;
             }
             Err(error) => crate::log_error!(
@@ -671,9 +981,20 @@ fn install_tray(cx: &mut App) {
     let profiles = tray_profiles(cx);
     let themes = tray_themes(cx);
     let media = tray_media(cx);
+    let antigravity = tray_antigravity(cx);
+    let antigravity_themes = tray_antigravity_themes(cx);
+    let antigravity_media = tray_antigravity_media(cx);
     let audio = tray_audio(cx);
     let build = || -> anyhow::Result<_> {
-        let menu = tray_menu(&profiles, &themes, &media, audio)?;
+        let menu = tray_menu(
+            &profiles,
+            &themes,
+            &media,
+            antigravity,
+            &antigravity_themes,
+            &antigravity_media,
+            audio,
+        )?;
         let image = image::load_from_memory(include_bytes!("../../assets/icon.png"))?
             .resize(32, 32, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
@@ -693,6 +1014,9 @@ fn install_tray(cx: &mut App) {
             cx.global_mut::<AppShell>().tray_profiles = profiles;
             cx.global_mut::<AppShell>().tray_themes = themes;
             cx.global_mut::<AppShell>().tray_media = media;
+            cx.global_mut::<AppShell>().tray_antigravity = antigravity;
+            cx.global_mut::<AppShell>().tray_antigravity_themes = antigravity_themes;
+            cx.global_mut::<AppShell>().tray_antigravity_media = antigravity_media;
             cx.global_mut::<AppShell>().tray_audio = audio;
             let (codex, antigravity) = {
                 let workspace = cx.global::<AppShell>().workspace.read(cx);
@@ -726,8 +1050,17 @@ fn install_tray(cx: &mut App) {
                     "restart-chatgpt" => Command::RestartChatGpt,
                     "close-chatgpt" => Command::CloseChatGpt,
                     "open-config-directory" => Command::OpenConfigDirectory,
+                    "antigravity-restart" => Command::RestartAntigravity,
+                    "antigravity-close" => Command::CloseAntigravity,
+                    "antigravity-localization" => Command::ToggleAntigravityLocalization,
+                    "antigravity-theme-off" => Command::SwitchAntigravityTheme(None),
                     "quit" => Command::Quit,
                     "theme-off" => Command::SwitchTheme(None),
+                    id if id.starts_with(ANTIGRAVITY_SWITCH_THEME_PREFIX) => {
+                        Command::SwitchAntigravityTheme(Some(
+                            id[ANTIGRAVITY_SWITCH_THEME_PREFIX.len()..].to_owned(),
+                        ))
+                    }
                     id if id.starts_with(SWITCH_THEME_PREFIX) => {
                         Command::SwitchTheme(Some(id[SWITCH_THEME_PREFIX.len()..].to_owned()))
                     }
@@ -772,12 +1105,13 @@ fn install_tray(_: &mut App) {}
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::{
-        Command, TRAY_MEDIA_MODES, TrayAudio, media_choices, media_command, media_menu_prefix,
-        tray_menu,
+        Command, TRAY_MEDIA_MODES, TrayAntigravity, TrayAudio, antigravity_media_choices,
+        antigravity_media_menu_prefix, antigravity_theme_choices, media_choices, media_command,
+        media_menu_prefix, tray_menu,
     };
     use crate::{
-        media_library::{MediaEntry, MediaMode, MediaSnapshot},
-        targets::codex::themes::ThemeSnapshot,
+        media_library::{MediaEntry, MediaMode, MediaSnapshot, theme_catalog::ThemeEntry},
+        targets::{antigravity::themes::AntigravityThemeSource, codex::themes::ThemeSnapshot},
     };
     use std::path::PathBuf;
     use tray_icon::menu::MenuItemKind;
@@ -785,8 +1119,16 @@ mod tests {
     #[test]
     fn tray_global_mute_reflects_shared_state_and_availability() {
         for (muted, enabled) in [(false, true), (true, true), (true, false)] {
-            let menu =
-                tray_menu(&[], &[], &Default::default(), TrayAudio { muted, enabled }).unwrap();
+            let menu = tray_menu(
+                &[],
+                &[],
+                &Default::default(),
+                TrayAntigravity::default(),
+                &[],
+                &Default::default(),
+                TrayAudio { muted, enabled },
+            )
+            .unwrap();
             let items = menu.items();
             let item = items
                 .iter()
@@ -820,9 +1162,30 @@ mod tests {
         codex.items()
     }
 
+    fn antigravity_submenu_items(menu: &tray_icon::menu::Menu) -> Vec<MenuItemKind> {
+        let items = menu.items();
+        let antigravity = items
+            .iter()
+            .find(|item| item.id().0 == "antigravity-menu")
+            .expect("Expected Antigravity submenu");
+        let MenuItemKind::Submenu(antigravity) = antigravity else {
+            panic!("Expected Antigravity to be a submenu");
+        };
+        antigravity.items()
+    }
+
     #[test]
     fn tray_commands_follow_the_requested_order_without_app_status() {
-        let menu = tray_menu(&[], &[], &Default::default(), TrayAudio::default()).unwrap();
+        let menu = tray_menu(
+            &[],
+            &[],
+            &Default::default(),
+            TrayAntigravity::default(),
+            &[],
+            &Default::default(),
+            TrayAudio::default(),
+        )
+        .unwrap();
         let items = menu.items();
         let order: Vec<_> = items
             .iter()
@@ -837,6 +1200,7 @@ mod tests {
                 "show",
                 "separator",
                 "codex-menu",
+                "antigravity-menu",
                 "separator",
                 "global-mute",
                 "settings",
@@ -880,6 +1244,128 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tray_antigravity_submenu_reflects_state_and_order() {
+        let state = TrayAntigravity {
+            localization_enabled: true,
+            enabled: true,
+        };
+        let theme_entries = vec![ThemeEntry {
+            id: r"E:\Themes\Sakura".into(),
+            name: "Sakura & Sky".into(),
+            version: "1.0".into(),
+            modified: 0,
+            created: 0,
+            preview: None,
+        }];
+        let active_theme = AntigravityThemeSource::ThemePackage {
+            dir: PathBuf::from(r"E:\Themes\Sakura"),
+            name: "Sakura & Sky".into(),
+        };
+        let ag_themes = antigravity_theme_choices(&theme_entries, Some(&active_theme), false, true);
+        let mut snapshot = MediaSnapshot::default();
+        snapshot.images = vec![entry(r"E:\图片\a & b.png", "image")];
+        snapshot.videos = vec![entry(r"E:\视频\clip.mp4", "video")];
+        snapshot.wallpapers = vec![entry(r"E:\SteamLibrary\431960\123", "video")];
+        let ag_media = antigravity_media_choices(
+            &snapshot,
+            Some(&AntigravityThemeSource::Video {
+                path: snapshot.videos[0].path.clone(),
+                name: "clip".into(),
+            }),
+            |entry, mode| entry.can_apply(mode),
+            true,
+            None,
+        );
+        let menu = tray_menu(
+            &[],
+            &[],
+            &Default::default(),
+            state,
+            &ag_themes,
+            &ag_media,
+            TrayAudio::default(),
+        )
+        .unwrap();
+        let ag_items = antigravity_submenu_items(&menu);
+        let ag_order: Vec<_> = ag_items
+            .iter()
+            .map(|item| match item {
+                MenuItemKind::Predefined(_) => "separator",
+                _ => item.id().0.as_str(),
+            })
+            .collect();
+        assert_eq!(
+            ag_order,
+            [
+                "antigravity-restart",
+                "antigravity-close",
+                "separator",
+                "antigravity-localization",
+                "separator",
+                "antigravity-switch-theme",
+                "antigravity-switch-image",
+                "antigravity-switch-video",
+                "antigravity-switch-wallpaper-engine",
+            ]
+        );
+        let MenuItemKind::Check(loc) = ag_items
+            .iter()
+            .find(|item| item.id().0 == "antigravity-localization")
+            .unwrap()
+        else {
+            panic!("Expected localization check item");
+        };
+        assert!(loc.is_checked());
+        assert!(loc.is_enabled());
+
+        let MenuItemKind::Submenu(theme_sub) = ag_items
+            .iter()
+            .find(|item| item.id().0 == "antigravity-switch-theme")
+            .unwrap()
+        else {
+            panic!("Expected Antigravity theme submenu");
+        };
+        let theme_items = theme_sub.items();
+        assert_eq!(theme_items.len(), 2);
+        let MenuItemKind::Check(off) = &theme_items[0] else {
+            panic!("Expected theme off check item");
+        };
+        assert_eq!(off.id().0, "antigravity-theme-off");
+        assert!(!off.is_checked());
+        assert!(off.is_enabled());
+        let MenuItemKind::Check(sakura) = &theme_items[1] else {
+            panic!("Expected Sakura check item");
+        };
+        assert!(sakura.is_checked());
+        assert!(!sakura.is_enabled());
+        assert_eq!(sakura.text(), "Sakura && Sky");
+
+        let MenuItemKind::Submenu(video_sub) = ag_items
+            .iter()
+            .find(|item| {
+                item.id().0
+                    == antigravity_media_menu_prefix(MediaMode::Videos).trim_end_matches(':')
+            })
+            .unwrap()
+        else {
+            panic!("Expected Antigravity video submenu");
+        };
+        let video_items = video_sub.items();
+        let MenuItemKind::Check(video_item) = &video_items[0] else {
+            panic!("Expected checked video item");
+        };
+        assert!(video_item.is_checked());
+        assert!(!video_item.is_enabled());
+        let Command::SwitchAntigravityMedia(cmd_mode, cmd_path) =
+            media_command(video_item.id().0.as_str()).unwrap()
+        else {
+            panic!("Expected Antigravity media switch command");
+        };
+        assert_eq!(cmd_mode, MediaMode::Videos);
+        assert_eq!(cmd_path, snapshot.videos[0].path);
+    }
+
     fn entry(path: &str, kind: &str) -> MediaEntry {
         MediaEntry {
             path: PathBuf::from(path),
@@ -914,7 +1400,16 @@ mod tests {
                 ..Default::default()
             };
             let choices = media_choices(&snapshot, &active, true, None);
-            let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            let menu = tray_menu(
+                &[],
+                &[],
+                &choices,
+                TrayAntigravity::default(),
+                &[],
+                &Default::default(),
+                TrayAudio::default(),
+            )
+            .unwrap();
             let codex_items = codex_submenu_items(&menu);
             for mode in TRAY_MEDIA_MODES {
                 let prefix = media_menu_prefix(mode);
@@ -955,7 +1450,16 @@ mod tests {
             Some("Cannot read library"),
         ] {
             let choices = media_choices(&MediaSnapshot::default(), &active, false, message);
-            let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            let menu = tray_menu(
+                &[],
+                &[],
+                &choices,
+                TrayAntigravity::default(),
+                &[],
+                &Default::default(),
+                TrayAudio::default(),
+            )
+            .unwrap();
             let codex_items = codex_submenu_items(&menu);
             for mode in TRAY_MEDIA_MODES {
                 let submenu = codex_items

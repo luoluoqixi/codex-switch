@@ -16,7 +16,7 @@ use crate::media_library::{
     theme_items::{self, ThemeItemState},
     ui::{
         capabilities::{TargetCapabilities, ThemeTarget},
-        chrome::{self, EffectSliders},
+        chrome::{self, EffectKind, EffectSliders},
         media_items::{self, MediaItemState},
         transport::{
             self, ProgressBarProps, SpeedControlProps, TransportNavProps, VIDEO_SPEED_TENTHS,
@@ -24,6 +24,10 @@ use crate::media_library::{
         },
         view_prefs::{INLINE_EFFECTS_MIN_REM, ThemeLayout, grid_columns},
     },
+};
+use crate::targets::codex::view::{
+    DeleteThemes, EditSelectedTheme, FirstTheme, LastTheme, NextProfile, NextTheme,
+    PreviousProfile, PreviousTheme, SelectAllThemes, SwitchProfile, ToggleThemeSelection,
 };
 use anyhow::{Result, ensure};
 use gpui_kit::assets::IconName;
@@ -317,6 +321,76 @@ impl AntigravityPanel {
         self.persist_and_sync_theme(cx);
     }
 
+    pub(crate) fn active_theme_source(&self) -> Option<&AntigravityThemeSource> {
+        self.theme_state.selected.as_ref()
+    }
+
+    pub(crate) fn can_apply_media_entry(&self, entry: &MediaEntry, mode: MediaMode) -> bool {
+        self.theme_capabilities().can_apply_media(entry, mode)
+    }
+
+    pub(crate) fn select_theme_from_tray(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.operation_pending() {
+            return;
+        }
+        let Some(id) = id else {
+            self.clear_theme(cx);
+            return;
+        };
+        let entry = self
+            .theme_entries
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .or_else(|| {
+                self.codex.upgrade().and_then(|codex| {
+                    codex
+                        .read(cx)
+                        .theme_snapshot()
+                        .themes
+                        .iter()
+                        .find(|t| t.id == id)
+                        .cloned()
+                })
+            });
+        if let Some(theme) = entry {
+            self.apply_theme_source(theme_entry_source(&theme), cx);
+        }
+    }
+
+    pub(crate) fn switch_media_from_tray(
+        &mut self,
+        mode: MediaMode,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() {
+            return;
+        }
+        let entry = self
+            .media_snapshot
+            .entries(mode)
+            .iter()
+            .find(|e| e.path == path)
+            .cloned()
+            .or_else(|| {
+                self.codex.upgrade().and_then(|codex| {
+                    codex
+                        .read(cx)
+                        .media_snapshot()
+                        .entries(mode)
+                        .iter()
+                        .find(|e| e.path == path)
+                        .cloned()
+                })
+            });
+        if let Some(entry) = entry
+            && self.can_apply_media_entry(&entry, mode)
+        {
+            self.apply_theme_source(media_entry_source(&entry, mode), cx);
+        }
+    }
+
     pub(super) fn clear_theme(&mut self, cx: &mut Context<Self>) {
         if self.operation_pending() {
             return;
@@ -360,6 +434,40 @@ impl AntigravityPanel {
         effects.composer_occluded_transparency = composer_occluded;
         effects.video_volume = volume;
         self.persist_and_sync_theme(cx);
+    }
+
+    fn step_theme_effect(
+        &mut self,
+        kind: EffectKind,
+        delta: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() || !self.has_active_theme() {
+            return;
+        }
+        let (slider, max) = match kind {
+            EffectKind::Panel => (&self.transparency_slider, 100u8),
+            EffectKind::Wallpaper => (&self.wallpaper_reveal_slider, 100u8),
+            EffectKind::Blur => (&self.blur_slider, MAX_BLUR_PX),
+        };
+        let current = slider.read(cx).value().start().round() as u8;
+        let next = current.saturating_add_signed(delta).min(max);
+        if next != current {
+            slider.update(cx, |slider, cx| {
+                slider.set_value(f32::from(next), window, cx)
+            });
+            cx.notify();
+        }
+        self.effects_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.effects_debounce = None;
+                this.flush_theme_effects(cx);
+            });
+        }));
     }
 
     pub(super) fn toggle_video_muted(&mut self, cx: &mut Context<Self>) {
@@ -734,7 +842,7 @@ impl AntigravityPanel {
         }
     }
 
-    fn locate_active_theme(&mut self, cx: &mut Context<Self>) {
+    fn locate_active_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(active) = self.theme_state.selected.clone() else {
             return;
         };
@@ -760,6 +868,44 @@ impl AntigravityPanel {
                 cx.notify();
             });
         });
+        window.focus(&self.theme_focus, cx);
+        cx.notify();
+    }
+
+    fn visible_item_ids(&self) -> Vec<String> {
+        match self.media_mode {
+            MediaMode::Themes => self.theme_entries.iter().map(|t| t.id.clone()).collect(),
+            mode => self
+                .visible_media_entries(mode)
+                .into_iter()
+                .map(|e| e.id())
+                .collect(),
+        }
+    }
+
+    fn move_library_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids = self.visible_item_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_item_id
+            .as_deref()
+            .and_then(|id| ids.iter().position(|item| item == id));
+        let next = match (current, delta) {
+            (_, isize::MIN) => 0,
+            (_, isize::MAX) => ids.len() - 1,
+            (None, delta) if delta < 0 => ids.len() - 1,
+            (None, _) => 0,
+            (Some(index), delta) => {
+                (index as isize + delta).clamp(0, (ids.len() - 1) as isize) as usize
+            }
+        };
+        if self.selected_item_id.as_deref() == Some(ids[next].as_str()) {
+            return;
+        }
+        self.selected_item_id = Some(ids[next].clone());
+        self.scroll_to_selected_item();
         cx.notify();
     }
 
@@ -954,6 +1100,9 @@ impl AntigravityPanel {
                     Ok(summary) => {
                         this.message = summary;
                         this.is_error = false;
+                        if let Some(codex) = this.codex.upgrade() {
+                            codex.update(cx, |codex, cx| codex.notify_external_media_change(cx));
+                        }
                     }
                     Err(error) => {
                         this.message = format!("{error:#}");
@@ -1184,6 +1333,15 @@ impl AntigravityPanel {
                     this.checked_ids.clear();
                     this.message = crate::tr!("view.delete"; arg0 = deleted);
                     this.is_error = false;
+                    if let Some(codex) = this.codex.upgrade() {
+                        codex.update(cx, |codex, cx| match mode {
+                            MediaMode::Themes => codex.notify_external_theme_edit(None, true, cx),
+                            MediaMode::Images | MediaMode::Videos => {
+                                codex.notify_external_media_change(cx);
+                            }
+                            MediaMode::WallpaperEngine => {}
+                        });
+                    }
                     this.refresh_libraries(cx);
                 }
                 Err(error) => {
@@ -1328,7 +1486,7 @@ impl AntigravityPanel {
             let id_apply = id.clone();
             let view_apply = view.clone();
             menu = menu.item(
-                PopupMenuItem::new(crate::tr!("theme_panel.switch"))
+                PopupMenuItem::new(crate::tr!("media.apply"))
                     .icon(IconName::ArrowLeftRight)
                     .disabled(disabled || active)
                     .on_click(move |_, _, cx| {
@@ -1401,10 +1559,6 @@ impl AntigravityPanel {
         let can_preview = entry.preview.is_some()
             || mode == MediaMode::Videos
             || (mode == MediaMode::WallpaperEngine && entry.can_adjust(mode));
-        let apply_label = match mode {
-            MediaMode::Images => crate::tr!("media.apply_image"),
-            _ => crate::tr!("media.apply_video"),
-        };
         let can_delete = matches!(mode, MediaMode::Images | MediaMode::Videos);
 
         move |mut menu, _, cx| {
@@ -1429,7 +1583,7 @@ impl AntigravityPanel {
             let src_apply = source.clone();
             let view_apply = view.clone();
             menu = menu.item(
-                PopupMenuItem::new(apply_label)
+                PopupMenuItem::new(crate::tr!("media.apply"))
                     .icon(IconName::ArrowLeftRight)
                     .disabled(disabled || !supported || active)
                     .on_click(move |_, _, cx| {
@@ -1513,7 +1667,7 @@ impl AntigravityPanel {
         let mode_tabs =
             media_library::tabs::render("antigravity-media-modes", &MediaMode::ALL, mode, {
                 let panel = cx.entity().downgrade();
-                move |next_mode, _, cx| {
+                move |next_mode, window, cx| {
                     let next = *next_mode;
                     let _ = panel.update(cx, |this, cx| {
                         if this.media_mode != next {
@@ -1525,6 +1679,7 @@ impl AntigravityPanel {
                             this.library_scroll = UniformListScrollHandle::new();
                             cx.notify();
                         }
+                        window.focus(&this.theme_focus, cx);
                     });
                 }
             });
@@ -1782,9 +1937,10 @@ impl AntigravityPanel {
                                     "antigravity-theme-restore",
                                     disabled || !self.has_active_theme(),
                                     disabled || !can_restore,
-                                    move |_, cx| {
-                                        let _ = locate_view
-                                            .update(cx, |this, cx| this.locate_active_theme(cx));
+                                    move |window, cx| {
+                                        let _ = locate_view.update(cx, |this, cx| {
+                                            this.locate_active_theme(window, cx)
+                                        });
                                     },
                                     move |_, cx| {
                                         let _ =
@@ -2049,6 +2205,28 @@ impl AntigravityPanel {
                                         this.confirm_delete_items(del_targets.clone(), window, cx);
                                     }))
                             }))
+                            .child(div().h_4().w(px(1.)).bg(border))
+                            .child({
+                                let effect_step_view = cx.entity().downgrade();
+                                chrome::render_effects_bar(
+                                    "ag-eff",
+                                    self.inline_effects,
+                                    effects_disabled,
+                                    EffectSliders {
+                                        panel: &self.transparency_slider,
+                                        wallpaper: &self.wallpaper_reveal_slider,
+                                        composer: &self.composer_slider,
+                                        composer_occluded: &self.composer_occluded_slider,
+                                        blur: &self.blur_slider,
+                                    },
+                                    move |kind, delta, window, cx| {
+                                        let _ = effect_step_view.update(cx, |this, cx| {
+                                            this.step_theme_effect(kind, delta, window, cx);
+                                        });
+                                    },
+                                    cx,
+                                )
+                            })
                             .child(div().flex_1())
                             .children(show_transport.then(|| {
                                 transport::render_transport_nav(
@@ -2137,20 +2315,7 @@ impl AntigravityPanel {
                                     cx,
                                 )
                             }))
-                    })
-                    .child(chrome::render_effects_bar(
-                        "ag-eff",
-                        self.inline_effects,
-                        effects_disabled,
-                        EffectSliders {
-                            panel: &self.transparency_slider,
-                            wallpaper: &self.wallpaper_reveal_slider,
-                            composer: &self.composer_slider,
-                            composer_occluded: &self.composer_occluded_slider,
-                            blur: &self.blur_slider,
-                        },
-                        cx,
-                    )),
+                    }),
             )
     }
 
@@ -2289,11 +2454,14 @@ impl AntigravityPanel {
         div()
             .on_children_prepainted(observer)
             .id("ag-library-drop-target")
+            .test_support()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .relative()
+            .track_focus(&self.theme_focus)
+            .key_context("Themes")
             .can_drop(move |value, _, _| can_drop_files && value.is::<ExternalPaths>())
             .drag_over::<ExternalPaths>(move |style, _, _, cx| {
                 if can_drop_files {
@@ -2304,6 +2472,63 @@ impl AntigravityPanel {
             })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.import_dropped_files(files, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| {
+                this.move_library_selection(-(this.current_columns() as isize), cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextProfile, _, cx| {
+                this.move_library_selection(this.current_columns() as isize, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &PreviousTheme, _, cx| this.move_library_selection(-1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.move_library_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &FirstTheme, _, cx| {
+                this.move_library_selection(isize::MIN, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &LastTheme, _, cx| {
+                    this.move_library_selection(isize::MAX, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SwitchProfile, _, cx| {
+                if !this.multi_select {
+                    this.apply_selected_item(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DeleteThemes, window, cx| {
+                this.confirm_delete_items(this.delete_targets(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllThemes, _, cx| {
+                this.select_all_visible(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThemeSelection, _, cx| {
+                if this.multi_select
+                    && this.media_mode != MediaMode::WallpaperEngine
+                    && let Some(id) = this.selected_item_id.clone()
+                {
+                    this.toggle_checked(&id, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditSelectedTheme, window, cx| {
+                if this.multi_select {
+                    return;
+                }
+                let Some(id) = this.selected_item_id.clone() else {
+                    return;
+                };
+                match this.media_mode {
+                    MediaMode::Themes => this.edit_theme_by_id(id, window, cx),
+                    mode => {
+                        let caps = this.theme_capabilities();
+                        if this
+                            .selected_media_entry(mode)
+                            .is_some_and(|entry| caps.can_apply_media(entry, mode))
+                        {
+                            this.open_framing_for_media(mode, &id, window, cx);
+                        }
+                    }
+                }
             }))
             .child(body)
             .child(Scrollbar::vertical(&self.library_scroll).viewport_from_layout())
@@ -2357,7 +2582,8 @@ impl AntigravityPanel {
                     },
                     cx,
                 )
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    window.focus(&this.theme_focus, cx);
                     if this.multi_select {
                         this.toggle_checked(&id, cx);
                         return;
@@ -2434,18 +2660,21 @@ impl AntigravityPanel {
                     height,
                     cx,
                 )
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    if this.multi_select {
-                        this.toggle_checked(&id, cx);
-                        return;
-                    }
-                    this.selected_item_id = Some(id.clone());
-                    if event.click_count() == 2 {
-                        this.apply_theme_source(source.clone(), cx);
-                    } else {
-                        cx.notify();
-                    }
-                })),
+                .on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        window.focus(&this.theme_focus, cx);
+                        if this.multi_select {
+                            this.toggle_checked(&id, cx);
+                            return;
+                        }
+                        this.selected_item_id = Some(id.clone());
+                        if event.click_count() == 2 {
+                            this.apply_theme_source(source.clone(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    },
+                )),
             )
             .child(
                 Button::new(SharedString::from(format!("ag-edit-theme:{index}")))
@@ -2534,7 +2763,8 @@ impl AntigravityPanel {
             },
             cx,
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            window.focus(&this.theme_focus, cx);
             if this.multi_select && mode != MediaMode::WallpaperEngine {
                 this.toggle_checked(&id, cx);
                 return;

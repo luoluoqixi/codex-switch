@@ -56,6 +56,7 @@ impl AntigravityTab {
 pub(crate) struct AntigravityPanel {
     pub(super) codex: WeakEntity<Switcher>,
     focus: FocusHandle,
+    pub(super) theme_focus: FocusHandle,
     tab: AntigravityTab,
     status: Option<AntigravityStatus>,
     checking: bool,
@@ -104,6 +105,7 @@ pub(crate) struct AntigravityPanel {
     pub(super) top_video_volume_focus: FocusHandle,
     pub(super) video_volume_adjusting: bool,
     pub(super) video_volume_debounce: Option<Task<()>>,
+    pub(super) effects_debounce: Option<Task<()>>,
     pub(super) video_progress_slider: Entity<SliderState>,
     pub(super) video_progress_adjusting: bool,
     pub(super) video_seeking: bool,
@@ -256,7 +258,10 @@ impl AntigravityPanel {
         .into_iter()
         .map(|slider| {
             cx.subscribe(slider, |this, _, event: &SliderEvent, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Change(_) => {
+                    this.effects_debounce = None;
+                    cx.notify();
+                }
                 SliderEvent::Release(_) => this.flush_theme_effects(cx),
             })
         })
@@ -371,6 +376,7 @@ impl AntigravityPanel {
         let mut panel = Self {
             codex,
             focus: cx.focus_handle().tab_stop(true),
+            theme_focus: cx.focus_handle().tab_stop(true),
             tab,
             status: None,
             checking: false,
@@ -419,6 +425,7 @@ impl AntigravityPanel {
             top_video_volume_focus: cx.focus_handle().tab_stop(true),
             video_volume_adjusting: false,
             video_volume_debounce: None,
+            effects_debounce: None,
             video_progress_slider,
             video_progress_adjusting: false,
             video_seeking: false,
@@ -512,7 +519,10 @@ impl AntigravityPanel {
     }
 
     pub(crate) fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+        match self.tab {
+            AntigravityTab::Language => self.focus.clone(),
+            AntigravityTab::Themes => self.theme_focus.clone(),
+        }
     }
 
     pub(crate) fn operation_pending(&self) -> bool {
@@ -836,7 +846,81 @@ impl AntigravityPanel {
         cx.notify();
     }
 
+    pub(crate) fn tray_state(&self, cx: &App) -> (bool, bool, bool) {
+        let localization_enabled = self.localization_enabled(cx);
+        let detected_external = matches!(
+            self.session.snapshot().theme_state,
+            ThemeRuntimeState::DetectedExternal { .. }
+        );
+        (
+            localization_enabled,
+            detected_external,
+            self.settings_ready(cx),
+        )
+    }
+
+    pub(crate) fn toggle_localization_from_tray(&mut self, cx: &mut Context<Self>) {
+        if self.operation_pending() || !self.settings_ready(cx) {
+            return;
+        }
+        let next_enabled = !self.localization_enabled(cx);
+        let keep_english = self.keep_english_labels(cx);
+        self.set_localization_options(next_enabled, keep_english, cx);
+    }
+
+    pub(crate) fn restart_from_tray(
+        &mut self,
+        origin: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_action_at(AppAction::Restart, origin, cx);
+    }
+
+    pub(crate) fn close_from_tray(
+        &mut self,
+        origin: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() {
+            return;
+        }
+        self.busy = true;
+        let custom_path = self.custom_app_path(cx);
+        let job = cx.background_spawn(async move { app::inspect(&custom_path) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(status) => {
+                        let running = status.is_running();
+                        this.status = Some(status);
+                        if running {
+                            this.request_action_at(AppAction::Close, origin, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.message = format!("{error:#}");
+                        this.is_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn request_action(&mut self, action: AppAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_action_at(action, Some(window.window_handle()), cx);
+    }
+
+    fn request_action_at(
+        &mut self,
+        action: AppAction,
+        origin: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         if self.operation_pending() {
             return;
         }
@@ -857,7 +941,6 @@ impl AntigravityPanel {
                 self.prompt_open = true;
                 let view = cx.entity();
                 let label = action.label().to_owned();
-                let origin = Some(window.window_handle());
                 cx.notify();
                 cx.defer(move |cx| {
                     let prompt =
@@ -1132,7 +1215,7 @@ impl AntigravityPanel {
                 "antigravity-themes-startup-menu",
                 crate::tr!("antigravity.tab_themes"),
             ))
-            .on_click(cx.listener(|this, index, _, cx| {
+            .on_click(cx.listener(|this, index, window, cx| {
                 if this.prompt_open {
                     return;
                 }
@@ -1144,6 +1227,7 @@ impl AntigravityPanel {
                 if this.tab != next {
                     this.tab = next;
                     if next == AntigravityTab::Themes {
+                        window.focus(&this.theme_focus, cx);
                         if !this.library_loaded && !this.library_loading {
                             this.refresh_libraries(cx);
                         } else {
@@ -1158,6 +1242,7 @@ impl AntigravityPanel {
                             cx.notify();
                         }
                     } else {
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     }
                 }

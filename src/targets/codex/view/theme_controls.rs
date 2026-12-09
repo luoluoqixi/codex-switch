@@ -30,6 +30,12 @@ impl Switcher {
         cx.notify();
     }
 
+    pub(crate) fn notify_external_media_change(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_media();
+        self.refresh_media(cx);
+        cx.notify();
+    }
+
     pub(crate) fn can_toggle_global_mute(&self) -> bool {
         self.loaded && !self.operation_pending()
     }
