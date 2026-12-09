@@ -14,6 +14,8 @@ pub(super) struct AudioOutput {
     devices: Option<IMMDeviceEnumerator>,
     previous: Audio,
     next_scan: Instant,
+    fast_scan_until: Instant,
+    applied_sessions: usize,
 }
 
 impl AudioOutput {
@@ -23,13 +25,16 @@ impl AudioOutput {
             core.BrowserProcessId(&mut browser_pid)?;
         }
         ensure!(browser_pid != 0, "Web wallpaper audio process unavailable");
+        let now = Instant::now();
         Ok(Self {
             environment: env.cast()?,
             webview: core.cast()?,
             browser_pid,
             devices: unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok(),
             previous: Audio::default(),
-            next_scan: Instant::now(),
+            next_scan: now,
+            fast_scan_until: now,
+            applied_sessions: 0,
         })
     }
 
@@ -37,23 +42,42 @@ impl AudioOutput {
         let now = Instant::now();
         let changed = audio != self.previous;
         let is_silent = |audio: Audio| audio.muted || audio.volume == 0;
-        if !is_silent(audio) && (changed || now >= self.next_scan) {
-            self.apply_volume(audio.volume);
-            // Sessions can be created by the wallpaper after navigation or a click.
-            self.next_scan = now + Duration::from_millis(250);
+        let was_silent = is_silent(self.previous);
+        let silent = is_silent(audio);
+        if !silent && (was_silent || audio.volume != self.previous.volume) {
+            // Fast-poll WASAPI briefly after unmute or volume changes so newly
+            // created Chromium audio sessions are clamped before an audible burst.
+            self.fast_scan_until = now + Duration::from_secs(3);
+            self.applied_sessions = 0;
         }
-        if is_silent(audio) != is_silent(self.previous) {
+        if !silent && (changed || now >= self.next_scan) {
+            self.applied_sessions = self.apply_volume(audio.volume);
+            let interval = if now < self.fast_scan_until || self.applied_sessions == 0 {
+                Duration::from_millis(8)
+            } else {
+                Duration::from_millis(250)
+            };
+            self.next_scan = now + interval;
+        }
+        if silent != was_silent {
             unsafe {
-                self.webview.SetIsMuted(is_silent(audio))?;
+                self.webview.SetIsMuted(silent)?;
+            }
+            if !silent {
+                // Re-scan immediately on the next tick once unmuted so any
+                // lazily-created WASAPI session gets clamped right away.
+                self.next_scan = now;
             }
         }
         self.previous = audio;
         Ok(())
     }
 
-    fn apply_volume(&self, volume: u8) {
+    fn apply_volume(&self, volume: u8) -> usize {
         let target = f32::from(volume.min(100)) / 100.;
+        let mut matched = 0usize;
         self.visit_sessions(|session| unsafe {
+            matched += 1;
             if let Ok(volume) = session.cast::<ISimpleAudioVolume>()
                 && volume
                     .GetMasterVolume()
@@ -62,6 +86,7 @@ impl AudioOutput {
                 let _ = volume.SetMasterVolume(target, std::ptr::null());
             }
         });
+        matched
     }
 
     #[cfg(test)]

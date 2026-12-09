@@ -45,6 +45,7 @@ pub(super) struct ThemePanel {
     pub(super) dirty: bool,
     adjusting: bool,
     effects_debounce: Option<Task<()>>,
+    loaded: bool,
     pub(super) synced: bool,
     pub(super) editor_closed: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -182,6 +183,7 @@ impl ThemePanel {
             dirty: false,
             adjusting: false,
             effects_debounce: None,
+            loaded: false,
             synced: false,
             editor_closed: None,
             _subscriptions: subscriptions,
@@ -204,12 +206,17 @@ impl Switcher {
         self.theme_ui.catalog_version
     }
 
+    pub(crate) fn themes_loaded(&self) -> bool {
+        self.theme_ui.loaded
+    }
+
     pub(super) fn accept_theme_snapshot(
         &mut self,
         mut snapshot: ThemeSnapshot,
         revision: u64,
         cx: &mut Context<Self>,
     ) {
+        self.theme_ui.loaded = true;
         sort_entries(self.theme_ui.order, &mut snapshot.themes);
         let themes_changed = self.themes.themes != snapshot.themes;
         if themes_changed {

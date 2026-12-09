@@ -388,6 +388,7 @@ impl Workspace {
         let settings = codex.current_settings();
         AntigravitySyncState {
             loaded: codex.is_loaded(),
+            themes_loaded: codex.themes_loaded(),
             antigravity_app_path: settings.antigravity_app_path,
             antigravity_localization_enabled: settings.antigravity_localization_enabled,
             antigravity_keep_english_labels: settings.antigravity_keep_english_labels,
@@ -593,6 +594,7 @@ impl Render for Workspace {
 #[derive(PartialEq, Eq)]
 struct AntigravitySyncState {
     loaded: bool,
+    themes_loaded: bool,
     antigravity_app_path: String,
     antigravity_localization_enabled: bool,
     antigravity_keep_english_labels: bool,

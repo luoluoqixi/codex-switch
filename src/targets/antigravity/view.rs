@@ -173,9 +173,12 @@ impl AntigravityPanel {
             .and_then(|path| themes::load_state(path).ok())
             .unwrap_or_default();
         if let Some(codex_entity) = codex.upgrade() {
-            let snap = codex_entity.read(cx).theme_snapshot();
-            theme_state.effects.global_muted = snap.global_muted;
-            theme_state.effects.global_volume = snap.global_volume;
+            let codex_ref = codex_entity.read(cx);
+            if codex_ref.themes_loaded() {
+                let snap = codex_ref.theme_snapshot();
+                theme_state.effects.global_muted = snap.global_muted;
+                theme_state.effects.global_volume = snap.global_volume;
+            }
         }
         let initial_config = Self::build_session_config(
             &codex,
@@ -608,18 +611,20 @@ impl AntigravityPanel {
         let mut catalog_changed = false;
         if let Some(codex) = self.codex.upgrade() {
             let codex_ref = codex.read(cx);
-            let snap = codex_ref.theme_snapshot();
-            let mut global_audio_changed = false;
-            if self.theme_state.effects.global_muted != snap.global_muted {
-                self.theme_state.effects.global_muted = snap.global_muted;
-                global_audio_changed = true;
-            }
-            if self.theme_state.effects.global_volume != snap.global_volume {
-                self.theme_state.effects.global_volume = snap.global_volume;
-                global_audio_changed = true;
-            }
-            if global_audio_changed && let Some(path) = self.theme_state_path.as_deref() {
-                let _ = themes::save_state(path, &self.theme_state);
+            if codex_ref.themes_loaded() {
+                let snap = codex_ref.theme_snapshot();
+                let mut global_audio_changed = false;
+                if self.theme_state.effects.global_muted != snap.global_muted {
+                    self.theme_state.effects.global_muted = snap.global_muted;
+                    global_audio_changed = true;
+                }
+                if self.theme_state.effects.global_volume != snap.global_volume {
+                    self.theme_state.effects.global_volume = snap.global_volume;
+                    global_audio_changed = true;
+                }
+                if global_audio_changed && let Some(path) = self.theme_state_path.as_deref() {
+                    let _ = themes::save_state(path, &self.theme_state);
+                }
             }
             let next_sources = codex_ref.media_sources_map();
             if next_sources != self.last_media_sources {

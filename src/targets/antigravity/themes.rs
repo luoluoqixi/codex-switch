@@ -1020,7 +1020,7 @@ fn compute_fingerprint(
     background_playback: bool,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"ag-theme-v4:");
+    hasher.update(b"ag-theme-v5:");
     hasher.update(source.id().as_bytes());
     hasher.update(b"\nmedia:");
     hasher.update(media_identity.as_bytes());
@@ -1142,14 +1142,14 @@ body.theme-standalone.theme-dark,
   --codex-switch-composer-occluded-card-shadow: rgba(255, 255, 255, {composer_occluded_highlight_alpha:.3}) 0px 1px 0px 0px inset, rgba(255, 255, 255, {composer_occluded_shadow_alpha:.3}) 0px 0px 0px 1px;
   --codex-switch-dialog-bg: rgba(24, 25, 30, {dialog_alpha:.3});
 }}
-html,
-body.theme-standalone {{
+html {{
   background: var(--codex-switch-base-bg) !important;
   background-color: var(--codex-switch-base-bg) !important;
 }}
-body.theme-standalone > *:not(#codex-switch-ag-theme-media) {{
-  position: relative;
-  z-index: 1;
+body.theme-standalone {{
+  background: transparent !important;
+  background-color: transparent !important;
+  isolation: isolate;
 }}
 /* Keep outer wrapper shells transparent so leaf panels paint only a single veil. */
 body[data-agy-theme] .agy-shell,
@@ -1170,7 +1170,7 @@ body[data-agy-theme] .agy-sheet,
 #codex-switch-ag-theme-media {{
   position: fixed;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   overflow: hidden;
   user-select: none;
@@ -1342,6 +1342,9 @@ fn build_install_script(
       }}
 
       let videoEl = host.querySelector(':scope > video');
+      const targetMuted = Boolean(media.muted);
+      const targetVolume = Math.max(0, Math.min(1, Number(media.volume) || 0));
+      const targetRate = Math.max(0.1, Math.min(3.0, Number(media.playbackRate) || 1.0));
       if (!videoEl) {{
         host.textContent = '';
         videoEl = document.createElement('video');
@@ -1349,8 +1352,16 @@ fn build_install_script(
         videoEl.loop = true;
         videoEl.playsInline = true;
         videoEl.disablePictureInPicture = true;
+        videoEl.defaultMuted = targetMuted;
+        videoEl.muted = targetMuted;
+        videoEl.volume = targetVolume;
+        videoEl.playbackRate = targetRate;
         host.appendChild(videoEl);
       }}
+      videoEl.defaultMuted = targetMuted;
+      videoEl.muted = targetMuted;
+      videoEl.volume = targetVolume;
+      videoEl.playbackRate = targetRate;
       let switchedVideo = false;
       if (videoEl.dataset.codexSwitchIdentity !== media.identity || videoEl.src !== active.url) {{
         videoEl.src = active.url;
@@ -1358,9 +1369,6 @@ fn build_install_script(
         active.userPaused = false;
         switchedVideo = true;
       }}
-      videoEl.muted = Boolean(media.muted);
-      videoEl.volume = Math.max(0, Math.min(1, Number(media.volume) || 0));
-      videoEl.playbackRate = Math.max(0.1, Math.min(3.0, Number(media.playbackRate) || 1.0));
       if (switchedVideo || !active.userPaused) {{
         const p = videoEl.play();
         if (p && typeof p.catch === 'function') p.catch(() => {{}});
