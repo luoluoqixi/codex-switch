@@ -1,8 +1,8 @@
 use super::app_assets::{ANTIGRAVITY_ICON, CODEX_ICON};
-use crate::antigravity::AntigravityPanel;
-use crate::codex::view::Switcher;
 use crate::media_library::ui::transport::{self, VolumeControlProps};
 use crate::persistence::settings::{Settings, StartupPage, StartupPreferences};
+use crate::targets::antigravity::AntigravityPanel;
+use crate::targets::codex::view::Switcher;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, StyledExt, WindowExt,

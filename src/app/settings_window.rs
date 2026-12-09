@@ -6,11 +6,11 @@ use crate::app::animation::AnimationEffects;
 use crate::app::appearance::Appearance;
 use crate::app::i18n::Language;
 use crate::app::workspace::Workspace;
-use crate::codex::desktop;
-use crate::codex::view::{OperationFinished, Switcher};
 use crate::media_library::quality::WallpaperPerformance;
 use crate::media_library::wallpaper_app;
 use crate::persistence::settings::{AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage};
+use crate::targets::codex::desktop;
+use crate::targets::codex::view::{OperationFinished, Switcher};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
@@ -662,7 +662,7 @@ impl SettingsWindow {
                                             SettingsPath::ThemeDirectory => Ok(()),
                                             SettingsPath::ChatGptApp => desktop::validate_paths(std::slice::from_ref(&text)),
                                             SettingsPath::AntigravityApp => {
-                                                crate::antigravity::app::validate_path(&text)
+                                                crate::targets::antigravity::app::validate_path(&text)
                                             }
                                             SettingsPath::WallpaperApp => wallpaper_app::validate_path(&text),
                                         } {

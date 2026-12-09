@@ -3,16 +3,15 @@
     windows_subsystem = "windows"
 )]
 
-mod antigravity;
 mod app;
 mod cdp;
-mod codex;
 mod media_library;
 mod persistence;
 mod platform;
+mod targets;
 
 use crate::app::{animation, app_assets, appearance, i18n, logging, shell, single_instance};
-use crate::codex::profile_store as store;
+use crate::targets::codex::profile_store as store;
 use gpui_kit::*;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -115,8 +114,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
         crate::app::settings_window::bind_keys(cx);
-        antigravity::custom_rules_window::bind_keys(cx);
-        codex::view::bind_keys(cx);
+        targets::antigravity::custom_rules_window::bind_keys(cx);
+        targets::codex::view::bind_keys(cx);
         shell::start(store, options.launched_at_login, startup, cx);
         cx.spawn(async move |cx| {
             while activation_requests.recv().await.is_ok() {

@@ -3,10 +3,10 @@
 use crate::{
     app::window::window_state::MainWindowState,
     app::workspace::Workspace,
-    codex::profile_store::Store,
-    codex::view::Switcher,
     media_library::{MediaMode, MediaSnapshot},
     persistence::settings::StartupPreferences,
+    targets::codex::profile_store::Store,
+    targets::codex::view::Switcher,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
@@ -297,8 +297,8 @@ fn dispatch(command: Command, cx: &mut App) {
         });
         codex.update(cx, |codex, cx| match command {
             Command::RestartChatGpt => codex.request_desktop_action_at(
-                crate::codex::desktop::DesktopApp::ChatGpt,
-                crate::codex::desktop::AppAction::Restart,
+                crate::targets::codex::desktop::DesktopApp::ChatGpt,
+                crate::targets::codex::desktop::AppAction::Restart,
                 origin,
                 cx,
             ),
@@ -401,7 +401,7 @@ fn media_command(id: &str) -> Option<Command> {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn media_choices(
     snapshot: &MediaSnapshot,
-    active: &crate::codex::themes::ThemeSnapshot,
+    active: &crate::targets::codex::themes::ThemeSnapshot,
     enabled: bool,
     message: Option<&str>,
 ) -> [Vec<TrayTheme>; 3] {
@@ -410,9 +410,10 @@ fn media_choices(
             .entries(mode)
             .iter()
             .map(|entry| {
-                let current = crate::codex::themes::mode_for_selection(active.selected.as_deref())
-                    == mode
-                    && active.media_path() == Some(entry.path.as_path());
+                let current =
+                    crate::targets::codex::themes::mode_for_selection(active.selected.as_deref())
+                        == mode
+                        && active.media_path() == Some(entry.path.as_path());
                 TrayTheme {
                     id: Some(entry.id()),
                     name: entry.name.clone(),
@@ -619,7 +620,7 @@ fn tray_menu(
         &PredefinedMenuItem::separator(),
         &CheckMenuItem::with_id(
             "global-mute",
-            crate::codex::themes::global_mute_label(audio.muted),
+            crate::targets::codex::themes::global_mute_label(audio.muted),
             audio.enabled,
             audio.muted,
             None,
@@ -775,8 +776,8 @@ mod tests {
         tray_menu,
     };
     use crate::{
-        codex::themes::ThemeSnapshot,
         media_library::{MediaEntry, MediaMode, MediaSnapshot},
+        targets::codex::themes::ThemeSnapshot,
     };
     use std::path::PathBuf;
     use tray_icon::menu::MenuItemKind;

@@ -1,11 +1,11 @@
 //! Exercises production views with isolated theme state and the headless GPUI platform.
 use super::{MainPanel, Switcher, ThemeService};
 use crate::app::{settings_window::SettingsWindow, window::window_state, workspace::Workspace};
-use crate::codex::profile_store::Store;
 use crate::media_library::{MediaEntry, MediaMode, theme_catalog};
 use crate::persistence::settings::{
     AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage, StartupPreferences,
 };
+use crate::targets::codex::profile_store::Store;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Bounds, Entity, Pixels, Size, TestAppContext, WindowBounds, WindowOptions, px, size,
