@@ -5,7 +5,7 @@
 //! DOM/CSS tokens, state file (`antigravity-theme-state.json`), and CDP globals
 //! isolated from both Codex and Antigravity-Hans localization.
 use crate::media_library::{
-    Framing, FramingMode, image_extension,
+    Framing, FramingMode, MediaLibrary, image_extension,
     theme_package::{image_reference, read_theme},
     video_extension, wallpaper_video,
 };
@@ -144,6 +144,7 @@ pub(crate) struct AntigravityThemeEffects {
     pub(crate) full_ui: bool,
     pub(crate) video_muted: bool,
     pub(crate) video_volume: u8,
+    pub(crate) video_speed_tenths: u8,
     pub(crate) global_muted: bool,
     pub(crate) framing: Framing,
 }
@@ -168,6 +169,10 @@ fn default_video_volume() -> u8 {
     50
 }
 
+fn default_video_speed_tenths() -> u8 {
+    crate::media_library::ui::transport::DEFAULT_VIDEO_SPEED_TENTHS
+}
+
 impl Default for AntigravityThemeEffects {
     fn default() -> Self {
         Self {
@@ -179,6 +184,7 @@ impl Default for AntigravityThemeEffects {
             full_ui: false,
             video_muted: false,
             video_volume: default_video_volume(),
+            video_speed_tenths: default_video_speed_tenths(),
             global_muted: false,
             framing: Framing::default(),
         }
@@ -187,6 +193,12 @@ impl Default for AntigravityThemeEffects {
 
 impl AntigravityThemeEffects {
     pub(crate) fn clamped(&self) -> Self {
+        let speed_range = crate::media_library::ui::transport::VIDEO_SPEED_TENTHS;
+        let video_speed_tenths = if speed_range.contains(&self.video_speed_tenths) {
+            self.video_speed_tenths
+        } else {
+            default_video_speed_tenths()
+        };
         Self {
             transparency: self.transparency.min(100),
             wallpaper_reveal: self.wallpaper_reveal.min(100),
@@ -196,6 +208,7 @@ impl AntigravityThemeEffects {
             full_ui: self.full_ui,
             video_muted: self.video_muted,
             video_volume: self.video_volume.min(100),
+            video_speed_tenths,
             global_muted: self.global_muted,
             framing: Framing {
                 mode: self.framing.mode,
@@ -222,6 +235,7 @@ impl AntigravityThemeEffects {
             "fullUi": clamped.full_ui,
             "videoMuted": clamped.video_muted,
             "videoVolume": clamped.video_volume,
+            "videoSpeedTenths": clamped.video_speed_tenths,
             "globalMuted": clamped.global_muted,
             "framing": clamped.framing.json(),
         })
@@ -245,6 +259,7 @@ impl AntigravityThemeEffects {
             full_ui: value["fullUi"].as_bool().unwrap_or(false),
             video_muted: value["videoMuted"].as_bool().unwrap_or(false),
             video_volume: read_u8("videoVolume", default_video_volume()),
+            video_speed_tenths: read_u8("videoSpeedTenths", default_video_speed_tenths()),
             global_muted: value["globalMuted"].as_bool().unwrap_or(false),
             framing: Framing::from_json(&value["framing"]),
         }
@@ -336,6 +351,73 @@ impl ThemeProbeState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AgPlaybackState {
+    pub(crate) position: f64,
+    pub(crate) duration: f64,
+    pub(crate) seekable: bool,
+    pub(crate) paused: bool,
+    pub(crate) identity: String,
+}
+
+impl AgPlaybackState {
+    pub(crate) fn from_cdp_value(value: &Value) -> Option<Self> {
+        let position = value["position"].as_f64()?;
+        let duration = value["duration"].as_f64()?;
+        let seekable = value["seekable"].as_bool()?;
+        let paused = value["paused"].as_bool()?;
+        let identity = value["identity"].as_str()?.to_owned();
+        (duration.is_finite()
+            && duration >= 0.0
+            && (!seekable || duration > 0.0)
+            && position.is_finite()
+            && position >= 0.0
+            && !identity.is_empty())
+        .then_some(Self {
+            position,
+            duration,
+            seekable,
+            paused,
+            identity,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AgPlaybackControl {
+    Pause(bool),
+    Seek(f64),
+}
+
+pub(crate) fn playback_expression(control: Option<AgPlaybackControl>) -> Result<String> {
+    let command = match control {
+        None => Value::Null,
+        Some(AgPlaybackControl::Pause(paused)) => json!({ "paused": paused }),
+        Some(AgPlaybackControl::Seek(position)) => {
+            ensure!(
+                position.is_finite() && position >= 0.0,
+                "Invalid video position"
+            );
+            json!({ "position": position })
+        }
+    };
+    let command_json = serde_json::to_string(&command)?;
+    Ok(format!(
+        r#"(() => {{
+  const api = window.__CODEX_SWITCH_AG_PLAYBACK__;
+  if (!api || typeof api.read !== 'function') return null;
+  const cmd = {command_json};
+  if (cmd && typeof cmd.paused === 'boolean' && typeof api.setPaused === 'function') {{
+    return api.setPaused(cmd.paused);
+  }}
+  if (cmd && typeof cmd.position === 'number' && typeof api.seek === 'function') {{
+    return api.seek(cmd.position);
+  }}
+  return api.read();
+}})()"#
+    ))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ThemeRestoreOutcome {
     Restored,
@@ -414,6 +496,7 @@ pub(crate) fn restore_theme_expression() -> &'static str {
   try { delete window.__CODEX_SWITCH_AG_THEME_INSTALLED__; } catch {}
   try { delete window.__CODEX_SWITCH_AG_THEME_FP__; } catch {}
   try { delete window.__CODEX_SWITCH_AG_THEME_CLEANUP__; } catch {}
+  try { delete window.__CODEX_SWITCH_AG_PLAYBACK__; } catch {}
   return wasInstalled ? 'restored' : 'clean';
 })()"#
 }
@@ -426,27 +509,48 @@ enum ResolvedMedia {
 
 pub(crate) fn prepare_payload(
     state: &AntigravityThemeState,
+    media_library_path: Option<&Path>,
 ) -> Result<Option<PreparedThemePayload>> {
     let Some(source) = state.selected.as_ref() else {
         return Ok(None);
     };
-    let effects = state.effects.clamped();
-    let (media, custom_css) = match source {
+    let mut effects = state.effects.clamped();
+    let (media, style_json, raw_custom_css) = match source {
         AntigravityThemeSource::ThemePackage { dir, .. } => {
-            resolve_theme_package(dir, effects.full_ui)?
+            let (media, theme_json, custom_css) = resolve_theme_package(dir, effects.full_ui)?;
+            if theme_json["wallpaperFraming"].is_object() {
+                effects.framing = Framing::from_json(&theme_json["wallpaperFraming"]);
+            }
+            (media, effects.full_ui.then_some(theme_json), custom_css)
         }
-        AntigravityThemeSource::Image { path, .. } => (resolve_image_file(path)?, None),
+        AntigravityThemeSource::Image { path, .. } => {
+            let (style_json, custom_css) =
+                resolve_media_style(media_library_path, path, effects.full_ui)?;
+            (resolve_image_file(path)?, style_json, custom_css)
+        }
         AntigravityThemeSource::Video { path, .. } => {
-            (ResolvedMedia::DirectVideo(resolve_video_spec(path)?), None)
+            let (style_json, custom_css) =
+                resolve_media_style(media_library_path, path, effects.full_ui)?;
+            (
+                ResolvedMedia::DirectVideo(resolve_video_spec(path)?),
+                style_json,
+                custom_css,
+            )
         }
         AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. } => {
             let video_path = wallpaper_video(project_dir)?;
+            let (style_json, custom_css) =
+                resolve_media_style(media_library_path, &video_path, effects.full_ui)?;
             (
                 ResolvedMedia::DirectVideo(resolve_video_spec(&video_path)?),
-                None,
+                style_json,
+                custom_css,
             )
         }
     };
+
+    let custom_css =
+        combine_full_style_css(style_json.as_ref(), raw_custom_css.as_deref(), &effects);
 
     let media_identity = match &media {
         ResolvedMedia::None => "none",
@@ -475,7 +579,152 @@ pub(crate) fn prepare_payload(
     }))
 }
 
-fn resolve_theme_package(dir: &Path, full_ui: bool) -> Result<(ResolvedMedia, Option<String>)> {
+fn resolve_media_style(
+    media_library_path: Option<&Path>,
+    playback_path: &Path,
+    full_ui: bool,
+) -> Result<(Option<Value>, Option<String>)> {
+    if !full_ui {
+        return Ok((None, None));
+    }
+    let Some(lib_path) = media_library_path else {
+        return Ok((None, None));
+    };
+    let Some(style) = MediaLibrary::new(lib_path.to_owned()).style(playback_path)? else {
+        return Ok((None, None));
+    };
+    let css = style.css.and_then(|text| {
+        let trimmed = text.trim();
+        (!trimmed.is_empty() && trimmed.len() as u64 <= MAX_CUSTOM_CSS_BYTES)
+            .then(|| trimmed.to_owned())
+    });
+    Ok((Some(style.json), css))
+}
+
+fn combine_full_style_css(
+    style_json: Option<&Value>,
+    custom_css: Option<&str>,
+    effects: &AntigravityThemeEffects,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(json) = style_json {
+        let overrides = build_full_style_css(json, effects);
+        if !overrides.is_empty() {
+            parts.push(overrides);
+        }
+    }
+    if let Some(css) = custom_css {
+        let trimmed = css.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_owned());
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+fn parse_rgb(color: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = color.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        let expanded = match hex.len() {
+            3 => format!("{0}{0}{1}{1}{2}{2}", &hex[0..1], &hex[1..2], &hex[2..3]),
+            6 | 8 => hex[0..6].to_owned(),
+            _ => return None,
+        };
+        let r = u8::from_str_radix(&expanded[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&expanded[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&expanded[4..6], 16).ok()?;
+        return Some((r, g, b));
+    }
+    let body = trimmed
+        .strip_prefix("rgba(")
+        .or_else(|| trimmed.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let mut parts = body.split(',').map(|p| p.trim().parse::<f32>().ok());
+    let r = parts.next()??.clamp(0.0, 255.0).round() as u8;
+    let g = parts.next()??.clamp(0.0, 255.0).round() as u8;
+    let b = parts.next()??.clamp(0.0, 255.0).round() as u8;
+    Some((r, g, b))
+}
+
+fn build_full_style_css(theme_json: &Value, effects: &AntigravityThemeEffects) -> String {
+    let Some(colors) = theme_json["colors"].as_object() else {
+        return String::new();
+    };
+    let panel_alpha = ((100.0 - f32::from(effects.transparency)) / 100.0).clamp(0.0, 1.0);
+    let sidebar_alpha = (panel_alpha * 0.92).clamp(0.0, 1.0);
+    let card_alpha = if panel_alpha <= 0.001 {
+        0.0
+    } else {
+        (panel_alpha * 1.05).clamp(0.0, 0.95)
+    };
+    let mut decls = Vec::new();
+    let read_rgb = |key: &str| colors.get(key).and_then(Value::as_str).and_then(parse_rgb);
+    if let Some((r, g, b)) = read_rgb("background") {
+        decls.push(format!("  --codex-switch-base-bg: rgb({r}, {g}, {b});"));
+        decls.push(format!(
+            "  --background: rgba({r}, {g}, {b}, {panel_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --color-background: rgba({r}, {g}, {b}, {panel_alpha:.3}) !important;"
+        ));
+    }
+    if let Some((r, g, b)) = read_rgb("panel") {
+        decls.push(format!(
+            "  --sidebar: rgba({r}, {g}, {b}, {sidebar_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --color-sidebar: rgba({r}, {g}, {b}, {sidebar_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --shell-canvas: rgba({r}, {g}, {b}, {sidebar_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --card: rgba({r}, {g}, {b}, {card_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --color-card: rgba({r}, {g}, {b}, {card_alpha:.3}) !important;"
+        ));
+        decls.push(format!(
+            "  --glass: rgba({r}, {g}, {b}, {card_alpha:.3}) !important;"
+        ));
+    }
+    if let Some((r, g, b)) = read_rgb("panelAlt") {
+        decls.push(format!(
+            "  --secondary: rgba({r}, {g}, {b}, {card_alpha:.3}) !important;"
+        ));
+    }
+    if let Some((r, g, b)) = read_rgb("accent") {
+        decls.push(format!("  --primary: rgb({r}, {g}, {b}) !important;"));
+        decls.push(format!("  --accent: rgb({r}, {g}, {b}) !important;"));
+    }
+    if let Some((r, g, b)) = read_rgb("text") {
+        decls.push(format!("  --foreground: rgb({r}, {g}, {b}) !important;"));
+        decls.push(format!(
+            "  --color-foreground: rgb({r}, {g}, {b}) !important;"
+        ));
+    }
+    if let Some((r, g, b)) = read_rgb("muted") {
+        decls.push(format!(
+            "  --muted-foreground: rgb({r}, {g}, {b}) !important;"
+        ));
+    }
+    if let Some((r, g, b)) = read_rgb("line") {
+        decls.push(format!("  --border: rgb({r}, {g}, {b}) !important;"));
+        decls.push(format!("  --color-border: rgb({r}, {g}, {b}) !important;"));
+    }
+    if decls.is_empty() {
+        return String::new();
+    }
+    format!(
+        ":root,\nbody.theme-standalone.theme-light,\nbody.theme-standalone.theme-dark,\n.dark {{\n{}\n}}",
+        decls.join("\n")
+    )
+}
+
+fn resolve_theme_package(
+    dir: &Path,
+    full_ui: bool,
+) -> Result<(ResolvedMedia, Value, Option<String>)> {
     ensure!(
         dir.is_dir(),
         "Theme folder does not exist: {}",
@@ -518,7 +767,7 @@ fn resolve_theme_package(dir: &Path, full_ui: bool) -> Result<(ResolvedMedia, Op
         "Theme package has neither a background image nor a theme.css stylesheet"
     );
 
-    Ok((media, custom_css))
+    Ok((media, theme_json, custom_css))
 }
 
 fn resolve_contained_path(dir: &Path, reference: &str) -> Result<PathBuf> {
@@ -616,7 +865,7 @@ fn compute_fingerprint(
     effects: &AntigravityThemeEffects,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"ag-theme-v2:");
+    hasher.update(b"ag-theme-v3:");
     hasher.update(source.id().as_bytes());
     hasher.update(b"\nmedia:");
     hasher.update(media_identity.as_bytes());
@@ -624,7 +873,7 @@ fn compute_fingerprint(
     hasher.update(custom_css.as_bytes());
     hasher.update(
         format!(
-            "\nt={};r={};b={};c={};co={};fu={};m={};v={};gm={};f={}",
+            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};f={}",
             effects.transparency,
             effects.wallpaper_reveal,
             effects.wallpaper_blur,
@@ -633,6 +882,7 @@ fn compute_fingerprint(
             effects.full_ui,
             effects.video_muted,
             effects.video_volume,
+            effects.video_speed_tenths,
             effects.global_muted,
             effects.framing.json()
         )
@@ -831,6 +1081,7 @@ fn build_install_script(
             "identity": spec.identity,
             "muted": effects.effective_muted(),
             "volume": f64::from(effects.video_volume) / 100.0,
+            "playbackRate": f64::from(effects.video_speed_tenths) / 10.0,
         }),
     };
 
@@ -929,16 +1180,64 @@ fn build_install_script(
         videoEl.disablePictureInPicture = true;
         host.appendChild(videoEl);
       }}
+      let switchedVideo = false;
       if (videoEl.dataset.codexSwitchIdentity !== media.identity || videoEl.src !== active.url) {{
         videoEl.src = active.url;
         videoEl.dataset.codexSwitchIdentity = media.identity;
+        active.userPaused = false;
+        switchedVideo = true;
       }}
       videoEl.muted = Boolean(media.muted);
       videoEl.volume = Math.max(0, Math.min(1, Number(media.volume) || 0));
-      const p = videoEl.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {{}});
+      videoEl.playbackRate = Math.max(0.1, Math.min(3.0, Number(media.playbackRate) || 1.0));
+      if (switchedVideo || !active.userPaused) {{
+        const p = videoEl.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {{}});
+      }}
     }}
   }}
+
+  const readPlayback = () => {{
+    const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
+    const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
+    if (!videoEl || !st || !st.identity) return null;
+    const duration = Number(videoEl.duration);
+    const position = Number(videoEl.currentTime);
+    const seekable = Number.isFinite(duration) && duration > 0;
+    return {{
+      position: Number.isFinite(position) && position >= 0 ? position : 0,
+      duration: seekable ? duration : 0,
+      seekable,
+      paused: Boolean(videoEl.paused),
+      identity: String(st.identity),
+    }};
+  }};
+  window.__CODEX_SWITCH_AG_PLAYBACK__ = {{
+    read: readPlayback,
+    setPaused: (paused) => {{
+      const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
+      const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
+      if (!videoEl || !st) return null;
+      st.userPaused = Boolean(paused);
+      if (paused) {{
+        videoEl.pause();
+      }} else {{
+        const p = videoEl.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {{}});
+      }}
+      return readPlayback();
+    }},
+    seek: (position) => {{
+      const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
+      const st = window.__CODEX_SWITCH_AG_THEME_STATE__;
+      if (!videoEl || !st) return null;
+      const duration = Number(videoEl.duration);
+      if (!Number.isFinite(duration) || duration <= 0) return readPlayback();
+      const target = Math.max(0, Math.min(duration, Number(position) || 0));
+      try {{ videoEl.currentTime = target; }} catch {{}}
+      return readPlayback();
+    }},
+  }};
 
   if (typeof window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__ === 'function') {{
     try {{ window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__(); }} catch {{}}
@@ -993,6 +1292,7 @@ fn build_install_script(
     delete window.__CODEX_SWITCH_AG_THEME_INSTALLED__;
     delete window.__CODEX_SWITCH_AG_THEME_FP__;
     delete window.__CODEX_SWITCH_AG_THEME_CLEANUP__;
+    delete window.__CODEX_SWITCH_AG_PLAYBACK__;
   }};
   window.__CODEX_SWITCH_AG_THEME_INSTALLED__ = true;
   window.__CODEX_SWITCH_AG_THEME_FP__ = fp;
@@ -1023,6 +1323,7 @@ mod tests {
                 full_ui: true,
                 video_muted: true,
                 video_volume: 120,
+                video_speed_tenths: 99,
                 global_muted: true,
                 framing: Framing {
                     mode: FramingMode::Contain,
@@ -1044,6 +1345,7 @@ mod tests {
         assert_eq!(loaded.effects.composer_occluded_transparency, 100);
         assert!(loaded.effects.full_ui);
         assert_eq!(loaded.effects.video_volume, 100);
+        assert_eq!(loaded.effects.video_speed_tenths, 10);
         assert!(loaded.effects.effective_muted());
         assert_eq!(loaded.effects.framing.mode, FramingMode::Contain);
         assert!(loaded.effects.framing.flip_horizontal);
@@ -1065,23 +1367,23 @@ mod tests {
             }),
             effects: AntigravityThemeEffects::default(),
         };
-        let p1 = prepare_payload(&state).unwrap().unwrap();
+        let p1 = prepare_payload(&state, None).unwrap().unwrap();
         assert!(p1.direct_video.is_none());
         assert!(p1.install_script.contains("data:image/png;base64,"));
         assert!(p1.install_script.contains("codex-switch-ag-theme-media"));
         assert!(p1.install_script.contains("--shell-canvas"));
 
         state.effects.transparency = 85;
-        let p2 = prepare_payload(&state).unwrap().unwrap();
+        let p2 = prepare_payload(&state, None).unwrap().unwrap();
         assert_ne!(p1.fingerprint, p2.fingerprint);
 
         state.effects.wallpaper_reveal = 60;
-        let p2b = prepare_payload(&state).unwrap().unwrap();
+        let p2b = prepare_payload(&state, None).unwrap().unwrap();
         assert_ne!(p2.fingerprint, p2b.fingerprint);
         assert!(p2b.install_script.contains("opacity: 0.600;"));
 
         state.effects.wallpaper_blur = 8;
-        let p3 = prepare_payload(&state).unwrap().unwrap();
+        let p3 = prepare_payload(&state, None).unwrap().unwrap();
         assert_ne!(p2b.fingerprint, p3.fingerprint);
         assert!(p3.install_script.contains("blur(8px)"));
     }
@@ -1106,7 +1408,7 @@ mod tests {
             }),
             effects: AntigravityThemeEffects::default(),
         };
-        let wallpaper_only = prepare_payload(&state).unwrap().unwrap();
+        let wallpaper_only = prepare_payload(&state, None).unwrap().unwrap();
         assert!(
             wallpaper_only
                 .install_script
@@ -1115,7 +1417,7 @@ mod tests {
         assert!(!wallpaper_only.install_script.contains(".custom-marker"));
 
         state.effects.full_ui = true;
-        let payload = prepare_payload(&state).unwrap().unwrap();
+        let payload = prepare_payload(&state, None).unwrap().unwrap();
         assert!(payload.install_script.contains("data:image/jpeg;base64,"));
         assert!(payload.install_script.contains(".custom-marker"));
 
@@ -1126,7 +1428,40 @@ mod tests {
             r#"{"name": "Bad", "image": "../outside.png"}"#,
         )
         .unwrap();
-        assert!(prepare_payload(&state).is_err());
+        assert!(prepare_payload(&state, None).is_err());
+    }
+
+    #[test]
+    fn media_full_style_injects_saved_colors_and_css_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("art.png");
+        fs::write(&image, b"\x89PNG\r\n\x1a\nfake-png").unwrap();
+        let lib_path = temp.path().join("media-library.json");
+        let library = MediaLibrary::new(lib_path.clone());
+        library
+            .save_style(
+                &image,
+                &json!({"colors": {"accent": "#ff5500"}}),
+                ".media-custom { border-radius: 12px; }",
+            )
+            .unwrap();
+
+        let mut state = AntigravityThemeState {
+            selected: Some(AntigravityThemeSource::Image {
+                path: image,
+                name: "Art".into(),
+            }),
+            effects: AntigravityThemeEffects::default(),
+        };
+        let off = prepare_payload(&state, Some(&lib_path)).unwrap().unwrap();
+        assert!(!off.install_script.contains(".media-custom"));
+        assert!(!off.install_script.contains("rgb(255, 85, 0)"));
+
+        state.effects.full_ui = true;
+        let on = prepare_payload(&state, Some(&lib_path)).unwrap().unwrap();
+        assert!(on.install_script.contains(".media-custom"));
+        assert!(on.install_script.contains("rgb(255, 85, 0)"));
+        assert_ne!(off.fingerprint, on.fingerprint);
     }
 
     #[test]
@@ -1145,11 +1480,13 @@ mod tests {
                 ..AntigravityThemeEffects::default()
             },
         };
-        let p = prepare_payload(&video_state).unwrap().unwrap();
+        let p = prepare_payload(&video_state, None).unwrap().unwrap();
         let spec = p.direct_video.expect("video should use DirectVideoSpec");
         assert_eq!(spec.path, mp4);
         assert_eq!(spec.size, 15);
         assert!(p.install_script.contains("\"muted\":true"));
+        assert!(p.install_script.contains("\"playbackRate\":1.0"));
+        assert!(p.install_script.contains("__CODEX_SWITCH_AG_PLAYBACK__"));
 
         // Wallpaper Engine video project
         let proj = temp.path().join("we-proj");
@@ -1167,7 +1504,7 @@ mod tests {
             }),
             effects: AntigravityThemeEffects::default(),
         };
-        let we_payload = prepare_payload(&we_state).unwrap().unwrap();
+        let we_payload = prepare_payload(&we_state, None).unwrap().unwrap();
         assert!(we_payload.direct_video.is_some());
     }
 

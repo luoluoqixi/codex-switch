@@ -6,14 +6,17 @@ use super::{
         parse_custom_translations, save_custom_translations_text, upstream_info,
     },
     session::{AntigravitySession, LocalizationState, SessionConfig, ThemeRuntimeState},
-    themes::{self, AntigravityThemeEffects, AntigravityThemeState, MAX_BLUR_PX},
+    themes::{self, AgPlaybackState, AntigravityThemeState, MAX_BLUR_PX},
     themes_view::WorkshopTypeFilter,
 };
 use crate::codex::view::Switcher;
 use crate::media_library::{
-    Framing, MediaMode, MediaSnapshot,
+    MediaMode, MediaSnapshot,
     theme_catalog::ThemeEntry,
-    ui::view_prefs::{PreferenceWriter, ThemeLayout, ThemeView, grid_columns},
+    ui::{
+        transport::VIDEO_SPEED_TENTHS,
+        view_prefs::{PreferenceWriter, ThemeLayout, ThemeView, grid_columns},
+    },
 };
 use crate::persistence::settings::StartupPage;
 use gpui_kit::assets::IconName;
@@ -66,7 +69,7 @@ pub(crate) struct AntigravityPanel {
     custom_rules_path: Option<PathBuf>,
     saved_custom_text: String,
     rules_window: Option<AnyWindowHandle>,
-    framing_window: Option<AnyWindowHandle>,
+    editor_closed: Option<Subscription>,
     pub(super) theme_state_path: Option<PathBuf>,
     pub(super) media_library_path: Option<PathBuf>,
     pub(super) theme_state: AntigravityThemeState,
@@ -98,12 +101,24 @@ pub(crate) struct AntigravityPanel {
     pub(super) composer_slider: Entity<SliderState>,
     pub(super) composer_occluded_slider: Entity<SliderState>,
     pub(super) video_volume_slider: Entity<SliderState>,
-    sliders_need_sync: bool,
+    pub(super) video_volume_focus: FocusHandle,
+    pub(super) video_volume_adjusting: bool,
+    pub(super) video_volume_debounce: Option<Task<()>>,
+    pub(super) video_progress_slider: Entity<SliderState>,
+    pub(super) video_progress_adjusting: bool,
+    pub(super) video_seeking: bool,
+    pub(super) playback_state: Option<AgPlaybackState>,
+    pub(super) playback_epoch: u64,
+    pub(super) video_speed_slider: Entity<SliderState>,
+    pub(super) video_speed_focus: FocusHandle,
+    pub(super) video_speed_adjusting: bool,
+    pub(super) sliders_need_sync: bool,
     last_library_dirs: (String, String, String, String),
     last_media_sources: BTreeMap<String, Vec<PathBuf>>,
     last_catalog_version: u64,
     _slider_subscriptions: Vec<Subscription>,
     _session_task: Task<()>,
+    pub(super) _playback_monitor: Option<Task<()>>,
 }
 
 impl AntigravityPanel {
@@ -158,8 +173,13 @@ impl AntigravityPanel {
         if let Some(codex_entity) = codex.upgrade() {
             theme_state.effects.global_muted = codex_entity.read(cx).theme_snapshot().global_muted;
         }
-        let initial_config =
-            Self::build_session_config(&codex, &saved_custom_text, &theme_state, cx);
+        let initial_config = Self::build_session_config(
+            &codex,
+            &saved_custom_text,
+            &theme_state,
+            media_library_path.clone(),
+            cx,
+        );
 
         let session = if cfg!(test) {
             let _ = initial_config;
@@ -216,13 +236,20 @@ impl AntigravityPanel {
         );
         let video_volume_slider =
             make_slider(100., f32::from(theme_state.effects.video_volume), cx);
+        let video_progress_slider = cx.new(|_| SliderState::new().min(0.).max(100.).step(0.01));
+        let video_speed_slider = cx.new(|_| {
+            SliderState::new()
+                .min(f32::from(*VIDEO_SPEED_TENTHS.start()) / 10.)
+                .max(f32::from(*VIDEO_SPEED_TENTHS.end()) / 10.)
+                .step(0.1)
+                .default_value(f32::from(theme_state.effects.video_speed_tenths) / 10.)
+        });
         let mut slider_subscriptions: Vec<Subscription> = [
             &transparency_slider,
             &wallpaper_reveal_slider,
             &blur_slider,
             &composer_slider,
             &composer_occluded_slider,
-            &video_volume_slider,
         ]
         .into_iter()
         .map(|slider| {
@@ -232,6 +259,51 @@ impl AntigravityPanel {
             })
         })
         .collect();
+        slider_subscriptions.push(cx.subscribe(
+            &video_volume_slider,
+            |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => {
+                    this.video_volume_debounce = None;
+                    this.video_volume_adjusting = true;
+                    cx.notify();
+                }
+                SliderEvent::Release(_) => {
+                    this.video_volume_adjusting = false;
+                    this.flush_theme_effects(cx);
+                }
+            },
+        ));
+        slider_subscriptions.push(cx.subscribe(
+            &video_progress_slider,
+            |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => {
+                    this.video_progress_adjusting = true;
+                    this.playback_epoch = this.playback_epoch.wrapping_add(1);
+                    cx.notify();
+                }
+                SliderEvent::Release(_) => {
+                    this.video_progress_adjusting = false;
+                    this.seek_active_video(cx);
+                }
+            },
+        ));
+        slider_subscriptions.push(cx.subscribe(
+            &video_speed_slider,
+            |this, _, event: &SliderEvent, cx| {
+                let value = match event {
+                    SliderEvent::Change(_) if this.video_speed_adjusting => {
+                        cx.notify();
+                        return;
+                    }
+                    SliderEvent::Change(value) => value,
+                    SliderEvent::Release(value) => {
+                        this.video_speed_adjusting = false;
+                        value
+                    }
+                };
+                this.set_video_speed((value.start() * 10.).round() as u8, cx);
+            },
+        ));
         slider_subscriptions.push(cx.subscribe(
             &list_size_slider,
             |this, _, event: &SliderEvent, cx| match event {
@@ -301,7 +373,7 @@ impl AntigravityPanel {
             custom_rules_path,
             saved_custom_text,
             rules_window: None,
-            framing_window: None,
+            editor_closed: None,
             theme_state_path,
             media_library_path,
             theme_state,
@@ -333,13 +405,28 @@ impl AntigravityPanel {
             composer_slider,
             composer_occluded_slider,
             video_volume_slider,
+            video_volume_focus: cx.focus_handle().tab_stop(true),
+            video_volume_adjusting: false,
+            video_volume_debounce: None,
+            video_progress_slider,
+            video_progress_adjusting: false,
+            video_seeking: false,
+            playback_state: None,
+            playback_epoch: 0,
+            video_speed_slider,
+            video_speed_focus: cx.focus_handle().tab_stop(true),
+            video_speed_adjusting: false,
             sliders_need_sync: false,
             last_library_dirs,
             last_media_sources,
             last_catalog_version,
             _slider_subscriptions: slider_subscriptions,
             _session_task: session_task,
+            _playback_monitor: None,
         };
+        if !cfg!(test) {
+            panel.start_playback_monitor(cx);
+        }
         if panel.tab == AntigravityTab::Themes {
             panel.refresh_libraries(cx);
         }
@@ -375,11 +462,13 @@ impl AntigravityPanel {
         codex: &WeakEntity<Switcher>,
         custom_text: &str,
         theme_state: &AntigravityThemeState,
+        media_library_path: Option<PathBuf>,
         cx: &App,
     ) -> SessionConfig {
         let Some(codex) = codex.upgrade() else {
             return SessionConfig {
                 theme: theme_state.clone(),
+                media_library_path,
                 ..SessionConfig::default()
             };
         };
@@ -393,13 +482,19 @@ impl AntigravityPanel {
                 custom_rules: parse_custom_translations(custom_text),
             },
             theme: theme_state.clone(),
+            media_library_path,
             custom_app_path: settings.antigravity_app_path,
         }
     }
 
     pub(super) fn push_session_config(&self, cx: &App) {
-        let config =
-            Self::build_session_config(&self.codex, &self.saved_custom_text, &self.theme_state, cx);
+        let config = Self::build_session_config(
+            &self.codex,
+            &self.saved_custom_text,
+            &self.theme_state,
+            self.media_library_path.clone(),
+            cx,
+        );
         self.session.configure(config);
     }
 
@@ -409,6 +504,10 @@ impl AntigravityPanel {
 
     pub(crate) fn operation_pending(&self) -> bool {
         self.busy || self.prompt_open
+    }
+
+    pub(super) fn is_themes_tab(&self) -> bool {
+        self.tab == AntigravityTab::Themes
     }
 
     pub(crate) fn rules_window(&self) -> Option<AnyWindowHandle> {
@@ -425,44 +524,16 @@ impl AntigravityPanel {
         }
     }
 
-    pub(crate) fn framing_window(&self) -> Option<AnyWindowHandle> {
-        self.framing_window
+    pub(super) fn has_editor_open(&self) -> bool {
+        self.editor_closed.is_some()
     }
 
-    pub(crate) fn set_framing_window(&mut self, handle: Option<AnyWindowHandle>) {
-        self.framing_window = handle;
+    pub(super) fn set_editor_closed(&mut self, subscription: Subscription) {
+        self.editor_closed = Some(subscription);
     }
 
-    pub(crate) fn clear_framing_window(&mut self, handle: AnyWindowHandle) {
-        if self.framing_window == Some(handle) {
-            self.framing_window = None;
-        }
-    }
-
-    pub(crate) fn apply_framing_and_effects(
-        &mut self,
-        playback_path: PathBuf,
-        framing: Framing,
-        effects: AntigravityThemeEffects,
-        cx: &mut Context<Self>,
-    ) {
-        self.media_snapshot
-            .remember_framing(&playback_path, framing);
-        self.theme_state.effects.transparency = effects.transparency;
-        self.theme_state.effects.wallpaper_reveal = effects.wallpaper_reveal;
-        self.theme_state.effects.composer_transparency = effects.composer_transparency;
-        self.theme_state.effects.composer_occluded_transparency =
-            effects.composer_occluded_transparency;
-        self.theme_state.effects.wallpaper_blur = effects.wallpaper_blur;
-        let matches_active = self.theme_state.selected.as_ref().is_some_and(|src| {
-            Self::playback_path_for_source(src)
-                .is_ok_and(|active_path| active_path == playback_path)
-        });
-        if matches_active {
-            self.theme_state.effects.framing = framing;
-        }
-        self.sliders_need_sync = true;
-        self.persist_and_sync_theme(cx);
+    pub(super) fn clear_editor_closed(&mut self) {
+        self.editor_closed = None;
     }
 
     pub(crate) fn apply_saved_custom_rules(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1516,6 +1587,16 @@ impl Render for AntigravityPanel {
             self.blur_slider.update(cx, |s, cx| {
                 s.set_value(f32::from(eff.wallpaper_blur), window, cx)
             });
+            if !self.video_volume_adjusting {
+                self.video_volume_slider.update(cx, |s, cx| {
+                    s.set_value(f32::from(eff.video_volume), window, cx)
+                });
+            }
+            if !self.video_speed_adjusting {
+                self.video_speed_slider.update(cx, |s, cx| {
+                    s.set_value(f32::from(eff.video_speed_tenths) / 10., window, cx)
+                });
+            }
         }
         let snap = self.session.snapshot();
         let (status_text, status_is_error) = if !self.message.is_empty() {

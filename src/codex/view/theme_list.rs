@@ -10,10 +10,8 @@ use crate::media_library::{
     },
 };
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 mod grid;
 pub(super) struct ThemePanel {
     pub(super) media: super::media_panel::MediaPanel,
@@ -393,125 +391,38 @@ impl Switcher {
         disabled: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let slider = &self.theme_ui.video_volume_slider;
-        let focus = &self.theme_ui.video_volume_focus;
-        let value = slider.read(cx).value().start().round() as u8;
-        let volume_label = crate::tr!("media.video_volume"; value = value);
+        let entity = cx.entity().downgrade();
+        let entity_step = entity.clone();
         let muted = self.themes.video_muted || self.themes.global_muted;
-        let icon = if muted || value == 0 {
-            IconName::VolumeX
-        } else {
-            IconName::Volume2
-        };
-        let mute_label = if muted {
-            crate::tr!("media.video_unmute")
-        } else {
-            crate::tr!("media.video_muted")
-        };
-        let ring = cx.theme().ring;
-        let tooltip_slider = slider.clone();
-        let mut trigger = Button::new("wallpaper-volume-trigger")
-            .ghost()
-            .small()
-            .icon(icon)
-            .accessibility_label(volume_label);
-        // Ordinary GPUI tooltips dismiss on scroll; keep this one visible so
-        // the percentage can follow the wheel without moving the pointer.
-        trigger.interactivity().hoverable_tooltip(move |_, cx| {
-            let slider = tooltip_slider.clone();
-            cx.new(|cx| {
-                // A visible tooltip owns its observation until dismissed.
-                cx.observe(&slider, |_, _, cx| cx.notify()).detach();
-                Tooltip::element(move |_, cx| {
-                    let value = slider.read(cx).value().start().round() as u8;
-                    div().child(crate::tr!("media.video_volume"; value = value))
-                })
-            })
-            .into()
-        });
-        let popover = Popover::new("wallpaper-volume")
-            .anchor(Anchor::BottomCenter)
-            .trigger(trigger)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .child(format!("{value}%"))
-                    .child(
-                        div()
-                            .id("wallpaper-volume-slider")
-                            .track_focus(focus)
-                            .key_context("VideoVolume")
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().transparent)
-                            .focus_visible(move |style| style.border_color(ring))
-                            .when(!disabled, |this| {
-                                this.on_action(cx.listener(
-                                    |this, _: &DecreaseVideoVolume, window, cx| {
-                                        this.step_video_volume(-1, false, window, cx);
-                                    },
-                                ))
-                                .on_action(cx.listener(
-                                    |this, _: &IncreaseVideoVolume, window, cx| {
-                                        this.step_video_volume(1, false, window, cx);
-                                    },
-                                ))
-                            })
-                            .child(
-                                Slider::new(slider)
-                                    .vertical()
-                                    .disabled(disabled)
-                                    .accessibility_label(crate::tr!("media.video_volume_range")),
-                            ),
-                    )
-                    .child(
-                        Button::new("wallpaper-mute")
-                            .ghost()
-                            .small()
-                            .icon(if muted {
-                                IconName::VolumeX
-                            } else {
-                                IconName::Volume2
-                            })
-                            .selected(muted)
-                            .tooltip(mute_label)
-                            .accessibility_label(mute_label)
-                            .disabled(disabled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let operation =
-                                    if this.themes.global_muted && !this.themes.video_muted {
-                                        Operation::GlobalMuted(false)
-                                    } else {
-                                        Operation::VideoMuted(!this.themes.video_muted)
-                                    };
-                                this.run(operation, window, cx);
-                            })),
-                    ),
-            );
-        div()
-            .id("wallpaper-volume-wheel")
-            .flex_shrink_0()
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
-                if !this.loaded
-                    || this.theme_ui.video_volume_adjusting
-                    || (disabled && !this.theme_ui.video_volume_saving)
-                {
-                    return;
-                }
-                let delta = event.delta.pixel_delta(px(1.)).y;
-                let step = match delta.partial_cmp(&px(0.)) {
-                    Some(std::cmp::Ordering::Greater) => 5,
-                    Some(std::cmp::Ordering::Less) => -5,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.step_video_volume(step, true, window, cx);
-            }))
-            .child(popover)
+        let wheel_enabled = self.loaded
+            && !self.theme_ui.video_volume_adjusting
+            && (!disabled || self.theme_ui.video_volume_saving);
+        crate::media_library::ui::transport::render_volume_popover(
+            crate::media_library::ui::transport::VolumeControlProps {
+                id_prefix: "",
+                slider: &self.theme_ui.video_volume_slider,
+                focus: &self.theme_ui.video_volume_focus,
+                muted,
+                disabled,
+                wheel_enabled,
+            },
+            move |window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    let operation = if this.themes.global_muted && !this.themes.video_muted {
+                        Operation::GlobalMuted(false)
+                    } else {
+                        Operation::VideoMuted(!this.themes.video_muted)
+                    };
+                    this.run(operation, window, cx);
+                });
+            },
+            move |step, debounce, window, cx| {
+                let _ = entity_step.update(cx, |this, cx| {
+                    this.step_video_volume(step, debounce, window, cx);
+                });
+            },
+            cx,
+        )
     }
 
     pub(super) fn take_pending_theme_effects(
@@ -1060,8 +971,6 @@ impl ThemeTarget for Switcher {
         self.themes.selected.is_some()
     }
 }
-
-pub(super) use chrome::{effect_px_slider_column, effect_slider_column};
 
 fn theme_context_menu(
     key: String,

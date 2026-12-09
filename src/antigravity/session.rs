@@ -11,10 +11,10 @@ use super::{
     },
     target::{self, ClassifiedTarget, TargetKind},
     themes::{
-        AntigravityThemeState, DIRECT_FILE_INPUT_JS, DIRECT_FILE_OBJECT_GROUP,
-        DIRECT_FILE_STAGE_JS, DirectVideoSpec, PreparedThemePayload, ThemeProbeState,
-        ThemeRestoreOutcome, parse_theme_restore_outcome, prepare_payload, probe_theme_expression,
-        restore_theme_expression,
+        AgPlaybackControl, AgPlaybackState, AntigravityThemeState, DIRECT_FILE_INPUT_JS,
+        DIRECT_FILE_OBJECT_GROUP, DIRECT_FILE_STAGE_JS, DirectVideoSpec, PreparedThemePayload,
+        ThemeProbeState, ThemeRestoreOutcome, parse_theme_restore_outcome, playback_expression,
+        prepare_payload, probe_theme_expression, restore_theme_expression,
     },
 };
 use crate::cdp::{CdpConnection, CdpEndpoint, PageTarget, list_targets};
@@ -41,6 +41,7 @@ pub(crate) struct SessionConfig {
     pub(crate) localization_enabled: bool,
     pub(crate) localization: LocalizationConfig,
     pub(crate) theme: AntigravityThemeState,
+    pub(crate) media_library_path: Option<PathBuf>,
     pub(crate) custom_app_path: String,
 }
 
@@ -104,6 +105,10 @@ enum SessionCommand {
     ProbeNow,
     RestoreNow,
     RestoreThemeNow,
+    Playback {
+        control: Option<AgPlaybackControl>,
+        reply: Sender<Result<Option<AgPlaybackState>>>,
+    },
     Shutdown,
 }
 
@@ -174,6 +179,29 @@ impl SessionBackend for LiveBackend {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct AntigravityPlaybackHandle {
+    tx: Sender<SessionCommand>,
+}
+
+impl AntigravityPlaybackHandle {
+    pub(crate) fn query_or_control(
+        &self,
+        control: Option<AgPlaybackControl>,
+    ) -> Result<Option<AgPlaybackState>> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(SessionCommand::Playback {
+                control,
+                reply: reply_tx,
+            })
+            .context(crate::tr!("media.video_control_failed"))?;
+        reply_rx
+            .recv_timeout(Duration::from_secs(3))
+            .context(crate::tr!("media.video_control_failed"))?
+    }
+}
+
 pub(crate) struct AntigravitySession {
     tx: Sender<SessionCommand>,
     snapshot: Arc<Mutex<SessionSnapshot>>,
@@ -240,6 +268,20 @@ impl AntigravitySession {
 
     pub(crate) fn restore_theme_now(&self) {
         let _ = self.tx.send(SessionCommand::RestoreThemeNow);
+    }
+
+    pub(crate) fn playback_handle(&self) -> AntigravityPlaybackHandle {
+        AntigravityPlaybackHandle {
+            tx: self.tx.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn playback(
+        &self,
+        control: Option<AgPlaybackControl>,
+    ) -> Result<Option<AgPlaybackState>> {
+        self.playback_handle().query_or_control(control)
     }
 }
 
@@ -318,7 +360,9 @@ fn run_worker<B: SessionBackend>(
                 if next.theme.selected.is_some() {
                     worker.last_theme_notice = None;
                 }
-                if worker.config.theme != next.theme {
+                if worker.config.theme != next.theme
+                    || worker.config.media_library_path != next.media_library_path
+                {
                     worker.cached_theme = None;
                 }
                 worker.config = next;
@@ -344,6 +388,10 @@ fn run_worker<B: SessionBackend>(
                 worker.cached_theme = None;
                 worker.restore_theme_targets();
                 worker.sync_once(false);
+            }
+            Ok(SessionCommand::Playback { control, reply }) => {
+                let result = worker.handle_playback(control);
+                let _ = reply.send(result);
             }
             Err(RecvTimeoutError::Timeout) => {
                 worker.sync_once(true);
@@ -387,7 +435,11 @@ impl<B: SessionBackend> WorkerState<B> {
         {
             return cached_result.clone();
         }
-        let result = prepare_payload(&self.config.theme).map_err(|error| format!("{error:#}"));
+        let result = prepare_payload(
+            &self.config.theme,
+            self.config.media_library_path.as_deref(),
+        )
+        .map_err(|error| format!("{error:#}"));
         self.cached_theme = Some((self.config.theme.clone(), result.clone()));
         result
     }
@@ -971,6 +1023,50 @@ impl<B: SessionBackend> WorkerState<B> {
             None
         };
     }
+
+    fn handle_playback(
+        &mut self,
+        control: Option<AgPlaybackControl>,
+    ) -> Result<Option<AgPlaybackState>> {
+        if !self
+            .config
+            .theme
+            .selected
+            .as_ref()
+            .is_some_and(|s| s.is_video())
+        {
+            return Ok(None);
+        }
+        let expr = playback_expression(control)?;
+        let main_ids: Vec<String> = self
+            .attached
+            .iter()
+            .filter(|(_, entry)| matches!(entry.kind, TargetKind::MainPage { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut first_state = None;
+        for id in main_ids {
+            let Some(entry) = self.attached.get_mut(&id) else {
+                continue;
+            };
+            match entry.conn.evaluate(&expr) {
+                Ok(value) => {
+                    if let Some(parsed) = AgPlaybackState::from_cdp_value(&value) {
+                        if first_state.is_none() {
+                            first_state = Some(parsed);
+                        }
+                        if control.is_none() {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.attached.remove(&id);
+                }
+            }
+        }
+        Ok(first_state)
+    }
 }
 
 /// Stages a local video file directly into the page as a page-owned Blob URL
@@ -1052,6 +1148,8 @@ mod tests {
         theme_restore_count: Arc<Mutex<usize>>,
         video_stage_count: Arc<Mutex<usize>>,
         staged_video_path: Arc<Mutex<String>>,
+        playback_paused: Arc<Mutex<bool>>,
+        playback_position: Arc<Mutex<f64>>,
         emit_context_cleared: Arc<AtomicBool>,
     }
 
@@ -1069,6 +1167,8 @@ mod tests {
                 theme_restore_count: Arc::new(Mutex::new(0)),
                 video_stage_count: Arc::new(Mutex::new(0)),
                 staged_video_path: Arc::new(Mutex::new(String::new())),
+                playback_paused: Arc::new(Mutex::new(false)),
+                playback_position: Arc::new(Mutex::new(12.5)),
                 emit_context_cleared: Arc::new(AtomicBool::new(false)),
             }
         }
@@ -1227,6 +1327,31 @@ mod tests {
     }
 
     fn handle_mock_eval(expr: &str, state: &MockPageState) -> Value {
+        if expr.contains("__CODEX_SWITCH_AG_PLAYBACK__") && expr.contains("api.read") {
+            let vid = state.theme_video_id.lock().unwrap().clone();
+            if vid.is_empty() {
+                return Value::Null;
+            }
+            if expr.contains(r#"{"paused":true}"#) {
+                *state.playback_paused.lock().unwrap() = true;
+            } else if expr.contains(r#"{"paused":false}"#) {
+                *state.playback_paused.lock().unwrap() = false;
+            } else if let Some(start) = expr.find(r#"{"position":"#) {
+                let tail = &expr[start + r#"{"position":"#.len()..];
+                if let Some(end) = tail.find('}')
+                    && let Ok(pos) = tail[..end].parse::<f64>()
+                {
+                    *state.playback_position.lock().unwrap() = pos;
+                }
+            }
+            return json!({
+                "position": *state.playback_position.lock().unwrap(),
+                "duration": 60.0,
+                "seekable": true,
+                "paused": *state.playback_paused.lock().unwrap(),
+                "identity": vid,
+            });
+        }
         if expr.contains("__CODEX_SWITCH_AG_THEME_FP__") && expr.contains("hasVideoBlob") {
             let installed = *state.theme_installed.lock().unwrap();
             let fp = state.theme_fingerprint.lock().unwrap().clone();
@@ -1327,6 +1452,7 @@ mod tests {
                 localization_enabled: true,
                 localization: LocalizationConfig::default(),
                 theme: AntigravityThemeState::default(),
+                media_library_path: None,
                 custom_app_path: String::new(),
             },
             MockBackend {
@@ -1351,6 +1477,7 @@ mod tests {
                 }],
             },
             theme: AntigravityThemeState::default(),
+            media_library_path: None,
             custom_app_path: String::new(),
         });
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1370,6 +1497,7 @@ mod tests {
             localization_enabled: false,
             localization: LocalizationConfig::default(),
             theme: AntigravityThemeState::default(),
+            media_library_path: None,
             custom_app_path: String::new(),
         });
         let after_off = wait_for(&session, |s| matches!(s.state, LocalizationState::Off));
@@ -1391,6 +1519,7 @@ mod tests {
                 localization_enabled: false,
                 localization: LocalizationConfig::default(),
                 theme: AntigravityThemeState::default(),
+                media_library_path: None,
                 custom_app_path: String::new(),
             },
             MockBackend {
@@ -1439,6 +1568,7 @@ mod tests {
                 localization_enabled: true,
                 localization: LocalizationConfig::default(),
                 theme: initial_theme.clone(),
+                media_library_path: None,
                 custom_app_path: String::new(),
             },
             MockBackend {
@@ -1461,6 +1591,22 @@ mod tests {
             video.to_string_lossy()
         );
 
+        // Video playback query, pause/resume, and seek work over the same single CDP connection.
+        let initial_pb = session.playback(None).unwrap().expect("playback state");
+        assert!(initial_pb.seekable);
+        assert!(!initial_pb.paused);
+        assert!((initial_pb.position - 12.5).abs() < 0.01);
+        let paused_pb = session
+            .playback(Some(AgPlaybackControl::Pause(true)))
+            .unwrap()
+            .expect("paused playback state");
+        assert!(paused_pb.paused);
+        let sought_pb = session
+            .playback(Some(AgPlaybackControl::Seek(37.0)))
+            .unwrap()
+            .expect("sought playback state");
+        assert!((sought_pb.position - 37.0).abs() < 0.01);
+
         // Updating transparency hot-reapplies CSS WITHOUT re-staging the video file.
         let mut updated_theme = initial_theme.clone();
         updated_theme.effects.transparency = 60;
@@ -1468,6 +1614,7 @@ mod tests {
             localization_enabled: true,
             localization: LocalizationConfig::default(),
             theme: updated_theme.clone(),
+            media_library_path: None,
             custom_app_path: String::new(),
         });
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1486,6 +1633,7 @@ mod tests {
             localization_enabled: true,
             localization: LocalizationConfig::default(),
             theme: AntigravityThemeState::default(),
+            media_library_path: None,
             custom_app_path: String::new(),
         });
         let snap = wait_for(&session, |s| {

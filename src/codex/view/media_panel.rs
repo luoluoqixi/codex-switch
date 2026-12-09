@@ -839,38 +839,35 @@ impl Switcher {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let (previous, next) = self.wallpaper_navigation_targets();
-        let previous_label = crate::tr!("media.previous_wallpaper");
-        let next_label = crate::tr!("media.next_wallpaper");
-        div()
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .child(
-                Button::new("previous-wallpaper")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SkipBack)
-                    .tooltip(previous_label)
-                    .accessibility_label(previous_label)
-                    .disabled(previous.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_adjacent_wallpaper(true, window, cx);
-                    })),
-            )
-            .child(self.render_playback_toggle(disabled, cx))
-            .child(
-                Button::new("next-wallpaper")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SkipForward)
-                    .tooltip(next_label)
-                    .accessibility_label(next_label)
-                    .disabled(next.is_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.switch_adjacent_wallpaper(false, window, cx);
-                    })),
-            )
-            .children(show_volume.then(|| self.render_video_volume(disabled, cx)))
+        let (paused, toggle_disabled) = self.playback_toggle_state(disabled);
+        let prev_entity = cx.entity().downgrade();
+        let toggle_entity = prev_entity.clone();
+        let next_entity = prev_entity.clone();
+        crate::media_library::ui::transport::render_transport_nav(
+            crate::media_library::ui::transport::TransportNavProps {
+                id_prefix: "",
+                can_previous: previous.is_some(),
+                can_next: next.is_some(),
+                paused,
+                toggle_disabled,
+            },
+            move |window, cx| {
+                let _ = prev_entity.update(cx, |this, cx| {
+                    this.switch_adjacent_wallpaper(true, window, cx);
+                });
+            },
+            move |_, cx| {
+                let _ = toggle_entity.update(cx, |this, cx| {
+                    this.toggle_wallpaper_playback_from_ui(cx);
+                });
+            },
+            move |window, cx| {
+                let _ = next_entity.update(cx, |this, cx| {
+                    this.switch_adjacent_wallpaper(false, window, cx);
+                });
+            },
+        )
+        .children(show_volume.then(|| self.render_video_volume(disabled, cx)))
     }
 
     fn show_unsupported_wallpaper(
@@ -1681,18 +1678,7 @@ fn media_operation(
 
 /// The selection id whose stored full style the theme editor edits.
 fn media_style_id(entry: &MediaEntry, mode: MediaMode) -> Option<String> {
-    if let Some(kind) = entry.live_kind(mode) {
-        return Some(crate::codex::themes::live_selection_id(&entry.path, kind));
-    }
-    (entry.can_apply(mode)).then(|| {
-        if mode == MediaMode::Images {
-            format!("image:{}", entry.path.display())
-        } else if mode == MediaMode::WallpaperEngine {
-            format!("wallpaper-engine:{}", entry.path.display())
-        } else {
-            format!("video:{}", entry.path.display())
-        }
-    })
+    crate::media_library::theme_document::media_style_id(entry, mode)
 }
 
 #[cfg(test)]

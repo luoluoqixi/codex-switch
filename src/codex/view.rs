@@ -70,21 +70,18 @@ actions!(
         SelectAllThemes,
         FirstTheme,
         LastTheme,
-        DecreaseVideoSpeed,
-        IncreaseVideoSpeed,
-        DecreaseVideoVolume,
-        IncreaseVideoVolume,
         PreviousTheme,
         NextTheme,
         ToggleThemeSelection,
         EditSelectedTheme,
-        SaveTheme,
         SaveConfigFile,
         CloseAuxiliary
     ]
 );
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    crate::media_library::ui::transport::bind_keys(cx);
+    crate::media_library::ui::theme_editor::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(COMMAND_KEYS[0], Refresh, Some("Switcher")),
         KeyBinding::new("f5", Refresh, Some("Switcher")),
@@ -97,12 +94,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextProfile, Some("Themes")),
         KeyBinding::new("left", PreviousTheme, Some("Themes")),
         KeyBinding::new("right", NextTheme, Some("Themes")),
-        KeyBinding::new("left", DecreaseVideoSpeed, Some("VideoSpeed")),
-        KeyBinding::new("down", DecreaseVideoSpeed, Some("VideoSpeed")),
-        KeyBinding::new("right", IncreaseVideoSpeed, Some("VideoSpeed")),
-        KeyBinding::new("up", IncreaseVideoSpeed, Some("VideoSpeed")),
-        KeyBinding::new("down", DecreaseVideoVolume, Some("VideoVolume")),
-        KeyBinding::new("up", IncreaseVideoVolume, Some("VideoVolume")),
         KeyBinding::new("home", FirstTheme, Some("Themes")),
         KeyBinding::new("end", LastTheme, Some("Themes")),
         KeyBinding::new("enter", SwitchProfile, Some("Themes")),
@@ -118,16 +109,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
             SelectAllThemes,
             Some("Themes"),
         ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            },
-            SaveTheme,
-            Some("ThemeEditor"),
-        ),
-        KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

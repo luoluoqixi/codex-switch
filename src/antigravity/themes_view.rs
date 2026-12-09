@@ -5,9 +5,8 @@
 //! and the 5-slider effects bar directly to `crate::media_library::ui` so the
 //! visual layout stays pixel-identical to Codex across all four libraries.
 use super::{
-    framing_window,
     session::ThemeRuntimeState,
-    themes::{self, AntigravityThemeSource, MAX_BLUR_PX},
+    themes::{self, AgPlaybackControl, AgPlaybackState, AntigravityThemeSource, MAX_BLUR_PX},
     view::AntigravityPanel,
 };
 use crate::media_library::{
@@ -20,6 +19,10 @@ use crate::media_library::{
         capabilities::{TargetCapabilities, ThemeTarget},
         chrome::{self, EffectSliders},
         media_items::{self, MediaItemState},
+        transport::{
+            self, ProgressBarProps, SpeedControlProps, TransportNavProps, VIDEO_SPEED_TENTHS,
+            VolumeControlProps,
+        },
         view_prefs::{INLINE_EFFECTS_MIN_REM, ThemeLayout, grid_columns},
     },
 };
@@ -31,11 +34,10 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::{ScrollableElement, Scrollbar},
-    slider::Slider,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum WorkshopTypeFilter {
@@ -73,7 +75,7 @@ impl ThemeTarget for AntigravityPanel {
         TargetCapabilities {
             live_wallpapers: false,
             theme_editor: true,
-            video_transport: false,
+            video_transport: true,
             unsupported_media_badge: Some(crate::tr!("antigravity.theme_codex_only_badge")),
             unsupported_media_hint: Some(crate::tr!("antigravity.theme_codex_only_hint")),
         }
@@ -269,16 +271,34 @@ impl AntigravityPanel {
         if self.operation_pending() {
             return;
         }
-        let framing = match &source {
-            AntigravityThemeSource::ThemePackage { .. } => media_library::Framing::default(),
-            other => Self::playback_path_for_source(other)
-                .map(|path| self.media_snapshot.framing(&path))
-                .unwrap_or_default(),
+        let (framing, media_full_ui) = match &source {
+            AntigravityThemeSource::ThemePackage { .. } => {
+                (media_library::Framing::default(), None)
+            }
+            other => {
+                let playback_path = Self::playback_path_for_source(other).ok();
+                let framing = playback_path
+                    .as_deref()
+                    .map(|path| self.media_snapshot.framing(path))
+                    .unwrap_or_default();
+                let full_ui = playback_path
+                    .as_deref()
+                    .zip(self.media_library_path.as_deref())
+                    .and_then(|(path, lib)| {
+                        MediaLibrary::new(lib.to_owned()).style(path).ok().flatten()
+                    })
+                    .is_some_and(|style| style.full_ui);
+                (framing, Some(full_ui))
+            }
         };
         let name = source.name().to_owned();
         self.selected_item_id = Some(source.id());
         self.theme_state.effects.framing = framing;
+        if let Some(full_ui) = media_full_ui {
+            self.theme_state.effects.full_ui = full_ui;
+        }
         self.theme_state.selected = Some(source);
+        self.reset_playback_state();
         self.message = crate::tr!("antigravity.theme_applied_notice"; name = name);
         self.is_error = false;
         self.persist_and_sync_theme(cx);
@@ -290,6 +310,7 @@ impl AntigravityPanel {
         }
         self.message.clear();
         self.is_error = false;
+        self.reset_playback_state();
         if self.theme_state.selected.take().is_some() {
             self.persist_and_sync_theme(cx);
         } else {
@@ -332,12 +353,325 @@ impl AntigravityPanel {
         if self.operation_pending() {
             return;
         }
-        self.theme_state.effects.video_muted = !self.theme_state.effects.video_muted;
+        if self.theme_state.effects.global_muted && !self.theme_state.effects.video_muted {
+            if let Some(codex) = self.codex.upgrade() {
+                codex.update(cx, |codex, cx| codex.toggle_global_mute(cx));
+            }
+            self.theme_state.effects.global_muted = false;
+        } else {
+            self.theme_state.effects.video_muted = !self.theme_state.effects.video_muted;
+        }
         self.persist_and_sync_theme(cx);
+    }
+
+    pub(super) fn step_video_volume(
+        &mut self,
+        delta: i8,
+        debounce: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() {
+            return;
+        }
+        let current = self.video_volume_slider.read(cx).value().start().round() as u8;
+        let next = current.saturating_add_signed(delta).min(100);
+        if next != current {
+            self.video_volume_slider.update(cx, |slider, cx| {
+                slider.set_value(f32::from(next), window, cx)
+            });
+            cx.notify();
+        }
+        if next == self.theme_state.effects.video_volume {
+            return;
+        }
+        self.video_volume_debounce = None;
+        if debounce {
+            self.video_volume_debounce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.video_volume_debounce = None;
+                    this.flush_theme_effects(cx);
+                });
+            }));
+        } else {
+            self.flush_theme_effects(cx);
+        }
+    }
+
+    pub(super) fn set_video_speed(&mut self, tenths: u8, cx: &mut Context<Self>) {
+        if self.operation_pending() || !VIDEO_SPEED_TENTHS.contains(&tenths) {
+            return;
+        }
+        if self.theme_state.effects.video_speed_tenths == tenths {
+            return;
+        }
+        self.theme_state.effects.video_speed_tenths = tenths;
+        self.persist_and_sync_theme(cx);
+    }
+
+    pub(super) fn step_video_speed(
+        &mut self,
+        delta: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() || self.video_speed_adjusting {
+            return;
+        }
+        let current = (self.video_speed_slider.read(cx).value().start() * 10.).round() as u8;
+        let next = current.saturating_add_signed(delta);
+        if VIDEO_SPEED_TENTHS.contains(&next) {
+            self.video_speed_slider.update(cx, |slider, cx| {
+                slider.set_value(f32::from(next) / 10., window, cx);
+            });
+            self.set_video_speed(next, cx);
+        }
+    }
+
+    pub(super) fn reset_playback_state(&mut self) {
+        self.playback_epoch = self.playback_epoch.wrapping_add(1);
+        self.playback_state = None;
+        self.video_progress_adjusting = false;
+        self.video_seeking = false;
+    }
+
+    fn playback_target_active(&self) -> bool {
+        !self.operation_pending()
+            && self.is_themes_tab()
+            && matches!(
+                self.media_mode,
+                MediaMode::Videos | MediaMode::WallpaperEngine
+            )
+            && self
+                .theme_state
+                .selected
+                .as_ref()
+                .is_some_and(AntigravityThemeSource::is_video)
+    }
+
+    pub(super) fn start_playback_monitor(&mut self, cx: &mut Context<Self>) {
+        self._playback_monitor = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(interval) = this.update(cx, |this, cx| {
+                    this.codex
+                        .upgrade()
+                        .map(|c| c.read(cx).current_settings().video_progress_interval)
+                        .unwrap_or_else(|| Duration::from_secs(1))
+                }) else {
+                    break;
+                };
+                cx.background_executor().timer(interval).await;
+                let job = this.update(cx, |this, cx| {
+                    if this.video_progress_adjusting
+                        || this.video_seeking
+                        || crate::app::shell::main_window_handle(cx).is_none()
+                        || !this.playback_target_active()
+                    {
+                        return None;
+                    }
+                    let epoch = this.playback_epoch;
+                    let handle = this.session.playback_handle();
+                    Some((
+                        epoch,
+                        cx.background_spawn(async move { handle.query_or_control(None) }),
+                    ))
+                });
+                let (epoch, job) = match job {
+                    Ok(Some(job)) => job,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                let playback = job.await.ok().flatten();
+                if this
+                    .update(cx, |this, cx| {
+                        this.accept_playback_state(epoch, playback, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn accept_playback_state(
+        &mut self,
+        epoch: u64,
+        playback: Option<AgPlaybackState>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.playback_target_active()
+            || epoch != self.playback_epoch
+            || self.video_progress_adjusting
+        {
+            return;
+        }
+        self.playback_state = playback;
+        let value = self
+            .playback_state
+            .as_ref()
+            .filter(|state| state.seekable && state.duration > 0.)
+            .map_or(0., |state| {
+                (state.position / state.duration * 100.).clamp(0., 100.) as f32
+            });
+        let owner = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(window) = crate::app::shell::main_window_handle(cx) else {
+                return;
+            };
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    if this.playback_epoch != epoch
+                        || this.video_progress_adjusting
+                        || !this.playback_target_active()
+                    {
+                        return;
+                    }
+                    this.video_progress_slider
+                        .update(cx, |slider, cx| slider.set_value(value, window, cx));
+                    cx.notify();
+                });
+            });
+        });
+        cx.notify();
+    }
+
+    pub(super) fn seek_active_video(&mut self, cx: &mut Context<Self>) {
+        if !self.playback_target_active() || self.video_seeking {
+            return;
+        }
+        let Some(current) = self.playback_state.clone() else {
+            return;
+        };
+        if !current.seekable || current.duration <= 0. {
+            return;
+        }
+        let position = f64::from(self.video_progress_slider.read(cx).value().start()) / 100.
+            * current.duration;
+        self.control_active_video(AgPlaybackControl::Seek(position), cx);
+    }
+
+    fn toggle_active_video_playback(&mut self, cx: &mut Context<Self>) {
+        if !self.playback_target_active() || self.video_seeking {
+            return;
+        }
+        let Some(current) = self.playback_state.clone() else {
+            return;
+        };
+        self.control_active_video(AgPlaybackControl::Pause(!current.paused), cx);
+    }
+
+    fn control_active_video(&mut self, control: AgPlaybackControl, cx: &mut Context<Self>) {
+        self.playback_epoch = self.playback_epoch.wrapping_add(1);
+        let epoch = self.playback_epoch;
+        self.video_seeking = true;
+        let handle = self.session.playback_handle();
+        let job = cx.background_spawn(async move { handle.query_or_control(Some(control)) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if epoch != this.playback_epoch {
+                    return;
+                }
+                this.video_seeking = false;
+                match result {
+                    Ok(playback) => this.accept_playback_state(epoch, playback, cx),
+                    Err(error) => {
+                        this.message = format!("{error:#}");
+                        this.is_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn wallpaper_navigation_targets(&self) -> (Option<MediaEntry>, Option<MediaEntry>) {
+        let mode = self.media_mode;
+        if !matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+            || self.operation_pending()
+            || self.library_loading
+            || self.multi_select
+        {
+            return (None, None);
+        }
+        let caps = self.theme_capabilities();
+        let entries = self.visible_media_entries(mode);
+        let active_id = self
+            .theme_state
+            .selected
+            .as_ref()
+            .and_then(|src| match (mode, src) {
+                (MediaMode::Videos, AntigravityThemeSource::Video { path, .. }) => {
+                    Some(path.to_string_lossy().into_owned())
+                }
+                (
+                    MediaMode::WallpaperEngine,
+                    AntigravityThemeSource::WallpaperEngineVideo { project_dir, .. },
+                ) => Some(project_dir.to_string_lossy().into_owned()),
+                _ => None,
+            });
+        let mut first = None;
+        let mut previous = None;
+        let mut found_active = false;
+        for entry in entries {
+            if active_id.as_deref() == Some(entry.id().as_str()) {
+                found_active = true;
+            } else if caps.can_apply_media(&entry, mode) {
+                if found_active {
+                    return (previous, Some(entry));
+                }
+                if first.is_none() {
+                    first = Some(entry.clone());
+                }
+                previous = Some(entry);
+            }
+        }
+        (previous, if found_active { None } else { first })
+    }
+
+    fn switch_adjacent_wallpaper(&mut self, previous: bool, cx: &mut Context<Self>) {
+        if self.operation_pending() || self.multi_select {
+            return;
+        }
+        let (before, after) = self.wallpaper_navigation_targets();
+        let Some(entry) = (if previous { before } else { after }) else {
+            return;
+        };
+        let source = match self.media_mode {
+            MediaMode::Videos => AntigravityThemeSource::Video {
+                path: entry.path.clone(),
+                name: entry.name.clone(),
+            },
+            MediaMode::WallpaperEngine => AntigravityThemeSource::WallpaperEngineVideo {
+                project_dir: entry.path.clone(),
+                name: entry.name.clone(),
+            },
+            _ => return,
+        };
+        self.selected_item_id = Some(entry.id());
+        self.scroll_to_selected_item();
+        self.apply_theme_source(source, cx);
     }
 
     pub(super) fn set_full_ui(&mut self, full_ui: bool, cx: &mut Context<Self>) {
         if self.operation_pending() || self.theme_state.effects.full_ui == full_ui {
+            return;
+        }
+        if let Some(source) = self.theme_state.selected.as_ref()
+            && !matches!(source, AntigravityThemeSource::ThemePackage { .. })
+            && let (Ok(path), Some(lib_path)) = (
+                Self::playback_path_for_source(source),
+                self.media_library_path.as_deref(),
+            )
+            && let Err(error) = MediaLibrary::new(lib_path.to_owned()).save_full_ui(&path, full_ui)
+        {
+            self.report_shell_error(format!("{error:#}"), cx);
             return;
         }
         self.theme_state.effects.full_ui = full_ui;
@@ -492,12 +826,7 @@ impl AntigravityPanel {
     }
 
     fn edit_theme_by_id(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.operation_pending() {
-            return;
-        }
-        if let Some(codex) = self.codex.upgrade() {
-            codex.update(cx, |codex, cx| codex.edit_theme(id, window, cx));
-        }
+        self.open_unified_theme_editor(id, window, cx);
     }
 
     fn import_theme_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -589,9 +918,6 @@ impl AntigravityPanel {
         if self.operation_pending() {
             return;
         }
-        let Some(media_path) = self.media_library_path.clone() else {
-            return;
-        };
         let caps = self.theme_capabilities();
         let Some(entry) = self
             .media_snapshot
@@ -602,25 +928,11 @@ impl AntigravityPanel {
         else {
             return;
         };
-        let playback_path = match entry.playback_path(mode) {
-            Ok(path) => path,
-            Err(error) => {
-                self.report_shell_error(format!("{error:#}"), cx);
-                return;
-            }
+        let Some(style_id) = crate::media_library::theme_document::media_style_id(&entry, mode)
+        else {
+            return;
         };
-        let framing = self.media_snapshot.framing(&playback_path);
-        let effects = self.theme_state.effects.clone();
-        framing_window::open(
-            cx.entity(),
-            window.window_handle(),
-            media_path,
-            playback_path,
-            entry.name,
-            framing,
-            effects,
-            cx,
-        );
+        self.open_unified_theme_editor(style_id, window, cx);
     }
 
     fn manage_shared_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1368,8 +1680,12 @@ impl AntigravityPanel {
             MediaMode::Videos | MediaMode::WallpaperEngine => crate::tr!("media.apply_video"),
         };
         let effects_disabled = disabled || !self.has_active_theme();
-        let volume_val = self.video_volume_slider.read(cx).value().start().round() as u8;
         let effective_muted = self.theme_state.effects.effective_muted();
+        let show_transport = matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine);
+        let selected_is_video = self
+            .selected_media_entry(mode)
+            .is_some_and(|e| mode == MediaMode::Videos || e.kind == "video");
+        let show_video_controls = mode == MediaMode::Videos || active_is_video || selected_is_video;
 
         let library_viewport =
             self.render_library_viewport(mode, visible_media, active_id.as_deref(), disabled, cx);
@@ -1535,10 +1851,10 @@ impl AntigravityPanel {
                                 Button::new("antigravity-theme-gallery")
                                     .outline()
                                     .small()
-                                    .icon(IconName::Globe)
-                                    .label(crate::tr!("theme_controls.theme_gallery"))
+                                    .icon(IconName::ExternalLink)
+                                    .label(crate::tr!("theme_panel.gallery"))
                                     .tooltip(crate::tr!(
-                                        "theme_controls.browse_community_themes_on_dreamskin_cc"
+                                        "theme_controls.browse_the_dreamskin_theme_gallery"
                                     ))
                                     .disabled(disabled)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1684,74 +2000,27 @@ impl AntigravityPanel {
                                         this.clear_theme(cx);
                                     })),
                             )
-                            .children((mode == MediaMode::Themes).then(|| {
+                            .child(
                                 Checkbox::new("antigravity-full-theme-ui")
                                     .ml_2()
                                     .flex_shrink_0()
                                     .label(crate::tr!("theme_controls.full_ui"))
+                                    .tooltip(format!(
+                                        "{}\n{}",
+                                        crate::tr!("theme_controls.mode_help"),
+                                        if active_is_package {
+                                            crate::tr!("theme_panel.effects_help")
+                                        } else {
+                                            crate::tr!("theme_panel.media_effects_help")
+                                        },
+                                    ))
                                     .checked(self.theme_state.effects.full_ui)
-                                    .disabled(effects_disabled || !active_is_package)
+                                    .disabled(effects_disabled)
                                     .on_click(cx.listener(|this, checked, _, cx| {
                                         this.set_full_ui(*checked, cx);
-                                    }))
-                            }))
+                                    })),
+                            )
                             .child(div().flex_1())
-                            .when(active_is_video, |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("antigravity-video-mute")
-                                                .ghost()
-                                                .small()
-                                                .icon(if effective_muted {
-                                                    IconName::VolumeX
-                                                } else {
-                                                    IconName::Volume2
-                                                })
-                                                .accessibility_label(if effective_muted {
-                                                    crate::tr!("antigravity.theme_video_unmute")
-                                                } else {
-                                                    crate::tr!("antigravity.theme_video_mute")
-                                                })
-                                                .tooltip(if effective_muted {
-                                                    crate::tr!("antigravity.theme_video_unmute")
-                                                } else {
-                                                    crate::tr!("antigravity.theme_video_mute")
-                                                })
-                                                .disabled(disabled)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toggle_video_muted(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .w(px(120.))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted)
-                                                        .flex_shrink_0()
-                                                        .child(format!("{volume_val}%")),
-                                                )
-                                                .child(
-                                                    div().flex_1().min_w_0().child(
-                                                        Slider::new(&self.video_volume_slider)
-                                                            .w_full()
-                                                            .disabled(disabled || effective_muted)
-                                                            .accessibility_label(crate::tr!(
-                                                                "antigravity.theme_video_volume"
-                                                            )),
-                                                    ),
-                                                ),
-                                        ),
-                                )
-                            })
                             .children(can_multi_select.then(|| {
                                 let del_targets = delete_targets.clone();
                                 Button::new("antigravity-theme-delete")
@@ -1769,6 +2038,116 @@ impl AntigravityPanel {
                                     }))
                             })),
                     )
+                    .children(show_transport.then(|| {
+                        let (prev_target, next_target) = self.wallpaper_navigation_targets();
+                        let current_playback = self
+                            .playback_state
+                            .as_ref()
+                            .filter(|_| active_is_video);
+                        let paused = current_playback.is_some_and(|p| p.paused);
+                        let toggle_disabled = disabled
+                            || self.video_seeking
+                            || self.video_progress_adjusting
+                            || current_playback.is_none();
+                        let prev_view = cx.entity().downgrade();
+                        let toggle_view = prev_view.clone();
+                        let next_view = prev_view.clone();
+                        let mute_view = prev_view.clone();
+                        let vol_step_view = prev_view.clone();
+                        let speed_step_view = prev_view.clone();
+                        let speed_drag_view = prev_view.clone();
+                        let volume_wheel_enabled = !self.video_volume_adjusting && !disabled;
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                transport::render_transport_nav(
+                                    TransportNavProps {
+                                        id_prefix: "ag-",
+                                        can_previous: prev_target.is_some(),
+                                        can_next: next_target.is_some(),
+                                        paused,
+                                        toggle_disabled,
+                                    },
+                                    move |_, cx| {
+                                        let _ = prev_view.update(cx, |this, cx| {
+                                            this.switch_adjacent_wallpaper(true, cx);
+                                        });
+                                    },
+                                    move |_, cx| {
+                                        let _ = toggle_view.update(cx, |this, cx| {
+                                            this.toggle_active_video_playback(cx);
+                                        });
+                                    },
+                                    move |_, cx| {
+                                        let _ = next_view.update(cx, |this, cx| {
+                                            this.switch_adjacent_wallpaper(false, cx);
+                                        });
+                                    },
+                                )
+                                .children(show_video_controls.then(|| {
+                                    transport::render_volume_popover(
+                                        VolumeControlProps {
+                                            id_prefix: "ag-",
+                                            slider: &self.video_volume_slider,
+                                            focus: &self.video_volume_focus,
+                                            muted: effective_muted,
+                                            disabled,
+                                            wheel_enabled: volume_wheel_enabled,
+                                        },
+                                        move |_, cx| {
+                                            let _ = mute_view.update(cx, |this, cx| {
+                                                this.toggle_video_muted(cx);
+                                            });
+                                        },
+                                        move |step, debounce, window, cx| {
+                                            let _ = vol_step_view.update(cx, |this, cx| {
+                                                this.step_video_volume(step, debounce, window, cx);
+                                            });
+                                        },
+                                        cx,
+                                    )
+                                })),
+                            )
+                            .children(show_video_controls.then(|| {
+                                let seekable = current_playback.filter(|p| p.seekable);
+                                transport::render_video_progress(
+                                    ProgressBarProps {
+                                        slider: &self.video_progress_slider,
+                                        position: seekable.map_or(0., |p| p.position),
+                                        duration: seekable.map(|p| p.duration),
+                                        adjusting_or_seeking: self.video_progress_adjusting
+                                            || self.video_seeking,
+                                        disabled: disabled || self.video_seeking,
+                                    },
+                                    cx,
+                                )
+                            }))
+                            .children(show_video_controls.then(|| {
+                                transport::render_video_speed(
+                                    SpeedControlProps {
+                                        id: "ag-video-speed",
+                                        slider: &self.video_speed_slider,
+                                        focus: &self.video_speed_focus,
+                                        disabled,
+                                    },
+                                    move |delta, window, cx| {
+                                        let _ = speed_step_view.update(cx, |this, cx| {
+                                            this.step_video_speed(delta, window, cx);
+                                        });
+                                    },
+                                    move |adjusting, _, cx| {
+                                        let _ = speed_drag_view.update(cx, |this, _| {
+                                            this.video_speed_adjusting = adjusting;
+                                        });
+                                    },
+                                    cx,
+                                )
+                            }))
+                    }))
                     .child(chrome::render_effects_bar(
                         "ag-eff",
                         self.inline_effects,

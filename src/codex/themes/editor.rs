@@ -1,30 +1,13 @@
 //! Local theme editing and deletion. These operations never launch ChatGPT.
 use super::*;
 use crate::media_library::Framing;
+#[cfg(test)]
+pub(crate) use crate::media_library::theme_document::DEFAULT_MEDIA_JSON;
+pub(crate) use crate::media_library::theme_document::{
+    EditorEffects, ThemeDocument, media_editor_json, media_style_key,
+};
 use sha2::{Digest, Sha256};
 use std::io;
-
-#[derive(Clone)]
-pub(crate) struct ThemeDocument {
-    pub id: String,
-    pub json: String,
-    pub css: Option<String>,
-    pub full_ui: bool,
-}
-
-/// No explicit colors: the renderer derives the entire palette from the art.
-pub(crate) const DEFAULT_MEDIA_JSON: &str = "{}";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EditorEffects {
-    pub panel: u8,
-    pub wallpaper: u8,
-    pub blur: u8,
-    pub composer: ComposerTransparency,
-    pub volume: u8,
-    pub muted: bool,
-    pub global_muted: bool,
-}
 
 impl From<&ThemeSnapshot> for EditorEffects {
     fn from(snapshot: &ThemeSnapshot) -> Self {
@@ -40,44 +23,13 @@ impl From<&ThemeSnapshot> for EditorEffects {
     }
 }
 
-/// Resolve a media selection to the preferences key it shares with framing.
-/// Theme folders are absolute paths and never match these prefixes.
-pub(crate) fn media_style_key(id: &str) -> Option<PathBuf> {
-    let path = id
-        .strip_prefix("image:")
-        .or_else(|| id.strip_prefix("video:"))
-        .map(PathBuf::from)
-        .or_else(|| super::live_wallpaper_selection(id).map(|(_, project)| PathBuf::from(project)))
-        .or_else(|| {
-            id.strip_prefix("wallpaper-engine:")
-                .and_then(|project| crate::media_library::wallpaper_video(Path::new(project)).ok())
-        })?;
-    path.is_absolute().then_some(path)
-}
-
-impl ThemeDocument {
-    /// Media has no theme folder: its document is a stored style instead.
-    pub(crate) fn is_media(&self) -> bool {
-        self.media_path().is_some()
-    }
-    pub(crate) fn media_path(&self) -> Option<PathBuf> {
-        media_style_key(&self.id)
-    }
-    pub(super) fn build(&self, effects: Effects) -> Result<String> {
-        payload::build_edited(
-            Path::new(&self.id),
-            serde_json::from_str(self.json.trim_start_matches('\u{feff}'))?,
-            effects,
-            self.css.as_deref().unwrap_or_default(),
-        )
-    }
-}
-
-fn media_editor_json(style: Option<&crate::media_library::MediaStyle>) -> Result<String> {
-    Ok(style
-        .map(|style| serde_json::to_string_pretty(&style.json))
-        .transpose()?
-        .unwrap_or_else(|| DEFAULT_MEDIA_JSON.to_owned()))
+pub(super) fn build_document(document: &ThemeDocument, effects: Effects) -> Result<String> {
+    payload::build_edited(
+        Path::new(&document.id),
+        serde_json::from_str(document.json.trim_start_matches('\u{feff}'))?,
+        effects,
+        document.css.as_deref().unwrap_or_default(),
+    )
 }
 
 fn managed_theme(root: &Path, id: &str) -> Result<PathBuf> {
@@ -403,7 +355,7 @@ impl ThemeService {
                     .is_some_and(|preview| preview.id == original.id);
             set_package_style_mode(&mut library, full_ui, !reverts_preview)?;
             if reverts_preview {
-                let script = document.build(library.effects)?;
+                let script = build_document(&document, library.effects)?;
                 library.activate(original.id.clone(), script)?;
                 library.unsaved_theme = None;
             }
@@ -498,7 +450,7 @@ impl ThemeService {
             });
             if permission_denied && library.selected.as_deref() == Some(original.id.as_str()) {
                 set_package_style_mode(&mut library, full_ui, false)?;
-                let script = temporary.build(library.effects)?;
+                let script = build_document(&temporary, library.effects)?;
                 let status = library.activate(original.id.clone(), script)?;
                 library.unsaved_theme = Some(temporary);
                 return Ok((

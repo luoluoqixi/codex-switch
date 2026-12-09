@@ -7,4 +7,6 @@
 pub(crate) mod capabilities;
 pub(crate) mod chrome;
 pub(crate) mod media_items;
+pub(crate) mod theme_editor;
+pub(crate) mod transport;
 pub(crate) mod view_prefs;

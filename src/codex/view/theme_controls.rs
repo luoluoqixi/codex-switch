@@ -7,6 +7,29 @@ impl Switcher {
         &self.themes
     }
 
+    pub(crate) fn theme_service(&self) -> ThemeService {
+        self.theme_service.clone()
+    }
+
+    pub(crate) fn notify_external_theme_edit(
+        &mut self,
+        media_framing: Option<(PathBuf, crate::media_library::Framing)>,
+        refresh_catalog: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((path, framing)) = media_framing {
+            self.theme_ui
+                .media
+                .snapshot
+                .remember_framing(&path, framing);
+        }
+        if refresh_catalog {
+            self.app_revision += 1;
+            self.refresh_themes(cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn can_toggle_global_mute(&self) -> bool {
         self.loaded && !self.operation_pending()
     }

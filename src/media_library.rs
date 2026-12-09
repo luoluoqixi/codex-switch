@@ -7,6 +7,7 @@ mod preview;
 pub(crate) mod quality;
 pub(crate) mod tabs;
 pub(crate) mod theme_catalog;
+pub(crate) mod theme_document;
 pub(crate) mod theme_items;
 pub(crate) mod theme_package;
 pub(crate) mod thumbnail_cache;

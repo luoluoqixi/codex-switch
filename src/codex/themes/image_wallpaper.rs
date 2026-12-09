@@ -26,7 +26,7 @@ impl Library {
         if let Some(document) = &self.unsaved_theme
             && document.id == id
         {
-            document.build(effects)
+            editor::build_document(document, effects)
         } else {
             payload::build_with_effects(Path::new(id), effects)
         }

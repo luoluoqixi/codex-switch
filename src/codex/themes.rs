@@ -13,6 +13,7 @@ mod web_wallpaper;
 pub(crate) use crate::media_library::quality::{
     SceneAntialiasing, WallpaperPerformance, WallpaperQuality,
 };
+pub(crate) use crate::media_library::theme_document::ComposerTransparency;
 use crate::media_library::{
     paths::{compatibility_roots, in_compatibility_root},
     theme_catalog::{self, ThemeEntry},
@@ -22,7 +23,6 @@ pub(crate) use editor::{EditorEffects, ThemeDocument};
 pub(crate) use playback::{PlaybackControl, WallpaperPlayback};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
-pub(crate) use web_wallpaper::live_selection_id;
 pub(crate) use web_wallpaper::live_wallpaper_selection;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use web_wallpaper::preview as media_preview;
@@ -261,27 +261,6 @@ impl ThemeSnapshot {
         self.selected
             .as_deref()
             .is_some_and(web_wallpaper::is_selection)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ComposerTransparency {
-    pub normal: u8,
-    pub occluded: u8,
-}
-
-impl Default for ComposerTransparency {
-    fn default() -> Self {
-        Self {
-            normal: 90,
-            occluded: 20,
-        }
-    }
-}
-
-impl ComposerTransparency {
-    fn is_valid(self) -> bool {
-        self.normal <= 100 && self.occluded <= 100
     }
 }
 

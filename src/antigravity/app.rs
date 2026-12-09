@@ -261,8 +261,7 @@ fn wait_until_stopped(custom_path: &str) -> Result<AntigravityStatus> {
         }
         if Instant::now() >= deadline {
             bail!(crate::tr!(
-                "desktop.did_not_finish_closing_check_for_unsaved_prompts";
-                arg0 = APP_NAME
+                "desktop.the_app_has_not_quit_yet_handle_its_prompts"
             ));
         }
         thread::sleep(Duration::from_millis(250));

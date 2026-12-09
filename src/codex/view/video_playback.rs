@@ -1,7 +1,10 @@
 use super::*;
 use crate::codex::themes::{PlaybackControl, VIDEO_SPEED_TENTHS, WallpaperPlayback};
-use crate::media_library::MediaMode;
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use crate::media_library::{
+    MediaMode,
+    ui::transport::{self, ProgressBarProps, SpeedControlProps},
+};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 
 pub(super) struct PlaybackControls {
     slider: Entity<SliderState>,
@@ -316,94 +319,41 @@ impl Switcher {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let controls = &self.theme_ui.playback;
-        let tenths = (controls.speed.read(cx).value().start() * 10.).round() as u8;
-        let ring = cx.theme().ring;
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .child(crate::tr!("media.video_speed_value"; value = speed_label(tenths))),
-            )
-            .child(
-                div()
-                    .id("video-speed")
-                    .flex()
-                    .w(rems(7.))
-                    .track_focus(&controls.speed_focus)
-                    .key_context("VideoSpeed")
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().transparent)
-                    .focus_visible(move |style| style.border_color(ring))
-                    .on_action(cx.listener(|this, _: &DecreaseVideoSpeed, window, cx| {
-                        this.step_video_speed(-1, window, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &IncreaseVideoSpeed, window, cx| {
-                        this.step_video_speed(1, window, cx);
-                    }))
-                    .when(!disabled, |this| {
-                        this.capture_any_mouse_down(cx.listener(
-                            |this, event: &MouseDownEvent, window, cx| {
-                                if event.button == MouseButton::Left {
-                                    this.theme_ui.playback.speed_adjusting = true;
-                                    this.theme_ui.playback.speed_focus.focus(window, cx);
-                                }
-                            },
-                        ))
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
-                                this.theme_ui.playback.speed_adjusting = false;
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| {
-                                this.theme_ui.playback.speed_adjusting = false;
-                            }),
-                        )
-                    })
-                    .child(
-                        Slider::new(&controls.speed)
-                            .disabled(disabled)
-                            .accessibility_label(crate::tr!("media.video_speed")),
-                    ),
-            )
+        let entity = cx.entity().downgrade();
+        let drag_entity = entity.clone();
+        transport::render_video_speed(
+            SpeedControlProps {
+                id: "video-speed",
+                slider: &controls.speed,
+                focus: &controls.speed_focus,
+                disabled,
+            },
+            move |delta, window, cx| {
+                let _ = entity.update(cx, |this, cx| this.step_video_speed(delta, window, cx));
+            },
+            move |adjusting, _, cx| {
+                let _ = drag_entity.update(cx, |this, _| {
+                    this.theme_ui.playback.speed_adjusting = adjusting;
+                });
+            },
+            cx,
+        )
     }
 
-    pub(super) fn render_playback_toggle(
-        &self,
-        disabled: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn playback_toggle_state(&self, disabled: bool) -> (bool, bool) {
         let controls = &self.theme_ui.playback;
         let current = controls
             .current
             .as_ref()
             .filter(|_| controls.path == self.active_playback_path());
         let paused = current.is_some_and(|current| current.paused);
-        let label = if paused {
-            crate::tr!("media.resume_playback")
-        } else {
-            crate::tr!("media.pause_playback")
-        };
-        Button::new("toggle-wallpaper-playback")
-            .ghost()
-            .small()
-            .icon(if paused {
-                IconName::Play
-            } else {
-                IconName::Pause
-            })
-            .tooltip(label)
-            .accessibility_label(label)
-            .disabled(disabled || controls.seeking || controls.adjusting || current.is_none())
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_wallpaper_playback(cx)))
+        let toggle_disabled =
+            disabled || controls.seeking || controls.adjusting || current.is_none();
+        (paused, toggle_disabled)
+    }
+
+    pub(super) fn toggle_wallpaper_playback_from_ui(&mut self, cx: &mut Context<Self>) {
+        self.toggle_wallpaper_playback(cx);
     }
 
     pub(super) fn render_video_progress(&self, disabled: bool, cx: &App) -> impl IntoElement {
@@ -412,84 +362,15 @@ impl Switcher {
             .current
             .as_ref()
             .filter(|current| controls.path == self.themes.video && current.seekable);
-        let time = current.map_or_else(
-            || "--:-- / --:--".to_owned(),
-            |current| {
-                let position = if controls.adjusting || controls.seeking {
-                    f64::from(controls.slider.read(cx).value().start()) / 100. * current.duration
-                } else {
-                    current.position
-                };
-                format!(
-                    "{} / {}",
-                    playback_time(position),
-                    playback_time(current.duration)
-                )
+        transport::render_video_progress(
+            ProgressBarProps {
+                slider: &controls.slider,
+                position: current.map_or(0., |c| c.position),
+                duration: current.map(|c| c.duration),
+                adjusting_or_seeking: controls.adjusting || controls.seeking,
+                disabled: disabled || controls.seeking,
             },
-        );
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_64()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .text_xs()
-                    .flex_shrink_0()
-                    .child(crate::tr!("media.video_progress")),
-            )
-            .child(
-                Slider::new(&controls.slider)
-                    .flex_1()
-                    .min_w_0()
-                    .disabled(disabled || controls.seeking || current.is_none())
-                    .accessibility_label(crate::tr!("media.video_progress_hint")),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .flex_shrink_0()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(time),
-            )
-    }
-}
-
-fn speed_label(tenths: u8) -> String {
-    format!("{}.{:01}×", tenths / 10, tenths % 10)
-}
-
-fn playback_time(seconds: f64) -> String {
-    let seconds = if seconds.is_finite() {
-        seconds.max(0.).floor() as u64
-    } else {
-        0
-    };
-    if seconds >= 3600 {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
+            cx,
         )
-    } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn playback_time_handles_hours_and_invalid_values() {
-        for (seconds, expected) in [
-            (0., "0:00"),
-            (65.9, "1:05"),
-            (3661., "1:01:01"),
-            (-1., "0:00"),
-            (f64::NAN, "0:00"),
-        ] {
-            assert_eq!(super::playback_time(seconds), expected);
-        }
     }
 }
