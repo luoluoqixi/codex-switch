@@ -27,7 +27,7 @@ mod interaction;
 mod preview;
 mod webwallgl;
 use super::Audio;
-use crate::codex::themes::quality::CaptureQuality;
+use crate::media_library::quality::CaptureQuality;
 use interaction::{AudioOutput, Pointer};
 pub(crate) use preview::open as open_preview;
 

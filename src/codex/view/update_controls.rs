@@ -21,7 +21,7 @@ impl Switcher {
         }
     }
 
-    pub(super) fn check_updates(&mut self, origin: AnyWindowHandle, cx: &mut Context<Self>) {
+    pub(crate) fn check_updates(&mut self, origin: AnyWindowHandle, cx: &mut Context<Self>) {
         if self.updates.begin() {
             self.fetch_update(Some(origin), cx);
         }

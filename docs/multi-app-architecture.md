@@ -1,36 +1,43 @@
 # 多应用工作区与主题图库
 
-主窗口左侧使用 GPUI Kit 的标准图标按钮组成固定侧栏。悬停提示和无障碍名称显示应用名称。工作区持有 Codex 页面实体，切换目标后回到 Codex 时继续浏览原来的页面。启动目标为 Codex，沿用已保存的启动页设置。底部的壁纸静音和设置在每个目标页都可访问。关于与版本信息位于设置页。
+主窗口左侧使用 GPUI Kit 的标准图标按钮组成固定侧栏。悬停提示和无障碍名称显示应用名称。工作区持有 Codex 与 Antigravity 两个页面实体，切换目标后回到原目标时继续保留浏览状态。启动目标为 Codex，沿用已保存的启动页设置。底部的壁纸静音和设置在每个目标页都可访问，窗口关闭、托盘命令和跨目标忙碌拦截统一由工作区协调。关于与版本信息位于设置页。
 
 ## 当前目录
 
 | 目录 | 职责 |
 | --- | --- |
-| `src/app/` | 启动后的窗口与托盘、工作区导航、外观、语言、更新、日志和单实例。窗口布局与状态归 `app/window/`。 |
-| `src/codex/` | 现有配置和主题界面、ChatGPT 应用控制。DreamSkin、Codex 目标识别、主题应用和播放状态归 `codex/themes`。 |
-| `src/antigravity/` | 独立页面入口。安装发现、启动／退出、汉化会话及主题适配由此模块逐步接入。 |
-| `src/media_library.rs` 与 `src/media_library/` | 素材扫描、导入、排序、页签、预览与缩略图。`theme_catalog.rs` 提供主题包目录、兼容来源和条目，`theme_package.rs` 处理清单和 ZIP 导入，`theme_items.rs` 渲染主题列表行和网格卡片。 |
-| `src/persistence/` | 应用数据路径、文件替换和 JSON 状态文件。现有 `store.rs` 仍同时管理 Codex 备份与应用设置。 |
-| `src/platform/` | 系统命令、原生模态窗口和提示。 |
+| `src/app/` | 启动后的窗口与托盘（`shell.rs`）、工作区协调（`workspace.rs`）、独立应用设置窗口（`settings_window.rs` 与 `settings_window/`）、外观、语言、更新、日志和单实例。窗口布局与状态归 `app/window/`。 |
+| `src/codex/` | 现有配置与主题界面、账号配置备份存储（`profile_store.rs`）、ChatGPT 应用控制（`desktop/`）。DreamSkin、Codex 目标识别、主题应用与当前壁纸运行时暂归 `codex/themes`。 |
+| `src/antigravity/` | 独立页面实体（`AntigravityPanel`）。安装发现、启动／退出、共享 CDP 会话协调、汉化与主题适配由此模块逐步接入。 |
+| `src/media_library.rs` 与 `src/media_library/` | 素材资产层（只管发现、管理与预览，不负责注入目标）：图片／视频／Wallpaper Engine 扫描、导入、排序、页签、预览、缩略图、壁纸画质预设（`quality.rs`），以及主题包目录（`theme_catalog.rs`）、清单与 ZIP 导入（`theme_package.rs`）、列表行和网格卡片（`theme_items.rs`）。 |
+| `src/persistence/` | 纯存储底座，不反向依赖任何目标模块：应用数据路径（`paths.rs`）、文件原子替换（`files.rs`）、JSON 状态文件（`state_file.rs`）和应用级设置持久化（`settings.rs`，继续沿用现有 `settings.json` 磁盘路径与格式）。 |
+| `src/platform/` | 系统命令、原生模态窗口和提示；后续补充跨平台端口进程归属校验与进程退出原语。 |
 
-Codex 的设置窗口目前仍承载通用设置。后续把通用设置和窗口移到 `app`，把账号、配置备份及其存储移到 `codex`，沿用已有磁盘路径、格式与迁移行为。
+独立设置窗口已归属 `app/settings_window/`，后续接入 Antigravity 设置项时只需在对应页签追加配置段与校验。
+
+## 素材库、壁纸运行时与目标主题层边界
+
+- **`media_library/`（资产层）**：完全跨目标复用（0% 重写），负责“找、扫、存、看”素材与主题包清单，不含目标 DOM/CSS 注入逻辑。
+- **通用壁纸渲染／传输底座（暂居 `codex/themes/`，后续按需上提）**：包括 Wallpaper Engine 的 Web/Scene 离屏渲染与抓帧（`web_wallpaper/`）、基于 CDP `DOM.setFileInputFiles` 的大视频无 HTTP 传输（`video_transfer.rs`）、画质预设（已迁至 `media_library/quality.rs`）及底层 CDP 连接与端口归属校验。
+- **各目标 `themes/`（薄适配层）**：只负责该目标专属的 DOM/CSS 注入脚本（如 Codex 的 `assets/dreamskin/*`）、目标自身生效状态与参数持久化、以及接入该目标的 CDP 会话协调器。未来 Antigravity 接入主题时，不需要重写素材库、视频传输或 Web/Scene 渲染器。
 
 ## Agent 主题页与自定义页面
 
-Codex 和 Antigravity 可以组合一套 Agent 主题页。四库共享素材来源和条目，图库用素材路径和类型表达选中项。当前公共层提供目录扫描、页签、排序、预览、缩略图，以及主题包的列表行和网格卡片。列表行与卡片由调用方提供选中和生效状态并绑定操作。虚拟列表容器、键盘导航和右键菜单目前由 Codex 页面组合，接入 Antigravity 时可继续复用这些浏览交互。应用当前素材、恢复、播放及调整效果由目标页负责。
+Codex 和 Antigravity 可以组合一套 Agent 主题页。四库共享素材来源和条目，图库用素材路径和类型表达选中项。
 
-- **两个状态归属。** 同一素材库可由两个目标读取。每个页面持有自己的页签、选中项和滚动位置。每个目标持久化各自生效的主题和效果。Codex 历史选择 ID 的解析留在 Codex 模块。
-- **按条目暴露能力。** Wallpaper Engine 的 Video、Scene、Web 分别由目标判断是否可应用。共享层识别素材格式和来源。应用可用性、调整项和失败原因由目标提供，尤其需要拆开当前 `MediaEntry::can_apply` 与 `can_adjust` 的等价关系。
-- **主题包由目标解释。** 清单和图片引用可共用解析。现有 `theme.css` 的 DreamSkin 选择器由 Codex 消费。Antigravity 的适配器负责解释支持的字段和样式。共享页给目标提供状态、效果控件与编辑器的组合位置。
-- **自定义页面直接组合素材组件。** 将来的系统桌面模块可以由工作区直接挂载自己的页面，仅使用照片、视频和它能播放的 Wallpaper Engine 类型。桌面应用、显示器选择和调整项都由该模块决定，主题库页签与 Agent 主题包由 Agent 主题页自行选择。
+- **两个状态归属。** 同一素材库由应用层持有单一数据源，各目标页面持有自己的页签、选中项和滚动位置，并持久化各自生效的主题和效果。Codex 历史选择 ID 的解析留在 Codex 模块。
+- **按条目暴露能力。** Wallpaper Engine 的 Video、Scene、Web 分别由目标判断是否可应用。共享层只识别素材格式和来源，应用可用性、调整项和失败原因由目标提供（后续拆开 `MediaEntry::can_apply` 与 `can_adjust` 的等价关系）。
+- **主题包与样式按目标解释。** 清单和图片引用共用解析，但 `theme.css` 等目标专属样式需按目标隔离。
+- **自定义页面直接组合素材组件。** 将来的系统桌面模块可以由工作区直接挂载自己的页面，仅使用照片、视频和它能播放的 Wallpaper Engine 类型。
 
 ## Rust 接口与迁移顺序
 
-工作区使用 `Target` 枚举显式组合内置目标。两种主题应用行为都有真实调用方后，为 Agent 主题页定义小型后端 trait，包含当前应用状态、某条素材的可用性、应用和恢复。输入使用素材标识和类型，异步完成后返回目标自己的状态或错误。GPUI 的 `Entity`、`Window` 和编辑器由页面持有。需要替换后端的测试可以使用该 trait 提供内存实现。桌面自定义页可独立选择自己的接口。
+工作区使用 `Target` 枚举显式组合内置目标。只在真正出现两个调用方时提炼小接口，避免过早抽象：
 
-1. 从现有页面提取四库的列表容器和通用浏览交互，使用公共图库数据和条目组件，由目标页面绑定应用与编辑动作。
-2. 在 Antigravity 模块完成安装发现、运行状态、启动／退出和重启。汉化接入时由 Rust 管理 Antigravity 实例和会话，上游 JS 提供翻译。
-3. 验证 Antigravity 的主题应用方式后接入共用页面，再根据两个调用方提炼 trait。通用传输具备第二个调用方时再提取，实例识别和页面判定留在各自模块。
+1. **Phase 1（已完成）**：将 `WallpaperPerformance` 迁入 `media_library::quality`，拆分 `persistence::settings` 与 `codex::profile_store` 消除下层反向依赖，将 `AntigravityPanel` 升为 GPUI 实体，让 `Workspace` 接管 `AppShell` 的跨目标忙碌拦截、退出与错误路由，并将设置窗口从 `codex/view` 独立迁至 `app/settings_window`。
+2. **Phase 2（Antigravity 应用控制与底座）**：补齐跨平台端口进程归属校验（Windows + macOS）与通用 CDP 传输层，在 `antigravity/` 落地安装发现、运行状态、保留原用户数据目录的调试启动／退出／重启，以及 Antigravity 页面顶部控制栏。
+3. **Phase 3（Antigravity 动态汉化闭环）**：在 `antigravity/` 建立单一 CDP 会话协调器，挂载内嵌的 `Antigravity-Hans` 翻译资源（含桥接菜单裁剪、导航重注入、关闭逐窗口恢复与生命周期测试）。
+4. **Phase 4（Antigravity 主题验证与主题页复用）**：先实测 Antigravity 的主题注入能力边界，再将共享素材库上提为应用级实体、拆开 `MediaEntry` 能力判断与目标专属样式，并依据两个真实调用方抽出共享四库浏览容器与小型主题后端 trait（按需上提 `web_wallpaper` / `video_transfer`）。
 
 ## 同步 Hans 资源
 
@@ -40,4 +47,4 @@ Codex 和 Antigravity 可以组合一套 Agent 主题页。四库共享素材来
 node tools/sync-antigravity-hans.mjs
 ```
 
-按提交保存到 `vendor/antigravity-hans/<commit>/`。快照含主 overlay、对应引擎和规则、词库、来源及 SHA-256。脚本解析 JSON、检查主 overlay 的 JS 语法，并在全部文件通过检查后写入快照。当前快照用于本地开发，已由 Git 忽略。上游仓库根目录暂无可确认的通用授权。
+按提交保存到 `vendor/antigravity-hans/<commit>/`。快照含主 overlay、对应引擎和规则、词库、来源及 SHA-256。脚本解析 JSON、检查主 overlay 的 JS 语法，并在全部文件通过检查后写入快照。当前计划通过内嵌方式集成，后续若上游许可证变动再按需调整。

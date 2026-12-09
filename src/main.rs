@@ -11,7 +11,7 @@ mod persistence;
 mod platform;
 
 use crate::app::{animation, app_assets, appearance, i18n, logging, shell, single_instance};
-use crate::persistence::store;
+use crate::codex::profile_store as store;
 use gpui_kit::*;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -113,6 +113,7 @@ fn main() -> anyhow::Result<()> {
         appearance::apply(appearance, cx);
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
+        crate::app::settings_window::bind_keys(cx);
         codex::view::bind_keys(cx);
         shell::start(store, options.launched_at_login, startup_page, cx);
         cx.spawn(async move |cx| {

@@ -1,6 +1,6 @@
 use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
-use crate::persistence::store::BackupVersion;
+use crate::codex::profile_store::BackupVersion;
 use gpui_kit::component::scroll::ScrollbarMode;
 
 pub(super) struct VersionHistory {

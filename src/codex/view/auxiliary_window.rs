@@ -1,23 +1,17 @@
 use super::config_editor::ConfigEditor;
 use super::history_window::VersionHistory;
 use super::new_backup_window::BackupForm;
-use super::settings_window::SettingsForm;
 use super::*;
 use gpui_kit::component::WindowExt;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum WindowKind {
     Editor,
-    Settings,
     Versions(String),
     NewBackup,
 }
 
 impl WindowKind {
-    fn is_modal(&self) -> bool {
-        matches!(self, Self::Settings)
-    }
-
     fn is_dialog(&self) -> bool {
         matches!(self, Self::NewBackup | Self::Versions(_))
     }
@@ -26,7 +20,6 @@ impl WindowKind {
         match self {
             Self::NewBackup => crate::tr!("auxiliary_window.new_backup").into(),
             Self::Editor => crate::tr!("auxiliary_window.edit_config_toml").into(),
-            Self::Settings => crate::tr!("auxiliary_window.settings").into(),
             Self::Versions(name) => crate::tr!("auxiliary_window.version_history"; name = name),
         }
     }
@@ -34,7 +27,6 @@ impl WindowKind {
 
 pub(super) enum WindowContent {
     Editor(ConfigEditor),
-    Settings(Box<SettingsForm>),
     Versions(VersionHistory),
     NewBackup(BackupForm),
 }
@@ -108,15 +100,14 @@ fn open_auxiliary_window(
     config: Option<String>,
     cx: &mut App,
 ) {
-    if (kind.is_modal() || kind.is_dialog()) && crate::platform::native_modal::activate(cx) {
+    if kind.is_dialog() && crate::platform::native_modal::activate(cx) {
         return;
     }
     if activate_auxiliary(&owner, &kind, cx) {
         return;
     }
-    // Tray actions can open Settings while the main window is hidden/closed.
-    // Show its parent first, then create the owned dialog outside any entity lease.
-    let parent = (kind.is_modal() || kind.is_dialog())
+    let parent = kind
+        .is_dialog()
         .then(|| crate::app::shell::show_main(cx))
         .flatten();
     open_auxiliary_window_at(owner, kind, config, parent, cx);
@@ -148,39 +139,24 @@ pub(super) fn open_auxiliary_window_at(
     }
     let (default_size, minimum_size) = match &kind {
         WindowKind::Editor => (size(px(880.), px(640.)), size(px(560.), px(380.))),
-        WindowKind::Settings => (size(px(600.), px(520.)), size(px(460.), px(380.))),
         _ => unreachable!("in-app dialogs do not create native windows"),
     };
     let (bounds, display_id) =
         crate::app::window::window_placement::centered_on_main(default_size, cx);
     let options = WindowOptions {
-        show: !kind.is_modal(),
-        focus: !kind.is_modal(),
-        is_minimizable: !kind.is_modal(),
+        show: true,
+        focus: true,
+        is_minimizable: true,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         window_min_size: Some(minimum_size),
         ..crate::app::window::window_chrome::options(kind.title())
     };
-    let settings = owner.read(cx).snapshot.settings.clone();
     let child_owner = owner.clone();
     let window_kind = kind.clone();
     let opened = open_window(options, cx, move |window, cx| {
         crate::app::appearance::watch(window, cx);
-        cx.new(|cx| AuxiliaryWindow::new(child_owner, window_kind, config, settings, window, cx))
-    })
-    .and_then(|(handle, child)| {
-        if kind.is_modal() {
-            let result = parent
-                .ok_or_else(|| anyhow::anyhow!("Could not find the modal parent window"))
-                .and_then(|parent| crate::platform::native_modal::attach(parent, handle, cx));
-            if let Err(error) = result {
-                let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-                return Err(error);
-            }
-            let _ = cx.update_window(handle, |_, window, _| window.activate_window());
-        }
-        Ok((handle, child))
+        cx.new(|cx| AuxiliaryWindow::new(child_owner, window_kind, config, window, cx))
     });
     match opened {
         Ok((handle, child)) => owner.update(cx, |owner, _| {
@@ -208,8 +184,7 @@ fn open_in_app_dialog(
     if window.has_active_dialog(cx) {
         return None;
     }
-    let settings = owner.read(cx).snapshot.settings.clone();
-    let child = cx.new(|cx| AuxiliaryWindow::new(owner, kind.clone(), None, settings, window, cx));
+    let child = cx.new(|cx| AuxiliaryWindow::new(owner, kind.clone(), None, window, cx));
     let content = child.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let child = content.clone();
@@ -248,7 +223,7 @@ impl AuxiliaryWindow {
         match &self.content {
             WindowContent::Editor(editor) => editor.state.focus_handle(cx),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
-            WindowContent::Settings(_) | WindowContent::Versions(_) => self.focus.clone(),
+            WindowContent::Versions(_) => self.focus.clone(),
         }
     }
 
@@ -260,7 +235,6 @@ impl AuxiliaryWindow {
         owner: Entity<Switcher>,
         kind: WindowKind,
         config: Option<String>,
-        settings: Settings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -269,9 +243,6 @@ impl AuxiliaryWindow {
             WindowKind::Editor => {
                 WindowContent::Editor(ConfigEditor::new(config.unwrap_or_default(), window, cx))
             }
-            WindowKind::Settings => {
-                WindowContent::Settings(Box::new(SettingsForm::new(settings, window, cx)))
-            }
             WindowKind::Versions(name) => {
                 WindowContent::Versions(VersionHistory::new(name.clone()))
             }
@@ -279,7 +250,7 @@ impl AuxiliaryWindow {
         let focus = cx.focus_handle();
         let initial_focus = match &content {
             WindowContent::Editor(editor) => editor.state.focus_handle(cx),
-            WindowContent::Settings(_) | WindowContent::Versions(_) => focus.clone(),
+            WindowContent::Versions(_) => focus.clone(),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
         };
         if !kind.is_dialog() {
@@ -357,30 +328,7 @@ impl AuxiliaryWindow {
                     }
                 },
             )),
-            WindowContent::Settings(form) => {
-                for input in [
-                    &form.version_limit,
-                    &form.app_path,
-                    &form.theme_directory,
-                    &form.image_directory,
-                    &form.video_directory,
-                ] {
-                    subscriptions.push(cx.subscribe_in(
-                        input,
-                        window,
-                        |this, _, event, window, cx| {
-                            if matches!(event, InputEvent::Change) {
-                                this.error.clear();
-                                cx.notify();
-                            }
-                            if matches!(event, InputEvent::PressEnter { .. }) {
-                                this.save_settings(window, cx);
-                            }
-                        },
-                    ));
-                }
-            }
-            _ => {}
+            WindowContent::Versions(_) => {}
         }
         if !kind.is_dialog() {
             let view = cx.entity().downgrade();
@@ -475,19 +423,6 @@ impl AuxiliaryWindow {
             .flex_shrink_0()
             .border_t_1()
             .border_color(cx.theme().border)
-            // AppKit sheets hide the native traffic lights, so Settings needs
-            // an explicit dismiss action alongside Save, like the media editors.
-            .children(
-                (cfg!(target_os = "macos") && self.kind.is_modal()).then(|| {
-                    Button::new("close-settings")
-                        .outline()
-                        .label(crate::tr!("desktop.close"))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.request_close(false, window, cx);
-                        }))
-                }),
-            )
             .children(pending.then(|| {
                 Button::new("continue-editing")
                     .label(crate::tr!("auxiliary_window.keep_editing"))
@@ -532,21 +467,6 @@ impl AuxiliaryWindow {
                         .disabled(busy || !dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.save_editor(window, cx))),
                 ),
-                WindowContent::Settings(_) => Some(
-                    Button::new("save-settings")
-                        .primary()
-                        .icon(IconName::Save)
-                        .label(crate::tr!("auxiliary_window.save_settings"))
-                        .tooltip(if cfg!(target_os = "macos") {
-                            "⌘S"
-                        } else {
-                            "Ctrl+S"
-                        })
-                        .disabled(busy)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.save_settings(window, cx)),
-                        ),
-                ),
                 WindowContent::Versions(_) => None,
             })
     }
@@ -557,7 +477,6 @@ impl Render for AuxiliaryWindow {
         let busy = self.owner.read(cx).operation_pending();
         let body = match &self.content {
             WindowContent::Editor(_) => self.render_editor(busy, cx).into_any_element(),
-            WindowContent::Settings(_) => self.render_settings(busy, cx).into_any_element(),
             WindowContent::Versions(_) => self.render_history(busy, cx).into_any_element(),
             WindowContent::NewBackup(_) => self.render_new_backup(busy, cx).into_any_element(),
         };
@@ -570,26 +489,16 @@ impl Render for AuxiliaryWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
-            .key_context(if matches!(self.content, WindowContent::Settings(_)) {
-                "AuxiliaryWindow SettingsWindow"
-            } else {
-                "AuxiliaryWindow"
-            })
-            .on_action(
-                cx.listener(|this, _: &SaveSettings, window, cx| this.save_settings(window, cx)),
-            )
+            .key_context("AuxiliaryWindow")
             .on_action(cx.listener(|this, _: &CloseAuxiliary, window, cx| {
                 this.request_close(false, window, cx)
             }))
             .children((!self.kind.is_dialog()).then(|| {
-                let title_bar = if self.kind.is_modal() {
-                    crate::app::window::window_chrome::modal_title_bar(self.kind.title())
-                } else {
-                    crate::app::window::window_chrome::title_bar(self.kind.title())
-                };
-                title_bar.on_close_window(cx.listener(|this, _, window, cx| {
-                    this.request_close(false, window, cx);
-                }))
+                crate::app::window::window_chrome::title_bar(self.kind.title()).on_close_window(
+                    cx.listener(|this, _, window, cx| {
+                        this.request_close(false, window, cx);
+                    }),
+                )
             }))
             .child(body)
             .children((!self.error.is_empty()).then(|| {
@@ -624,28 +533,25 @@ pub(super) mod tests {
     use super::WindowKind;
 
     #[test]
-    fn utility_views_use_in_app_dialogs_and_only_settings_is_native_modal() {
+    fn utility_views_use_in_app_dialogs_and_editor_stays_non_modal() {
         for kind in [
             WindowKind::Versions("example".into()),
             WindowKind::NewBackup,
         ] {
             assert!(kind.is_dialog());
-            assert!(!kind.is_modal());
         }
-        assert!(WindowKind::Settings.is_modal());
-        assert!(!WindowKind::Settings.is_dialog());
-        assert!(!WindowKind::Editor.is_modal());
         assert!(!WindowKind::Editor.is_dialog());
     }
 
     #[cfg(target_os = "windows")]
     pub(in crate::codex::view) fn verify_native_lifecycle(
-        owner: gpui_kit::Entity<super::Switcher>,
+        workspace: gpui_kit::Entity<crate::app::workspace::Workspace>,
         parent: gpui_kit::AnyWindowHandle,
         step: usize,
         cx: &mut gpui_kit::App,
     ) {
         use super::{CloseAuxiliary, open_auxiliary_window_at};
+        use crate::app::settings_window::{CloseSettings, open_at as open_settings_at};
         use gpui_kit::AppContext;
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows::Win32::{
@@ -668,18 +574,24 @@ pub(super) mod tests {
             .unwrap()
         }
 
-        let cases = [
-            WindowKind::Settings,
-            WindowKind::Settings,
-            WindowKind::Editor,
-        ];
-        let Some(kind) = cases.get(step).cloned() else {
+        let owner = workspace.read(cx).codex().clone();
+        let cases = [true, true, false];
+        let Some(&modal) = cases.get(step) else {
             verify_in_app_lifecycle(owner, parent, 0, cx);
             return;
         };
-        let modal = kind.is_modal();
-        open_auxiliary_window_at(owner.clone(), kind, Some(String::new()), Some(parent), cx);
-        let child = owner.read(cx).auxiliary_windows.last().unwrap().1;
+        let child = if modal {
+            open_settings_at(workspace.clone(), Some(parent), cx).unwrap()
+        } else {
+            open_auxiliary_window_at(
+                owner.clone(),
+                WindowKind::Editor,
+                Some(String::new()),
+                Some(parent),
+                cx,
+            );
+            owner.read(cx).auxiliary_windows.last().unwrap().1
+        };
         let parent_hwnd = hwnd(parent, cx);
         let child_hwnd = hwnd(child, cx);
         assert_eq!(unsafe { IsWindowEnabled(parent_hwnd).as_bool() }, !modal);
@@ -698,15 +610,14 @@ pub(super) mod tests {
                 parent_hwnd.0 as isize
             );
             // A second modal request only activates the existing dialog.
-            let count = owner.read(cx).auxiliary_windows.len();
-            super::open_auxiliary_window(owner.clone(), WindowKind::Settings, None, cx);
-            assert_eq!(owner.read(cx).auxiliary_windows.len(), count);
+            let reopened = open_settings_at(workspace.clone(), Some(parent), cx);
+            assert_eq!(reopened, Some(child));
             assert_eq!(crate::platform::native_modal::active(cx), Some(child));
         }
         if step == 0 {
             owner.update(cx, |owner, _| owner.busy = true);
             cx.update_window(child, |_, window, cx| {
-                window.dispatch_action(Box::new(CloseAuxiliary), cx);
+                window.dispatch_action(Box::new(CloseSettings), cx);
             })
             .unwrap();
         }
@@ -720,7 +631,11 @@ pub(super) mod tests {
                     .unwrap(),
                 _ => cx
                     .update_window(child, |_, window, cx| {
-                        window.dispatch_action(Box::new(CloseAuxiliary), cx);
+                        if modal {
+                            window.dispatch_action(Box::new(CloseSettings), cx);
+                        } else {
+                            window.dispatch_action(Box::new(CloseAuxiliary), cx);
+                        }
                     })
                     .unwrap(),
             }
@@ -729,7 +644,7 @@ pub(super) mod tests {
                 assert!(crate::platform::native_modal::active(cx).is_none());
                 assert!(unsafe { IsWindowEnabled(parent_hwnd).as_bool() });
                 eprintln!("Native auxiliary modality case {step} passed");
-                verify_native_lifecycle(owner, parent, step + 1, cx);
+                verify_native_lifecycle(workspace, parent, step + 1, cx);
             });
         });
     }

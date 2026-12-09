@@ -3,16 +3,16 @@
 use crate::{
     app::window::window_state::MainWindowState,
     app::workspace::Workspace,
+    codex::profile_store::Store,
     codex::view::Switcher,
     media_library::{MediaMode, MediaSnapshot},
-    persistence::store::{StartupPage, Store},
+    persistence::settings::StartupPage,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use std::path::PathBuf;
 
 struct AppShell {
-    owner: Entity<Switcher>,
     workspace: Entity<Workspace>,
     main_window: AnyWindowHandle,
     window_state: Entity<MainWindowState>,
@@ -28,7 +28,7 @@ struct AppShell {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     tray_audio: TrayAudio,
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    _tray_observer: Option<Subscription>,
+    _tray_observers: Vec<Subscription>,
 }
 impl Global for AppShell {}
 
@@ -62,23 +62,22 @@ pub(crate) fn start(
         cx.new(|cx| Workspace::new(codex, cx))
     })
     .expect(crate::tr!("shell.could_not_open_the_codex_switch_window"));
-    let owner = workspace.read(cx).codex().clone();
-    attach_main_close(main_window, &owner, cx);
+    attach_main_close(main_window, &workspace, cx);
     attach_main_state(main_window, &window_state, cx);
-    let error_owner = owner.downgrade();
+    let error_workspace = workspace.downgrade();
     let window_state_errors = cx.subscribe(
         &window_state,
         move |_, event: &crate::app::window::window_state::SaveError, cx| {
-            let _ = error_owner.update(cx, |owner, cx| {
-                owner.report_shell_error(
+            if let Some(workspace) = error_workspace.upgrade() {
+                Workspace::report_shell_error(
+                    &workspace,
                     crate::tr!("settings_window.window_size_save_failed"; error = event.0),
                     cx,
-                )
-            });
+                );
+            }
         },
     );
     cx.set_global(AppShell {
-        owner,
         workspace,
         main_window,
         window_state,
@@ -94,7 +93,7 @@ pub(crate) fn start(
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         tray_audio: TrayAudio::default(),
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        _tray_observer: None,
+        _tray_observers: Vec::new(),
     });
     // On macOS NSStatusItem must be created after the app event loop starts.
     cx.defer(install_tray);
@@ -140,11 +139,11 @@ pub(crate) fn reset_main_window_size(
     })
 }
 
-fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut App) {
-    let owner = owner.downgrade();
+fn attach_main_close(handle: AnyWindowHandle, workspace: &Entity<Workspace>, cx: &mut App) {
+    let workspace = workspace.downgrade();
     let _ = cx.update_window(handle, |_, window, cx| {
         window.on_window_should_close(cx, move |window, cx| {
-            allow_main_close(owner.upgrade(), window, cx)
+            allow_main_close(workspace.upgrade(), window, cx)
         });
     });
 }
@@ -152,13 +151,19 @@ fn attach_main_close(handle: AnyWindowHandle, owner: &Entity<Switcher>, cx: &mut
 // Linux TitleBar controls are client-side callbacks. Windows and macOS use
 // the platform close event above; both routes must honor the same policy.
 pub(crate) fn request_main_close(window: &mut Window, cx: &mut App) {
-    let owner = cx.try_global::<AppShell>().map(|shell| shell.owner.clone());
-    if allow_main_close(owner, window, cx) {
+    let workspace = cx
+        .try_global::<AppShell>()
+        .map(|shell| shell.workspace.clone());
+    if allow_main_close(workspace, window, cx) {
         window.remove_window();
     }
 }
 
-fn allow_main_close(owner: Option<Entity<Switcher>>, window: &mut Window, cx: &mut App) -> bool {
+fn allow_main_close(
+    workspace: Option<Entity<Workspace>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     if crate::platform::native_modal::active(cx).is_some() {
         cx.defer(|cx| {
             crate::platform::native_modal::activate(cx);
@@ -168,14 +173,14 @@ fn allow_main_close(owner: Option<Entity<Switcher>>, window: &mut Window, cx: &m
     if window.has_active_dialog(cx) {
         return false;
     }
-    let Some(owner) = owner else {
+    let Some(workspace) = workspace else {
         return true;
     };
-    if owner.read(cx).operation_pending() {
+    if workspace.read(cx).any_operation_pending(cx) {
         return false;
     }
-    if owner.read(cx).exit_on_close() || !tray_available(cx) {
-        owner.update(cx, |owner, cx| owner.request_exit(window, cx));
+    if workspace.read(cx).exit_on_close(cx) || !tray_available(cx) {
+        Workspace::request_exit(&workspace, window, cx);
         false
     } else {
         true
@@ -198,9 +203,8 @@ fn tray_available(cx: &App) -> bool {
 pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
     let shell = cx.try_global::<AppShell>()?;
     let handle = shell.main_window;
-    let owner = shell.owner.clone();
     let state = shell.window_state.clone();
-    let view = shell.workspace.clone();
+    let workspace = shell.workspace.clone();
     if cx
         .update_window(handle, |_, window, _| window.activate_window())
         .is_ok()
@@ -210,14 +214,15 @@ pub(crate) fn show_main(cx: &mut App) -> Option<AnyWindowHandle> {
         return Some(handle);
     }
     let options = main_options(cx, true, state.read(cx));
-    // Opening a window renders synchronously; never call under owner.update.
+    let view = workspace.clone();
+    // Opening a window renders synchronously; never call under an active entity update.
     match open_window(options, cx, move |window, cx| {
         let focus = view.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         view
     }) {
         Ok((handle, _)) => {
-            attach_main_close(handle, &owner, cx);
+            attach_main_close(handle, &workspace, cx);
             attach_main_state(handle, &state, cx);
             cx.global_mut::<AppShell>().main_window = handle;
             cx.activate(true);
@@ -247,79 +252,84 @@ fn dispatch(command: Command, cx: &mut App) {
         show_main(cx);
         return;
     }
-    let owner = cx.global::<AppShell>().owner.clone();
+    let workspace = cx.global::<AppShell>().workspace.clone();
     if matches!(command, Command::ToggleGlobalMute) {
-        owner.update(cx, |owner, cx| owner.toggle_global_mute(cx));
+        Workspace::toggle_global_mute(&workspace, cx);
         return;
     }
+    if matches!(command, Command::Settings) {
+        Workspace::show_settings(&workspace, cx);
+        return;
+    }
+    let codex = workspace.read(cx).codex().clone();
     if matches!(
         command,
         Command::CloseChatGpt | Command::OpenConfigDirectory
     ) {
-        owner.update(cx, |owner, cx| match command {
-            Command::CloseChatGpt => owner.close_chatgpt_from_tray(cx),
-            Command::OpenConfigDirectory => owner.open_config_directory(cx),
+        codex.update(cx, |codex, cx| match command {
+            Command::CloseChatGpt => codex.close_chatgpt_from_tray(cx),
+            Command::OpenConfigDirectory => codex.open_config_directory(cx),
             _ => unreachable!(),
         });
         return;
     }
-    if matches!(command, Command::Settings) {
-        owner.update(cx, |owner, cx| owner.show_settings(cx));
-        return;
-    }
     if let Command::SwitchTheme(id) = command {
-        owner.update(cx, |owner, cx| owner.select_theme_from_tray(id, cx));
+        if !workspace.read(cx).any_operation_pending(cx) {
+            codex.update(cx, |codex, cx| codex.select_theme_from_tray(id, cx));
+        }
         return;
     }
     if let Command::SwitchMedia(mode, path) = command {
-        owner.update(cx, |owner, cx| {
-            owner.switch_media_from_tray(mode, &path, cx)
-        });
+        if !workspace.read(cx).any_operation_pending(cx) {
+            codex.update(cx, |codex, cx| {
+                codex.switch_media_from_tray(mode, &path, cx)
+            });
+        }
         return;
     }
     if matches!(command, Command::RestartChatGpt | Command::SwitchProfile(_)) {
+        if workspace.read(cx).any_operation_pending(cx) {
+            return;
+        }
         let origin = main_window_handle(cx).filter(|handle| {
             cx.update_window(*handle, |_, window, _| window.is_visible())
                 .unwrap_or(false)
         });
-        owner.update(cx, |owner, cx| match command {
-            Command::RestartChatGpt => owner.request_desktop_action_at(
+        codex.update(cx, |codex, cx| match command {
+            Command::RestartChatGpt => codex.request_desktop_action_at(
                 crate::codex::desktop::DesktopApp::ChatGpt,
                 crate::codex::desktop::AppAction::Restart,
                 origin,
                 cx,
             ),
-            Command::SwitchProfile(name) => owner.confirm_switch_at(name, None, origin, cx),
+            Command::SwitchProfile(name) => codex.confirm_switch_at(name, None, origin, cx),
             _ => unreachable!(),
         });
         return;
     }
     if matches!(command, Command::Quit)
-        && !owner.read(cx).operation_pending()
-        && !owner.read(cx).exit_needs_confirmation(cx)
+        && !workspace.read(cx).any_operation_pending(cx)
+        && !workspace.read(cx).exit_needs_confirmation(cx)
     {
-        owner.update(cx, |owner, cx| owner.shutdown_and_quit(cx));
+        Workspace::shutdown_and_quit(&workspace, cx);
         return;
     }
     let Some(handle) = show_main(cx) else {
         return;
     };
-    let _ = cx.update_window(handle, |_, window, cx| {
-        owner.update(cx, |owner, cx| match command {
-            Command::Show => {}
-            Command::Settings => owner.show_settings(cx),
-            Command::RestartChatGpt
-            | Command::SwitchProfile(_)
-            | Command::SwitchTheme(_)
-            | Command::SwitchMedia(..)
-            | Command::ToggleGlobalMute => {
-                unreachable!()
-            }
-            Command::CloseChatGpt | Command::OpenConfigDirectory => {
-                unreachable!()
-            }
-            Command::Quit => owner.request_exit(window, cx),
-        });
+    let _ = cx.update_window(handle, |_, window, cx| match command {
+        Command::Show => {}
+        Command::Quit => Workspace::request_exit(&workspace, window, cx),
+        Command::Settings
+        | Command::RestartChatGpt
+        | Command::SwitchProfile(_)
+        | Command::SwitchTheme(_)
+        | Command::SwitchMedia(..)
+        | Command::ToggleGlobalMute
+        | Command::CloseChatGpt
+        | Command::OpenConfigDirectory => {
+            unreachable!()
+        }
     });
 }
 
@@ -340,9 +350,10 @@ struct TrayTheme {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn tray_themes(cx: &App) -> Vec<TrayTheme> {
-    let owner = cx.global::<AppShell>().owner.read(cx);
-    let snapshot = owner.theme_snapshot();
-    let enabled = !owner.operation_pending();
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let codex = workspace.codex().read(cx);
+    let snapshot = codex.theme_snapshot();
+    let enabled = !workspace.any_operation_pending(cx);
     let mut themes = vec![TrayTheme {
         id: None,
         name: crate::tr!("shell.theme_off").into(),
@@ -424,12 +435,13 @@ fn media_choices(
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn tray_media(cx: &App) -> [Vec<TrayTheme>; 3] {
-    let owner = cx.global::<AppShell>().owner.read(cx);
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let codex = workspace.codex().read(cx);
     media_choices(
-        owner.media_snapshot(),
-        owner.theme_snapshot(),
-        owner.can_switch_media(),
-        owner.media_library_message(),
+        codex.media_snapshot(),
+        codex.theme_snapshot(),
+        codex.can_switch_media() && !workspace.any_operation_pending(cx),
+        codex.media_library_message(),
     )
 }
 
@@ -476,15 +488,17 @@ struct TrayProfile {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn tray_profiles(cx: &App) -> Vec<TrayProfile> {
-    let owner = cx.global::<AppShell>().owner.read(cx);
-    let mut profiles: Vec<_> = owner
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
+    let codex = workspace.codex().read(cx);
+    let busy = workspace.any_operation_pending(cx);
+    let mut profiles: Vec<_> = codex
         .profiles()
         .iter()
         .map(|profile| TrayProfile {
             key: profile.key.clone(),
             name: profile.name.clone(),
             current: profile.is_current,
-            enabled: owner.can_switch_profile(&profile.key),
+            enabled: !busy && codex.can_switch_profile(&profile.key),
         })
         .collect();
     profiles.sort_by(|a, b| {
@@ -505,10 +519,10 @@ struct TrayAudio {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn tray_audio(cx: &App) -> TrayAudio {
-    let owner = cx.global::<AppShell>().owner.read(cx);
+    let workspace = cx.global::<AppShell>().workspace.read(cx);
     TrayAudio {
-        muted: owner.theme_snapshot().global_muted,
-        enabled: owner.can_toggle_global_mute(),
+        muted: workspace.global_muted(cx),
+        enabled: workspace.can_toggle_global_mute(cx),
     }
 }
 
@@ -675,9 +689,15 @@ fn install_tray(cx: &mut App) {
             cx.global_mut::<AppShell>().tray_themes = themes;
             cx.global_mut::<AppShell>().tray_media = media;
             cx.global_mut::<AppShell>().tray_audio = audio;
-            let owner = cx.global::<AppShell>().owner.clone();
-            let observer = cx.observe(&owner, |_, cx| refresh_tray_menu(cx));
-            cx.global_mut::<AppShell>()._tray_observer = Some(observer);
+            let (codex, antigravity) = {
+                let workspace = cx.global::<AppShell>().workspace.read(cx);
+                (workspace.codex().clone(), workspace.antigravity().clone())
+            };
+            let observers = vec![
+                cx.observe(&codex, |_, cx| refresh_tray_menu(cx)),
+                cx.observe(&antigravity, |_, cx| refresh_tray_menu(cx)),
+            ];
+            cx.global_mut::<AppShell>()._tray_observers = observers;
             let (sender, receiver) = async_channel::unbounded();
             let click_sender = sender.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -724,13 +744,12 @@ fn install_tray(cx: &mut App) {
             .detach();
         }
         Err(error) => {
-            let owner = cx.global::<AppShell>().owner.clone();
-            owner.update(cx, |owner, cx| {
-                owner.report_shell_error(
-                    crate::tr!("shell.the_tray_could_not_be_initialized_closing_the_main"; error = format!("{:#}", error)),
-                    cx,
-                )
-            });
+            let workspace = cx.global::<AppShell>().workspace.clone();
+            Workspace::report_shell_error(
+                &workspace,
+                crate::tr!("shell.the_tray_could_not_be_initialized_closing_the_main"; error = format!("{:#}", error)),
+                cx,
+            );
             let handle = cx.global::<AppShell>().main_window;
             let visible = cx
                 .update_window(handle, |_, window, _| window.is_visible())
@@ -752,8 +771,8 @@ mod tests {
         tray_menu,
     };
     use crate::{
+        codex::themes::ThemeSnapshot,
         media_library::{MediaEntry, MediaMode, MediaSnapshot},
-        themes::ThemeSnapshot,
     };
     use std::path::PathBuf;
     use tray_icon::menu::MenuItemKind;

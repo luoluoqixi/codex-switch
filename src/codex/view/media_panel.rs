@@ -265,7 +265,7 @@ impl Switcher {
         self.theme_ui.media.hovered_workshop_preview = None;
     }
 
-    pub(super) fn thumbnail_cache_cleared(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn thumbnail_cache_cleared(&mut self, cx: &mut Context<Self>) {
         for entry in &mut self.themes.themes {
             if let Some(preview) = &mut entry.preview {
                 preview.refresh_revision();

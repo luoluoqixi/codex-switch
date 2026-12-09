@@ -200,10 +200,10 @@ mod readme_capture;
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
+    use crate::codex::profile_store::{Profile, Snapshot, Store};
     use crate::codex::themes::{ThemeService, ThemeSnapshot};
     use crate::codex::view::theme_list::ThemePanel;
     use crate::codex::view::{MainPanel, ProfileOrder, Switcher};
-    use crate::persistence::store::{Profile, Snapshot, Store};
     use gpui_kit::{
         AppContext, Bounds, UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
     };
@@ -290,17 +290,17 @@ mod tests {
                                     time: "2026-12-05 00:00".into(),
                                     latest_stamp: Some(i as u128),
                                     version_count: 3,
-                                    summary: crate::persistence::store::Summary {
+                                    summary: crate::codex::profile_store::Summary {
                                         provider: "OpenAI".into(),
                                         model: "gpt-5".into(),
                                     },
                                     problem: None,
                                     is_current: i == 0,
                                     is_dirty: false,
-                                    versions: (0..3).map(|version| crate::persistence::store::BackupVersion {
+                                    versions: (0..3).map(|version| crate::codex::profile_store::BackupVersion {
                                         id: (3 - version).to_string(),
                                         time: format!("2026-12-05 0{version}:00"),
-                                        summary: crate::persistence::store::Summary {
+                                        summary: crate::codex::profile_store::Summary {
                                             provider: "OpenAI".into(),
                                             model: "gpt-5".into(),
                                         },
@@ -319,14 +319,14 @@ mod tests {
                                 store: Store::new(root.clone()),
                                 snapshot: Snapshot {
                                     profiles,
-                                    settings: crate::persistence::store::Settings {
+                                    settings: crate::persistence::settings::Settings {
                                         max_versions: if std::env::var("CODEX_SWITCH_PREVIEW_SETTINGS_INVALID").is_ok() { 0 } else { 10 },
                                         ..Default::default()
                                     },
                                     current_name: names[0].into(),
                                     has_config: true,
                                     has_auth: true,
-                                    current: crate::persistence::store::Summary {
+                                    current: crate::codex::profile_store::Summary {
                                         provider: "OpenAI".into(),
                                         model: "gpt-5".into(),
                                     },
@@ -424,12 +424,15 @@ mod tests {
                     // This never starts the app monitor or theme injection worker.
                     if let Ok(kind) = std::env::var("CODEX_SWITCH_PREVIEW_MODAL") {
                         if kind == "check" {
-                            super::super::auxiliary_window::tests::verify_native_lifecycle(owner, handle, 0, cx);
+                            super::super::auxiliary_window::tests::verify_native_lifecycle(workspace, handle, 0, cx);
+                            return;
+                        }
+                        if kind == "settings" {
+                            crate::app::settings_window::open_at(workspace, Some(handle), cx);
                             return;
                         }
                         use super::super::auxiliary_window::{WindowKind, open_auxiliary_window_at};
                         let kind = match kind.as_str() {
-                            "settings" => WindowKind::Settings,
                             "history" => WindowKind::Versions(if english { "Personal" } else { "个人配置" }.into()),
                             "backup" => WindowKind::NewBackup,
                             "editor" => WindowKind::Editor,

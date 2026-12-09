@@ -1,8 +1,9 @@
 //! Exercises production views with isolated theme state and the headless GPUI platform.
-use super::{MainPanel, Switcher, ThemeService, WindowKind, auxiliary_window::AuxiliaryWindow};
-use crate::app::{window::window_state, workspace::Workspace};
+use super::{MainPanel, Switcher, ThemeService};
+use crate::app::{settings_window::SettingsWindow, window::window_state, workspace::Workspace};
+use crate::codex::profile_store::Store;
 use crate::media_library::{MediaEntry, MediaMode, theme_catalog};
-use crate::persistence::store::{Settings, Store};
+use crate::persistence::settings::Settings;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Bounds, Entity, Pixels, Size, TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -155,18 +156,8 @@ fn settings_about_tab_shows_version_links_and_update_action(cx: &mut TestAppCont
     let fixture = tempfile::tempdir().unwrap();
     let (_, workspace) = open_workspace(cx, fixture.path());
     let handle = cx.update(|cx| {
-        let codex = workspace.read(cx).codex().clone();
         gpui_kit::open_window(options(size(px(600.), px(520.))), cx, |window, cx| {
-            cx.new(|cx| {
-                AuxiliaryWindow::new(
-                    codex,
-                    WindowKind::Settings,
-                    None,
-                    Settings::default(),
-                    window,
-                    cx,
-                )
-            })
+            cx.new(|cx| SettingsWindow::new(workspace.clone(), Settings::default(), window, cx))
         })
         .unwrap()
         .0
@@ -238,4 +229,46 @@ fn sidebar_mute_reflects_bootstrap_and_persisted_changes(cx: &mut TestAppContext
         })
         .unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn antigravity_pending_operation_locks_workspace_controls_and_receives_shell_errors(
+    cx: &mut TestAppContext,
+) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, workspace) = open_workspace(cx, fixture.path());
+    let antigravity = cx.read(|cx| workspace.read(cx).antigravity().clone());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("Antigravity", cx);
+        assert!(window.find("antigravity-panel").visible());
+        assert_ne!(window.find("Codex").disabled(), Some(true));
+        assert_ne!(window.find("workspace-settings").disabled(), Some(true));
+        assert_ne!(window.find("wallpaper-mute").disabled(), Some(true));
+
+        antigravity.update(cx, |panel, cx| {
+            panel.set_operation_pending_for_test(true, cx);
+        });
+        window.render_frame(cx);
+        assert!(workspace.read(cx).any_operation_pending(cx));
+        assert_eq!(window.find("Codex").disabled(), Some(true));
+        assert_eq!(window.find("Antigravity").disabled(), Some(true));
+        assert_eq!(window.find("workspace-settings").disabled(), Some(true));
+        assert_eq!(window.find("wallpaper-mute").disabled(), Some(true));
+
+        Workspace::report_shell_error(&workspace, "shell failure".into(), cx);
+        window.render_frame(cx);
+        assert!(window.find("antigravity-shell-error").visible());
+
+        antigravity.update(cx, |panel, cx| {
+            panel.set_operation_pending_for_test(false, cx);
+        });
+        window.render_frame(cx);
+        assert!(!workspace.read(cx).any_operation_pending(cx));
+        assert_ne!(window.find("Codex").disabled(), Some(true));
+        assert_ne!(window.find("workspace-settings").disabled(), Some(true));
+        assert_ne!(window.find("wallpaper-mute").disabled(), Some(true));
+    })
+    .unwrap();
 }

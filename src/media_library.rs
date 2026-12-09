@@ -4,6 +4,7 @@ pub(crate) mod import;
 pub(crate) mod library_order;
 pub(crate) mod paths;
 mod preview;
+pub(crate) mod quality;
 pub(crate) mod tabs;
 pub(crate) mod theme_catalog;
 pub(crate) mod theme_items;

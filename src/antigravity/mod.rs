@@ -1,3 +1,3 @@
 mod view;
 
-pub(crate) use view::panel;
+pub(crate) use view::AntigravityPanel;

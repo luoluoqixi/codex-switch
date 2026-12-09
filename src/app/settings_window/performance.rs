@@ -1,20 +1,15 @@
 use super::*;
-use crate::codex::themes::{SceneAntialiasing, SceneDetail, WallpaperQuality};
+use crate::media_library::quality::{SceneAntialiasing, SceneDetail, WallpaperQuality};
 
-impl AuxiliaryWindow {
-    pub(super) fn render_performance_settings(
-        &self,
-        form: &SettingsForm,
-        busy: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+impl SettingsWindow {
+    pub(super) fn render_performance_settings(&self, busy: bool, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .gap_4()
             .children(
                 cfg!(any(windows, target_os = "macos"))
-                    .then(|| rendering_settings(form.wallpaper_performance, busy, cx)),
+                    .then(|| rendering_settings(self.wallpaper_performance, busy, cx)),
             )
             .child(
                 div()
@@ -30,26 +25,22 @@ impl AuxiliaryWindow {
                     .child(
                         Checkbox::new("wallpaper-preview-hover-only")
                             .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
-                            .checked(form.wallpaper_preview_hover_only)
+                            .checked(self.wallpaper_preview_hover_only)
                             .disabled(busy)
                             .on_change(cx.listener(|this, checked, _, cx| {
-                                if let WindowContent::Settings(form) = &mut this.content {
-                                    form.wallpaper_preview_hover_only = *checked;
-                                    this.error.clear();
-                                    cx.notify();
-                                }
+                                this.wallpaper_preview_hover_only = *checked;
+                                this.error.clear();
+                                cx.notify();
                             })),
                     )
                     .child(
                         Switch::new("pause-wallpaper-in-background")
                             .label(crate::tr!("settings_window.pause_wallpaper_in_background"))
-                            .checked(!form.background_playback)
+                            .checked(!self.background_playback)
                             .disabled(busy)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                if let WindowContent::Settings(form) = &mut this.content {
-                                    form.background_playback = !*checked;
-                                    cx.notify();
-                                }
+                                this.background_playback = !*checked;
+                                cx.notify();
                             })),
                     )
                     .child(
@@ -67,7 +58,7 @@ impl AuxiliaryWindow {
 fn rendering_settings(
     performance: WallpaperPerformance,
     busy: bool,
-    cx: &Context<AuxiliaryWindow>,
+    cx: &Context<SettingsWindow>,
 ) -> Div {
     let details =
         || follow_quality(SceneDetail::ALL.map(|detail| (detail, detail_label(detail).into())));
@@ -216,7 +207,7 @@ fn picker<T: Copy + Eq + 'static>(
     options: impl IntoIterator<Item = (T, SharedString)>,
     set: fn(&mut WallpaperPerformance, T),
     busy: bool,
-    cx: &Context<AuxiliaryWindow>,
+    cx: &Context<SettingsWindow>,
 ) -> Div {
     let options: Vec<_> = options.into_iter().collect();
     let value_label = options
@@ -250,10 +241,8 @@ fn picker<T: Copy + Eq + 'static>(
                                 .checked(value == selected)
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |this, cx| {
-                                        if !this.owner.read(cx).operation_pending()
-                                            && let WindowContent::Settings(form) = &mut this.content
-                                        {
-                                            set(&mut form.wallpaper_performance, value);
+                                        if !this.operation_pending(cx) {
+                                            set(&mut this.wallpaper_performance, value);
                                             this.error.clear();
                                             cx.notify();
                                         }

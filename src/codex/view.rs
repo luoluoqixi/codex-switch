@@ -7,7 +7,6 @@ mod media_panel;
 mod new_backup_window;
 #[cfg(any(windows, target_os = "macos"))]
 mod preview_window;
-mod settings_window;
 mod theme_controls;
 mod theme_editor;
 mod theme_list;
@@ -18,9 +17,10 @@ mod video_playback;
 mod workspace_tests;
 
 use crate::codex::desktop::{self, AppAction, AppStatus, DesktopApp};
+use crate::codex::profile_store::{Profile, Snapshot, Store};
 use crate::codex::themes::{ComposerTransparency, ThemeService, ThemeSnapshot};
 use crate::media_library::LiveWallpaperKind;
-use crate::persistence::store::{Profile, Settings, Snapshot, StartupPage as MainPanel, Store};
+use crate::persistence::settings::{Settings, StartupPage as MainPanel};
 use auxiliary_window::WindowKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -64,7 +64,6 @@ actions!(
         EditSelectedTheme,
         SaveTheme,
         SaveConfigFile,
-        SaveSettings,
         CloseAuxiliary
     ]
 );
@@ -114,15 +113,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("escape", CloseAuxiliary, Some("ThemeEditor")),
         KeyBinding::new("escape", CloseAuxiliary, Some("AuxiliaryWindow")),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            },
-            SaveSettings,
-            Some("SettingsWindow"),
-        ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-s"
@@ -202,12 +192,12 @@ impl ProfileOrder {
     }
 }
 
-struct OperationFinished {
-    origin: Option<AnyWindowHandle>,
-    success: bool,
-    close_window: bool,
-    message: String,
-    saved_config: Option<String>,
+pub(crate) struct OperationFinished {
+    pub(crate) origin: Option<AnyWindowHandle>,
+    pub(crate) success: bool,
+    pub(crate) close_window: bool,
+    pub(crate) message: String,
+    pub(crate) saved_config: Option<String>,
 }
 
 impl EventEmitter<OperationFinished> for Switcher {}
@@ -278,10 +268,27 @@ impl Switcher {
         &self.snapshot.profiles
     }
 
-    pub(crate) fn show_settings(&mut self, cx: &mut Context<Self>) {
-        if self.settings_available() {
-            self.show_auxiliary_window(WindowKind::Settings, None, cx);
-        }
+    pub(crate) fn current_settings(&self) -> Settings {
+        self.snapshot.settings.clone()
+    }
+
+    pub(crate) fn save_settings(
+        &mut self,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.run(Operation::Settings(settings), window, cx);
+        self.message.clone()
+    }
+
+    pub(crate) fn set_prompt_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.prompt_open = open;
+        cx.notify();
+    }
+
+    pub(crate) fn is_checking_updates(&self) -> bool {
+        self.updates.is_checking()
     }
 
     pub(crate) fn settings_available(&self) -> bool {

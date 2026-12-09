@@ -508,7 +508,7 @@ fn browser_storage_cannot_appear_as_a_configuration_backup() {
     let browser = browser_directory(&temp.path().join("backups/theme-state.json"));
     fs::create_dir_all(browser.join("123")).unwrap();
     fs::write(browser.join("Local State"), "browser storage").unwrap();
-    let store = crate::persistence::store::Store::new(temp.path().to_path_buf());
+    let store = crate::codex::profile_store::Store::new(temp.path().to_path_buf());
     assert!(store.load().unwrap().profiles.is_empty());
 }
 

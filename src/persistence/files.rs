@@ -17,7 +17,7 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-pub(super) fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let parent = path
         .parent()
         .context(crate::tr!("store.invalid_file_path"))?;

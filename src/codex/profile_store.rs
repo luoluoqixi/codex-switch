@@ -1,7 +1,9 @@
-//! Named configuration folders with timestamped, immutable backup versions.
-use super::{
+//! Named Codex configuration folders with timestamped, immutable backup versions.
+pub(crate) use crate::persistence::settings::{Settings, StartupPage};
+use crate::persistence::{
     files::{read_optional, replace_all, stage},
     paths::application_directory,
+    settings as settings_persistence,
 };
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, Utc};
@@ -11,7 +13,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 type ActiveFiles = [Option<Vec<u8>>; 2];
@@ -43,156 +45,6 @@ pub(crate) struct BackupVersion {
     pub summary: Summary,
     pub problem: Option<String>,
     pub is_current: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum StartupPage {
-    #[default]
-    Profiles,
-    Themes,
-}
-
-impl StartupPage {
-    fn from_code(code: &str) -> Self {
-        match code {
-            "themes" => Self::Themes,
-            _ => Self::Profiles,
-        }
-    }
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::Profiles => "profiles",
-            Self::Themes => "themes",
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct Settings {
-    pub language: crate::app::i18n::Language,
-    pub appearance: crate::app::appearance::Appearance,
-    pub animation_effects: crate::app::animation::AnimationEffects,
-    pub video_progress_interval: Duration,
-    pub background_playback: bool,
-    pub wallpaper_performance: crate::codex::themes::WallpaperPerformance,
-    pub startup_page: StartupPage,
-    pub max_versions: usize,
-    pub chatgpt_app_path: String,
-    pub theme_directory: String,
-    pub theme_image_directory: String,
-    pub theme_video_directory: String,
-    pub wallpaper_engine_directory: String,
-    pub wallpaper_engine_app_path: String,
-    pub wallpaper_preview_hover_only: bool,
-    pub launch_at_login: bool,
-    pub launch_hidden_to_tray: bool,
-    pub exit_on_close: bool,
-    pub auto_check_updates: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            language: crate::app::i18n::Language::detect(),
-            appearance: crate::app::appearance::Appearance::default(),
-            animation_effects: crate::app::animation::AnimationEffects::default(),
-            video_progress_interval: Self::DEFAULT_VIDEO_PROGRESS_INTERVAL,
-            background_playback: true,
-            wallpaper_performance: Default::default(),
-            startup_page: StartupPage::default(),
-            max_versions: 10,
-            chatgpt_app_path: String::new(),
-            theme_directory: String::new(),
-            theme_image_directory: String::new(),
-            theme_video_directory: String::new(),
-            wallpaper_engine_directory: String::new(),
-            wallpaper_engine_app_path: String::new(),
-            wallpaper_preview_hover_only: false,
-            launch_at_login: false,
-            launch_hidden_to_tray: false,
-            exit_on_close: false,
-            auto_check_updates: true,
-        }
-    }
-}
-
-impl Settings {
-    const DEFAULT_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
-    const MIN_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
-
-    pub(crate) fn parse_video_progress_interval(seconds: f64) -> Option<Duration> {
-        if seconds < Self::MIN_VIDEO_PROGRESS_INTERVAL.as_secs_f64() {
-            return None;
-        }
-        Duration::try_from_secs_f64(seconds).ok()
-    }
-
-    pub fn app_paths(&self) -> [String; 1] {
-        [self.chatgpt_app_path.clone()]
-    }
-
-    fn update_json(&self, value: &mut Value) -> Result<()> {
-        anyhow::ensure!(
-            self.video_progress_interval >= Self::MIN_VIDEO_PROGRESS_INTERVAL,
-            crate::tr!("settings_window.video_progress_interval_invalid")
-        );
-        let object = value
-            .as_object_mut()
-            .context(crate::tr!("store.invalid_global_settings_format"))?;
-        object.remove("codexAppPath");
-        object.insert("maxVersions".into(), json!(self.max_versions));
-        object.insert("language".into(), json!(self.language.code()));
-        object.insert("appearance".into(), json!(self.appearance.code()));
-        object.insert(
-            "animationEffects".into(),
-            json!(self.animation_effects.code()),
-        );
-        object.insert("startupPage".into(), json!(self.startup_page.code()));
-        object.insert("backgroundPlayback".into(), json!(self.background_playback));
-        object.insert(
-            "wallpaperQuality".into(),
-            json!(self.wallpaper_performance.quality.code()),
-        );
-        object.insert(
-            "wallpaperPerformance".into(),
-            self.wallpaper_performance.overrides_json(),
-        );
-        object.insert(
-            "videoProgressIntervalSeconds".into(),
-            json!(self.video_progress_interval.as_secs_f64()),
-        );
-        object.insert("chatgptAppPath".into(), json!(self.chatgpt_app_path));
-        object.insert("themeDirectory".into(), json!(self.theme_directory));
-        object.insert(
-            "themeImageDirectory".into(),
-            json!(self.theme_image_directory),
-        );
-        object.insert(
-            "themeVideoDirectory".into(),
-            json!(self.theme_video_directory),
-        );
-        object.insert(
-            "wallpaperEngineDirectory".into(),
-            json!(self.wallpaper_engine_directory),
-        );
-        object.insert(
-            "wallpaperEngineAppPath".into(),
-            json!(self.wallpaper_engine_app_path),
-        );
-        object.insert(
-            "wallpaperPreviewHoverOnly".into(),
-            json!(self.wallpaper_preview_hover_only),
-        );
-        object.insert("launchAtLogin".into(), json!(self.launch_at_login));
-        object.insert(
-            "launchHiddenToTray".into(),
-            json!(self.launch_hidden_to_tray),
-        );
-        object.insert("exitOnClose".into(), json!(self.exit_on_close));
-        object.insert("autoCheckUpdates".into(), json!(self.auto_check_updates));
-        Ok(())
-    }
 }
 
 #[derive(Default)]
@@ -687,6 +539,10 @@ impl Store {
         )
     }
 
+    fn settings_path(&self) -> PathBuf {
+        self.backups().join("settings.json")
+    }
+
     pub(crate) fn initialize_language(&self) -> Result<crate::app::i18n::Language> {
         self.initialize_language_with(crate::app::i18n::Language::detect())
     }
@@ -696,90 +552,11 @@ impl Store {
         detected: crate::app::i18n::Language,
     ) -> Result<crate::app::i18n::Language> {
         let _lock = self.lock()?;
-        let path = self.backups().join("settings.json");
-        let mut value = read_optional(&path)?
-            .map(|bytes| serde_json::from_slice::<Value>(&bytes))
-            .transpose()
-            .context(crate::tr!("store.invalid_global_settings_format"))?
-            .unwrap_or_else(|| json!({"maxVersions": 10}));
-        anyhow::ensure!(
-            value.is_object(),
-            crate::tr!("store.invalid_global_settings_format")
-        );
-        if let Some(language) = value["language"]
-            .as_str()
-            .and_then(crate::app::i18n::Language::from_code)
-        {
-            return Ok(language);
-        }
-        // Migrate only the language preference. Startup must not register login
-        // items, prune backups, or replace any other existing setting.
-        value["language"] = json!(detected.code());
-        replace_all(vec![(path, serde_json::to_vec_pretty(&value)?)], |_| Ok(()))?;
-        Ok(detected)
+        settings_persistence::initialize_language(&self.settings_path(), detected)
     }
 
     fn settings(&self) -> Result<Settings> {
-        let Some(bytes) = read_optional(&self.backups().join("settings.json"))? else {
-            return Ok(Settings::default());
-        };
-        let value: Value = serde_json::from_slice(&bytes)
-            .context(crate::tr!("store.invalid_global_settings_format"))?;
-        let count = value["maxVersions"]
-            .as_u64()
-            .context(crate::tr!("store.invalid_backup_retention_limit"))?;
-        anyhow::ensure!(
-            (1..=1000).contains(&count),
-            crate::tr!("store.the_backup_retention_limit_must_be_between_1_and")
-        );
-        Ok(Settings {
-            language: value["language"]
-                .as_str()
-                .and_then(crate::app::i18n::Language::from_code)
-                .unwrap_or_else(crate::app::i18n::Language::detect),
-            appearance: crate::app::appearance::Appearance::from_code(
-                value["appearance"].as_str().unwrap_or_default(),
-            ),
-            animation_effects: crate::app::animation::AnimationEffects::from_code(
-                value["animationEffects"].as_str().unwrap_or_default(),
-            ),
-            startup_page: StartupPage::from_code(value["startupPage"].as_str().unwrap_or_default()),
-            video_progress_interval: value["videoProgressIntervalSeconds"]
-                .as_f64()
-                .and_then(Settings::parse_video_progress_interval)
-                .unwrap_or(Settings::DEFAULT_VIDEO_PROGRESS_INTERVAL),
-            background_playback: value["backgroundPlayback"].as_bool().unwrap_or(true),
-            wallpaper_performance: crate::codex::themes::WallpaperPerformance::from_json(
-                &value["wallpaperQuality"],
-                &value["wallpaperPerformance"],
-            ),
-            max_versions: count as usize,
-            chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
-            theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
-            theme_image_directory: value["themeImageDirectory"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
-            theme_video_directory: value["themeVideoDirectory"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
-            wallpaper_engine_directory: value["wallpaperEngineDirectory"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
-            wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"]
-                .as_bool()
-                .unwrap_or(false),
-            wallpaper_engine_app_path: value["wallpaperEngineAppPath"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
-            launch_at_login: value["launchAtLogin"].as_bool().unwrap_or(false),
-            launch_hidden_to_tray: value["launchHiddenToTray"].as_bool().unwrap_or(false),
-            exit_on_close: value["exitOnClose"].as_bool().unwrap_or(false),
-            auto_check_updates: value["autoCheckUpdates"].as_bool().unwrap_or(true),
-        })
+        settings_persistence::read(&self.settings_path())
     }
 
     pub(crate) fn start_hidden_to_tray(&self, launched_at_login: bool) -> Result<bool> {
@@ -800,17 +577,7 @@ impl Store {
 
     pub(crate) fn save_startup_page(&self, page: StartupPage) -> Result<()> {
         let _lock = self.lock()?;
-        let path = self.backups().join("settings.json");
-        let mut value = read_optional(&path)?
-            .map(|bytes| serde_json::from_slice::<Value>(&bytes))
-            .transpose()
-            .context(crate::tr!("store.invalid_global_settings_format"))?
-            .unwrap_or_else(|| json!({}));
-        let object = value
-            .as_object_mut()
-            .context(crate::tr!("store.invalid_global_settings_format"))?;
-        object.insert("startupPage".into(), json!(page.code()));
-        replace_all(vec![(path, serde_json::to_vec_pretty(&value)?)], |_| Ok(()))
+        settings_persistence::save_startup_page(&self.settings_path(), page)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<String> {
@@ -821,32 +588,7 @@ impl Store {
         crate::codex::desktop::validate_paths(&settings.app_paths())?;
         crate::media_library::wallpaper_app::validate_path(&settings.wallpaper_engine_app_path)?;
         let _lock = self.lock()?;
-        // Keep unknown keys so future global settings can evolve independently.
-        let path = self.backups().join("settings.json");
-        let mut value = read_optional(&path)?
-            .map(|bytes| serde_json::from_slice::<Value>(&bytes))
-            .transpose()
-            .context(crate::tr!("store.invalid_global_settings_format"))?
-            .unwrap_or_else(|| json!({}));
-        settings.update_json(&mut value)?;
-        let bytes = serde_json::to_vec_pretty(&value)?;
-        let startup = crate::app::startup::apply(settings.launch_at_login, self.root())?;
-        if let Err(error) = replace_all(vec![(path, bytes)], |_| Ok(())) {
-            let Some(startup) = startup else {
-                return Err(error);
-            };
-            if let Err(rollback) = startup.rollback() {
-                bail!(
-                    crate::tr!("store.could_not_save_settings_could_not_restore_startup_settings"; error = format!("{:#}", error), rollback = format!("{:#}", rollback))
-                );
-            }
-            return Err(error).context(crate::tr!(
-                "store.settings_were_not_saved_startup_settings_were_restored"
-            ));
-        }
-        // Apply only after persistence succeeds, including when backup pruning
-        // subsequently fails. Later errors and the refreshed snapshot use it.
-        crate::app::i18n::set_language(settings.language);
+        settings_persistence::save(&self.settings_path(), self.root(), settings)?;
         for name in self.groups()?.keys() {
             self.prune_versions(name, settings.max_versions)
                 .context(crate::tr!(
@@ -1131,6 +873,7 @@ fn display_time(ms: u128) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn fixture() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
@@ -1500,7 +1243,7 @@ mod tests {
 
     #[test]
     fn wallpaper_performance_defaults_to_balanced_and_survives_reopening() {
-        use crate::codex::themes::{
+        use crate::media_library::quality::{
             SceneAntialiasing, SceneDetail, WallpaperPerformance, WallpaperQuality,
         };
         let (_directory, store) = fixture();

@@ -117,7 +117,7 @@ impl WallpaperPerformance {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
-    pub(super) fn capture(self, kind: crate::media_library::LiveWallpaperKind) -> CaptureQuality {
+    pub(crate) fn capture(self, kind: crate::media_library::LiveWallpaperKind) -> CaptureQuality {
         let (width, height, fps, jpeg, detail, video_percent) = match self.quality {
             WallpaperQuality::Low => (960, 540, 20, 60, SceneDetail::Low, 50),
             WallpaperQuality::Balanced => (1280, 720, 30, 75, SceneDetail::High, 0),
@@ -150,7 +150,7 @@ struct SceneQuality {
 
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct CaptureQuality {
+pub(crate) struct CaptureQuality {
     pub width: u32,
     pub height: u32,
     pub fps: u32,

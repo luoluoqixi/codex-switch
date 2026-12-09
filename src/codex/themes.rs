@@ -6,11 +6,13 @@ mod image_import;
 mod image_wallpaper;
 mod payload;
 mod playback;
-mod quality;
 mod video_apply;
 mod video_transfer;
 mod video_wallpaper;
 mod web_wallpaper;
+pub(crate) use crate::media_library::quality::{
+    SceneAntialiasing, WallpaperPerformance, WallpaperQuality,
+};
 use crate::media_library::{
     paths::{compatibility_roots, in_compatibility_root},
     theme_catalog::{self, ThemeEntry},
@@ -18,7 +20,6 @@ use crate::media_library::{
 };
 pub(crate) use editor::{EditorEffects, ThemeDocument};
 pub(crate) use playback::{PlaybackControl, WallpaperPlayback};
-pub(crate) use quality::{SceneAntialiasing, SceneDetail, WallpaperPerformance, WallpaperQuality};
 pub(crate) use video_apply::{Cancelled as VideoApplyCancelled, VideoApply};
 pub(crate) use video_transfer::video_confirmation_threshold;
 pub(crate) use web_wallpaper::live_selection_id;

@@ -3,7 +3,7 @@ use super::{
     preview::{Page, Preview},
     stage_player,
 };
-use crate::codex::themes::quality::CaptureQuality;
+use crate::media_library::quality::CaptureQuality;
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
