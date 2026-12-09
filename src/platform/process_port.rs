@@ -388,7 +388,7 @@ mod platform {
     use std::{collections::HashMap, process::Command};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum BindKind {
+    pub(super) enum BindKind {
         LoopbackV4,
         LoopbackV6,
         WildcardV4,

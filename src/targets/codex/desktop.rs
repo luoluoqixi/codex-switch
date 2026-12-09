@@ -85,7 +85,7 @@ impl AppStatus {
     pub fn has_installation_path(&self) -> bool {
         self.path.is_some() && self.problem.is_none()
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "windows"))]
     pub fn has_debug_endpoint(&self) -> bool {
         self.debug_port.is_some()
     }
