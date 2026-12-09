@@ -41,6 +41,8 @@ pub(crate) struct Settings {
     pub startup_page: StartupPage,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
+    pub antigravity_app_path: String,
+    pub antigravity_use_proxy: bool,
     pub theme_directory: String,
     pub theme_image_directory: String,
     pub theme_video_directory: String,
@@ -65,6 +67,8 @@ impl Default for Settings {
             startup_page: StartupPage::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
+            antigravity_app_path: String::new(),
+            antigravity_use_proxy: false,
             theme_directory: String::new(),
             theme_image_directory: String::new(),
             theme_video_directory: String::new(),
@@ -125,6 +129,11 @@ impl Settings {
             ),
             max_versions: count as usize,
             chatgpt_app_path: value["chatgptAppPath"].as_str().unwrap_or_default().into(),
+            antigravity_app_path: value["antigravityAppPath"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            antigravity_use_proxy: value["antigravityUseProxy"].as_bool().unwrap_or(false),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
             theme_image_directory: value["themeImageDirectory"]
                 .as_str()
@@ -183,6 +192,14 @@ impl Settings {
             json!(self.video_progress_interval.as_secs_f64()),
         );
         object.insert("chatgptAppPath".into(), json!(self.chatgpt_app_path));
+        object.insert(
+            "antigravityAppPath".into(),
+            json!(self.antigravity_app_path),
+        );
+        object.insert(
+            "antigravityUseProxy".into(),
+            json!(self.antigravity_use_proxy),
+        );
         object.insert("themeDirectory".into(), json!(self.theme_directory));
         object.insert(
             "themeImageDirectory".into(),

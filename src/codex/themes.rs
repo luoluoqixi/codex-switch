@@ -71,20 +71,11 @@ fn verify_listener(port: u16) -> Result<()> {
                 "themes.could_not_verify_the_codex_process_identity"
             ))
         })?;
-    #[cfg(target_os = "windows")]
-    {
-        identity::verify_listener(port, expected.as_deref())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = port;
-        drop(expected);
-        Ok(())
-    }
+    identity::verify_listener(port, expected.as_deref())
 }
 
 fn debug_ports() -> Result<Vec<u16>> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let expected = EXECUTABLE
             .get_or_init(|| Mutex::new(None))
@@ -94,11 +85,17 @@ fn debug_ports() -> Result<Vec<u16>> {
                     "themes.could_not_verify_the_codex_process_identity"
                 ))
             })?;
-        identity::listener_ports(expected.as_deref())
+        let discovered = identity::listener_ports(expected.as_deref())?;
+        #[cfg(target_os = "macos")]
+        {
+            if discovered.is_empty() {
+                return Ok(vec![DEBUG_PORT, 9335]);
+            }
+        }
+        Ok(discovered)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        // Keep the existing launcher port and the Dream/Dynamic Skin default.
         Ok(vec![DEBUG_PORT, 9335])
     }
 }
@@ -155,8 +152,12 @@ pub(crate) fn verify_launch_endpoint() -> Result<()> {
     ))
 }
 
+pub(crate) fn debug_port() -> Option<u16> {
+    cdp::discovered_port()
+}
+
 pub(crate) fn has_debug_endpoint() -> bool {
-    cdp::is_available()
+    debug_port().is_some()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -129,10 +129,26 @@ impl Switcher {
                     .items_center()
                     .gap_3()
                     .min_w_0()
-                    .child(self.render_app_status(DesktopApp::ChatGpt, cx))
-                    .child(self.render_app_controls(DesktopApp::ChatGpt, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_3()
+                            .child(self.render_app_status(DesktopApp::ChatGpt, cx))
+                            .child(self.render_app_controls(DesktopApp::ChatGpt, cx)),
+                    )
                     .child(self.render_main_tabs(cx))
-                    .child(self.render_header_actions(cx)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .justify_end()
+                            .child(self.render_header_actions(cx)),
+                    ),
             )
             .children((!self.app_error.is_empty()).then(|| {
                 div()
@@ -187,7 +203,6 @@ impl Switcher {
         TabBar::new("main-panels")
             .pill()
             .large()
-            .mr_auto()
             .flex_shrink_0()
             .selected_index(match self.main_panel {
                 MainPanel::Profiles => 0,
@@ -268,7 +283,6 @@ impl Switcher {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .min_w_32()
             .gap_1()
             .children(actions.iter().copied().map(|action| {
                 let disabled = unavailable
@@ -284,7 +298,7 @@ impl Switcher {
                 // .small()
                 .flex_shrink_0()
                 .when(matches!(action, AppAction::Open), |button| {
-                    button.label(action.label())
+                    button.icon(IconName::Play)
                 })
                 .when(matches!(action, AppAction::Close), |button| {
                     button.icon(IconName::Power)
@@ -300,20 +314,8 @@ impl Switcher {
                     } else {
                         match action {
                             AppAction::Open => crate::tr!("desktop_controls.open_the_desktop_app"; arg0 = app.name()),
-                            AppAction::Close => {
-                                if cfg!(target_os = "windows") {
-                                    crate::tr!("desktop_controls.close_force_stop_the_app_and_its_child_processes"; arg0 = app.name())
-                                } else {
-                                    crate::tr!("desktop_controls.close_quit_all_desktop_app_windows"; arg0 = app.name())
-                                }
-                            }
-                            AppAction::Restart => {
-                                if cfg!(target_os = "windows") {
-                                    crate::tr!("desktop_controls.reopen_force_stop_the_app_and_its_child_processes"; arg0 = app.name())
-                                } else {
-                                    crate::tr!("desktop_controls.reopen_quit_and_relaunch_the_desktop_app"; arg0 = app.name())
-                                }
-                            }
+                            AppAction::Close => crate::tr!("desktop_controls.close_app"; arg0 = app.name()),
+                            AppAction::Restart => crate::tr!("desktop_controls.restart_app_debug"; arg0 = app.name()),
                         }
                     }
                 }))
@@ -350,38 +352,71 @@ impl Switcher {
 
     fn render_app_status(&self, app: DesktopApp, cx: &Context<Self>) -> impl IntoElement {
         let status = self.app_statuses.iter().find(|status| status.app() == app);
-        let running = status.is_some_and(AppStatus::is_running);
         let problem = status.and_then(AppStatus::problem);
-        let label = if problem.is_some() {
-            crate::tr!("desktop_controls.invalid_path")
-        } else if running {
-            crate::tr!("desktop_controls.running")
-        } else if status.is_some_and(AppStatus::is_installed) {
-            crate::tr!("desktop_controls.not_running")
-        } else if status.is_some() {
-            crate::tr!("desktop_controls.not_found")
-        } else if self.checking_apps || !self.loaded {
-            crate::tr!("desktop_controls.checking")
-        } else {
-            crate::tr!("desktop_controls.unknown_status")
+        let (dot_color, label) = match status {
+            None if self.checking_apps || !self.loaded => (
+                cx.theme().muted_foreground,
+                crate::tr!("desktop_controls.checking").to_owned(),
+            ),
+            None => (
+                cx.theme().muted_foreground,
+                crate::tr!("desktop_controls.unknown_status").to_owned(),
+            ),
+            Some(_) if problem.is_some() => (
+                cx.theme().warning,
+                crate::tr!("desktop_controls.invalid_path").to_owned(),
+            ),
+            Some(status) if !status.is_installed() => (
+                cx.theme().muted_foreground,
+                crate::tr!("desktop_controls.not_found").to_owned(),
+            ),
+            Some(status) if status.is_running() => {
+                if let Some(port) = status.debug_port() {
+                    (
+                        cx.theme().success,
+                        crate::tr!(
+                            "desktop_controls.debugging_ready";
+                            label = crate::tr!("desktop_controls.running"),
+                            port = port
+                        ),
+                    )
+                } else {
+                    (
+                        cx.theme().warning,
+                        crate::tr!(
+                            "desktop_controls.debugging";
+                            label = crate::tr!("desktop_controls.running"),
+                            arg1 = crate::tr!("desktop_controls.off")
+                        ),
+                    )
+                }
+            }
+            Some(_) => (
+                cx.theme().muted_foreground,
+                crate::tr!("desktop_controls.not_running").to_owned(),
+            ),
         };
         div()
+            .id("codex-status")
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_2()
             .min_w_0()
-            .text_xs()
-            .truncate()
-            .text_color(if problem.is_some() {
-                cx.theme().warning
-            } else {
-                cx.theme().muted_foreground
-            })
-            .child(if running && problem.is_none() {
-                crate::tr!("desktop_controls.debugging"; arg0 = app.name(), label = label, arg1 = if status.is_some_and(AppStatus::has_debug_endpoint) {
-                        crate::tr!("desktop_controls.on")
-                    } else {
-                        crate::tr!("desktop_controls.off")
-                    })
-            } else {
-                format!("{} · {label}", app.name())
-            })
+            .child(div().size_2().rounded_full().flex_shrink_0().bg(dot_color))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_sm().font_semibold().truncate().child(app.name()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(label),
+                    ),
+            )
     }
 }

@@ -381,6 +381,7 @@ impl Store {
             crate::tr!("store.the_backup_retention_limit_must_be_between_1_and")
         );
         crate::codex::desktop::validate_paths(&settings.app_paths())?;
+        crate::antigravity::app::validate_path(&settings.antigravity_app_path)?;
         crate::media_library::wallpaper_app::validate_path(&settings.wallpaper_engine_app_path)?;
         let _lock = self.repo.lock()?;
         settings_persistence::save(&self.settings_path(), self.root(), settings)?;
@@ -1016,6 +1017,8 @@ mod tests {
                 max_versions: 25,
                 language: crate::app::i18n::Language::English,
                 chatgpt_app_path: "C:/Apps/ChatGPT.exe".into(),
+                antigravity_app_path: "C:/Apps/Antigravity.exe".into(),
+                antigravity_use_proxy: true,
                 theme_directory: "D:/Themes".into(),
                 theme_image_directory: "D:/Pictures".into(),
                 theme_video_directory: "D:/Videos".into(),

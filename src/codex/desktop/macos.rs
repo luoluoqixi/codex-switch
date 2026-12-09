@@ -83,7 +83,7 @@ pub(super) fn inspect(paths: &[String; 1]) -> Result<Vec<AppStatus>> {
                 .context(crate::tr!("macos.incomplete_macos_application_information"))?;
             Ok(AppStatus {
                 app,
-                debug_endpoint: false,
+                debug_port: None,
                 pids: pids(&value["pids"]),
                 path: optional_path(&value["path"]),
                 problem: value["problem"]

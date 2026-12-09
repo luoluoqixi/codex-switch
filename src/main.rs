@@ -5,6 +5,7 @@
 
 mod antigravity;
 mod app;
+mod cdp;
 mod codex;
 mod media_library;
 mod persistence;

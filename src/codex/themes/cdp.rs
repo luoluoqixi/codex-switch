@@ -18,8 +18,12 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 /// A window that has not presented the Codex main surface for this long after
 /// its theme was (re)installed counts as a failed window instead of loading.
 const READINESS_GRACE: Duration = Duration::from_secs(15);
+pub(super) fn discovered_port() -> Option<u16> {
+    discover(None).ok().flatten().map(|(port, _)| port)
+}
+
 pub(super) fn is_available() -> bool {
-    discover(None).is_ok_and(|endpoint| endpoint.is_some())
+    discovered_port().is_some()
 }
 const PROBE: &str = include_str!("../../../assets/dreamskin/probe.js");
 

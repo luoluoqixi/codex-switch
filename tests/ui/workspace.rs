@@ -255,6 +255,19 @@ fn antigravity_pending_operation_locks_workspace_controls_and_receives_shell_err
         window.render_frame(cx);
         window.click("Antigravity", cx);
         assert!(window.find("antigravity-panel").visible());
+        assert!(window.find("antigravity-status").visible());
+        assert!(window.find("refresh-antigravity").visible());
+        assert!(window.find("open-antigravity-installation").visible());
+        assert!(
+            window
+                .find_by_label(crate::tr!("antigravity.tab_language"))
+                .visible()
+        );
+        assert!(
+            window
+                .find_by_label(crate::tr!("antigravity.tab_themes"))
+                .visible()
+        );
         assert_ne!(window.find("Codex").disabled(), Some(true));
         assert_ne!(window.find("workspace-settings").disabled(), Some(true));
         assert_ne!(window.find("wallpaper-mute").disabled(), Some(true));

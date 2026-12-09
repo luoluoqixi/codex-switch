@@ -42,7 +42,8 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn new(codex: Entity<Switcher>, cx: &mut Context<Self>) -> Self {
-        let antigravity = cx.new(AntigravityPanel::new);
+        let codex_weak = codex.downgrade();
+        let antigravity = cx.new(|cx| AntigravityPanel::new(codex_weak, cx));
         let mut codex_controls = Self::codex_control_state(codex.read(cx));
         let codex_observer = cx.observe(&codex, move |_, codex, cx| {
             let next = Self::codex_control_state(codex.read(cx));
@@ -222,6 +223,10 @@ impl Workspace {
             && !window.has_active_dialog(cx)
         {
             self.selected = target;
+            if target == Target::Antigravity {
+                self.antigravity
+                    .update(cx, |panel, cx| panel.refresh_status(cx));
+            }
             self.focus_handle(cx).focus(window, cx);
             cx.notify();
         }

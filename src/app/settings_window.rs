@@ -58,6 +58,7 @@ enum SettingsTab {
 enum SettingsPath {
     ThemeDirectory,
     ChatGptApp,
+    AntigravityApp,
     WallpaperApp,
 }
 
@@ -104,6 +105,8 @@ pub(crate) struct SettingsWindow {
     version_limit: Entity<InputState>,
     video_progress_interval: Entity<InputState>,
     app_path: Entity<InputState>,
+    antigravity_app_path: Entity<InputState>,
+    antigravity_use_proxy: bool,
     theme_directory: Entity<InputState>,
     image_directory: Entity<InputState>,
     video_directory: Entity<InputState>,
@@ -249,6 +252,8 @@ impl SettingsWindow {
         });
         let app_path =
             cx.new(|cx| InputState::new(window, cx).default_value(settings.chatgpt_app_path));
+        let antigravity_app_path =
+            cx.new(|cx| InputState::new(window, cx).default_value(settings.antigravity_app_path));
         let theme_directory =
             cx.new(|cx| InputState::new(window, cx).default_value(settings.theme_directory));
 
@@ -287,6 +292,7 @@ impl SettingsWindow {
         for input in [
             &version_limit,
             &app_path,
+            &antigravity_app_path,
             &theme_directory,
             &image_directory,
             &video_directory,
@@ -327,6 +333,8 @@ impl SettingsWindow {
             version_limit,
             video_progress_interval,
             app_path,
+            antigravity_app_path,
+            antigravity_use_proxy: settings.antigravity_use_proxy,
             theme_directory,
             image_directory,
             video_directory,
@@ -507,6 +515,13 @@ impl SettingsWindow {
                     .trim()
                     .trim_matches('"')
                     .to_string();
+                let antigravity_app_path = self
+                    .antigravity_app_path
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .trim_matches('"')
+                    .to_string();
                 let settings = Settings {
                     language: self.language,
                     appearance: self.appearance,
@@ -546,6 +561,8 @@ impl SettingsWindow {
                         .trim_matches('"')
                         .to_string(),
                     chatgpt_app_path,
+                    antigravity_app_path,
+                    antigravity_use_proxy: self.antigravity_use_proxy,
                     theme_directory: self
                         .theme_directory
                         .read(cx)
@@ -601,6 +618,12 @@ impl SettingsWindow {
                         crate::tr!("settings_window.choose_theme_directory")
                     } else if matches!(target, SettingsPath::WallpaperApp) {
                         crate::tr!("media.choose_wallpaper_app")
+                    } else if matches!(target, SettingsPath::AntigravityApp) {
+                        if cfg!(target_os = "macos") {
+                            crate::tr!("antigravity.choose_app_macos")
+                        } else {
+                            crate::tr!("antigravity.choose_app_windows")
+                        }
                     } else if cfg!(target_os = "macos") {
                         crate::tr!("settings_window.choose_chatgpt_app")
                     } else {
@@ -622,12 +645,18 @@ impl SettingsWindow {
                                         match match target {
                                             SettingsPath::ThemeDirectory => Ok(()),
                                             SettingsPath::ChatGptApp => desktop::validate_paths(std::slice::from_ref(&text)),
+                                            SettingsPath::AntigravityApp => {
+                                                crate::antigravity::app::validate_path(&text)
+                                            }
                                             SettingsPath::WallpaperApp => wallpaper_app::validate_path(&text),
                                         } {
                                             Ok(()) => {
                                                 let input = match target {
                                                     SettingsPath::ThemeDirectory => &child.theme_directory,
                                                     SettingsPath::ChatGptApp => &child.app_path,
+                                                    SettingsPath::AntigravityApp => {
+                                                        &child.antigravity_app_path
+                                                    }
                                                     SettingsPath::WallpaperApp => &child.wallpaper_app_path,
                                                 };
                                                 input.update(cx, |input, cx| {
@@ -1066,6 +1095,63 @@ impl SettingsWindow {
                     } else {
                         crate::tr!("settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe")
                     }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .mt_2()
+                    .child(crate::tr!("antigravity.app_path_optional")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Input::new(&self.antigravity_app_path)
+                            .id("antigravity-app-path")
+                            .flex_1()
+                            .min_w_0()
+                            .aria_label(crate::tr!("antigravity.app_path_placeholder"))
+                            .disabled(busy),
+                    )
+                    .child(
+                        Button::new("choose-antigravity-app")
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(crate::tr!("settings_window.choose"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_settings_path(SettingsPath::AntigravityApp, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if cfg!(target_os = "macos") {
+                        crate::tr!("antigravity.app_path_help_macos")
+                    } else {
+                        crate::tr!("antigravity.app_path_help_windows")
+                    }),
+            )
+            .child(
+                Switch::new("antigravity-use-proxy")
+                    .label(crate::tr!("antigravity.use_proxy_label"))
+                    .checked(self.antigravity_use_proxy)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.antigravity_use_proxy = *checked;
+                        this.error.clear();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::tr!("antigravity.use_proxy_help")),
             )
     }
 

@@ -137,7 +137,7 @@ pub(super) fn inspect(paths: &[String; 1]) -> Result<Vec<AppStatus>> {
                 .context(crate::tr!("windows.incomplete_system_application_information"))?;
             Ok(AppStatus {
                 app,
-                debug_endpoint: false,
+                debug_port: None,
                 pids: pids(&value["pids"]),
                 path: optional_path(&value["path"]),
                 registered_id: value["appId"]

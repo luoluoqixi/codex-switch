@@ -62,7 +62,7 @@ pub(crate) struct AppStatus {
     #[cfg(target_os = "windows")]
     registered_id: Option<String>,
     problem: Option<String>,
-    debug_endpoint: bool,
+    debug_port: Option<u16>,
 }
 
 impl AppStatus {
@@ -85,8 +85,12 @@ impl AppStatus {
     pub fn has_installation_path(&self) -> bool {
         self.path.is_some() && self.problem.is_none()
     }
+    #[cfg(test)]
     pub fn has_debug_endpoint(&self) -> bool {
-        self.debug_endpoint
+        self.debug_port.is_some()
+    }
+    pub fn debug_port(&self) -> Option<u16> {
+        self.debug_port
     }
 }
 
@@ -144,9 +148,11 @@ pub(crate) fn inspect(paths: &[String; 1]) -> Result<Vec<AppStatus>> {
             statuses.first().and_then(|status| status.path.clone()),
         );
         for status in &mut statuses {
-            status.debug_endpoint = status.is_running()
-                && status.problem.is_none()
-                && crate::codex::themes::has_debug_endpoint();
+            status.debug_port = if status.is_running() && status.problem.is_none() {
+                crate::codex::themes::debug_port()
+            } else {
+                None
+            };
         }
         Ok(statuses)
     }
@@ -316,7 +322,7 @@ mod tests {
             #[cfg(target_os = "windows")]
             registered_id: None,
             problem: problem.map(str::to_owned),
-            debug_endpoint: false,
+            debug_port: None,
         }
     }
 
