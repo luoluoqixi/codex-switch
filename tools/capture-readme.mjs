@@ -1,5 +1,6 @@
 // 自动生成预览图到 docs 目录, 供 README.md 使用
 // node tools/capture-readme.mjs --workshop-row 4
+// 仅重拍 Antigravity: node tools/capture-readme.mjs antigravity-language-zh antigravity-themes-zh antigravity-wallpaper-engine-zh
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -11,11 +12,11 @@ import { parseArgs } from 'node:util';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const defaultMaxWidth = '1500';
 const jpegMaxBytes = 200_000;
-const pages = ['profiles', 'themes', 'wallpaper-engine'];
+const pages = ['profiles', 'themes', 'wallpaper-engine', 'antigravity-language', 'antigravity-themes', 'antigravity-wallpaper-engine'];
 const names = pages.flatMap(page => ['zh', 'en'].map(language => page + '-' + language));
 const usage = [
   'Usage: node tools/capture-readme.mjs [options] [screenshot ...]',
-  'Screenshot names: ' + names.join(', ') + '. Defaults to all six.',
+  'Screenshot names: ' + names.join(', ') + '. Defaults to all twelve.',
   '  --out-dir PATH       Output directory (default: docs)',
   '  --themes PATH        Themes directory (default: ~/.codex-switch/Themes)',
   '  --workshop PATH      Wallpaper Engine directory (default: auto-detect)',
@@ -157,15 +158,21 @@ function captureScreenshots(requested, staged, values, maxWidth) {
     const path = join(staged, name + '.png');
     const env = { ...cleanEnv, CODEX_SWITCH_PREVIEW_PNG: path };
     if (name.endsWith('-en')) env.CODEX_SWITCH_PREVIEW_EN = '1';
-    if (name.startsWith('themes-')) {
+    if (name.startsWith('themes-') || name.startsWith('antigravity-themes-')) {
       env.CODEX_SWITCH_PREVIEW_THEMES_DIR = values.themes
         ? resolve(values.themes) : join(homedir(), '.codex-switch', 'Themes');
     }
-    if (name.startsWith('wallpaper-engine-')) {
+    if (name.startsWith('wallpaper-engine-') || name.startsWith('antigravity-wallpaper-engine-')) {
       env.CODEX_SWITCH_PREVIEW_WORKSHOP_DIR = values.workshop ? resolve(values.workshop) : '';
       env.CODEX_SWITCH_PREVIEW_WORKSHOP_ROW = values['workshop-row'];
     }
-    run(artifact.executable, ['codex::view::theme_controls::tests::main_panels_visual_smoke', '--exact', '--ignored', '--nocapture'], {
+    if (name.startsWith('antigravity-')) {
+      // Isolated fixture: Antigravity's session is inert and never connects to a real instance.
+      env.CODEX_SWITCH_PREVIEW_TARGET = 'antigravity';
+      env.CODEX_SWITCH_PREVIEW_AG_MODE = name.startsWith('antigravity-language-') ? 'language'
+        : name.startsWith('antigravity-wallpaper-engine-') ? 'wallpaper-engine' : 'themes';
+    }
+    run(artifact.executable, ['targets::codex::view::theme_controls::tests::main_panels_visual_smoke', '--exact', '--ignored', '--nocapture'], {
       env, stdio: 'inherit', timeout: 20_000,
     });
     prepareScreenshot(path, join(staged, name + '.jpg'), maxWidth);

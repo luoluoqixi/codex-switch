@@ -2,9 +2,9 @@
 
 [English](./README_EN.md)
 
-基于 Rust 和 GPUI Kit 的本地 Codex 配置与背景管理工具，支持 Windows 和 macOS。可备份并切换账号、供应商和模型配置，也可应用主题包、图片、视频及受支持的 Wallpaper Engine 壁纸。
+基于 Rust 和 GPUI Kit 的本地 Codex 与 Antigravity 配置、汉化和背景管理工具，支持 Windows 和 macOS。可备份并切换 Codex 的账号、供应商和模型配置；也可为 Codex 和 Antigravity 桌面版共用同一套主题包、图片、视频及 Wallpaper Engine（Video、Web、Scene）壁纸，并为 Antigravity 提供动态中文界面。
 
-<img src="./docs/profiles-zh.jpg" alt="配置切换页，展示三条隔离的演示配置" width="1000" />
+<img src="./docs/profiles-zh.jpg" alt="Codex 配置切换页，展示三条隔离的演示配置" width="1000" />
 
 ## 下载与开始使用
 
@@ -36,9 +36,10 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 
 ### 开始使用
 
-1. 启动后，在“配置管理”中为当前的 `config.toml` 和 `auth.json` 新建一个命名备份。
+1. 启动后，左侧栏可在 Codex 与 Antigravity 之间切换。Codex：在“配置切换”中为当前的 `config.toml` 和 `auth.json` 新建一个命名备份。
 2. 选中其他配置，点击切换或双击该项；确认后切换前会自动备份当前文件。
-3. 在“主题”中选择资源库，双击背景或使用应用按钮。主题需要 Codex 的本机调试连接；未连接时，通过本工具打开或重新打开 Codex。
+3. 在“主题”中选择资源库，双击背景或使用应用按钮。主题需要应用的本机调试连接；未连接时，通过本工具打开或重新打开 Codex 或 Antigravity。
+4. Antigravity：在“界面语言”页开启中文界面，在“主题”页选择与 Codex 共用的主题、图片、视频或 Wallpaper Engine 壁纸。详见下文 [Antigravity](#antigravity)。
 
 默认配置目录为用户目录下的 `.codex`。需要管理其他目录时，可使用 `codex-switch --codex-dir "配置目录"` 启动。
 
@@ -48,7 +49,30 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 - **历史版本**：查看、还原或删除指定版本，默认保留最新 10 个，可在设置中更改。
 - **配置编辑**：独立 TOML 编辑窗口，支持语法高亮、查找和格式校验，也可用外部程序打开。
 - **应用控制**：查看 ChatGPT 运行状态、打开、关闭、重启或定位安装目录；关闭和重启需确认。
-- **托盘**：显示主窗口、切换配置和主题、导入主题、打开相关目录，以及管理 ChatGPT。
+- **托盘**：显示主窗口、全局静音、设置，以及 `Codex` 与 `Antigravity` 两个子菜单。`Codex` 子菜单可管理 ChatGPT、切换配置、打开配置目录，并切换主题、图片、视频和 Wallpaper Engine。
+
+## Antigravity
+
+<img src="./docs/antigravity.png" alt="Antigravity 界面效果截图" width="1000" />
+
+左侧栏点击 Antigravity 图标进入。顶部显示运行状态与调试端口，可打开、关闭、重启（带调试连接）或定位安装目录；关闭和重启需确认。重启时可选自动识别本机代理（设置中开启），并保留原用户数据目录，不影响登录和工作区。
+
+- **界面语言**：内嵌 [Antigravity-Hans](https://github.com/yuexps/Antigravity-Hans) 动态汉化，启动时自动识别已翻译实例，开关立即生效，关闭时逐窗口还原英文。可选“选项名保留英文”、自定义翻译名单（`原文 = 译文` 覆盖，单独 `原文` 强制保留英文）并一键恢复英文原文。Antigravity 窗口内自带的浮动入口已隐藏，统一在本工具中管理。
+- **主题**：与 Codex 共用同一套资源库、来源管理、排序和缩略图缓存（含 Wallpaper Engine 的 Video、Web、Scene），页面布局、键盘操作（方向键、Enter 应用、Delete 删除、Space 勾选、Ctrl/Command+A 全选、F2 编辑或调整画面）与 Codex 保持一致。Antigravity 单独保存当前背景和效果，支持面板、主题、模糊、输入框透明度，以及播放控制（上一个／下一个、暂停、进度、倍速、音量）。
+- **同步**：在任一端导入或删除图片、视频、主题后，另一端的列表和托盘菜单立即刷新。
+- **托盘**：`Antigravity` 子菜单支持重启、关闭、开关中文界面，并切换主题、图片、视频和 Wallpaper Engine（含“关闭主题”）。
+- Windows 和 macOS 均可使用 Web 与 Scene 动态壁纸，渲染方式与 Codex 相同。
+
+<img src="./docs/antigravity-language-zh.jpg" alt="Antigravity 界面语言页" width="1000" />
+
+<img src="./docs/antigravity-themes-zh.jpg" alt="Antigravity 主题页，与 Codex 共用素材库" width="1000" />
+
+<details>
+<summary>查看 Antigravity 的 Wallpaper Engine 库截图</summary>
+
+<img src="./docs/antigravity-wallpaper-engine-zh.jpg" alt="Antigravity 的 Wallpaper Engine 库" width="1000" />
+
+</details>
 
 ## 主题与媒体库
 
@@ -72,11 +96,12 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 
 ### 浏览、排序与删除
 
-- 可将主题 ZIP 或背景图片拖入主题库导入，也可将图片或视频拖入对应库，文件会复制到该库的默认目录，不覆盖原有文件。图片库和视频库可按来源文件夹筛选。
-- 四个库共用列表／宫格切换和大小滑条，默认宫格；展示方式、两种视图的大小和排序选择会保留到下次启动。
+- 可将主题 ZIP 或背景图片拖入主题库导入，也可将图片或视频拖入对应库；工具栏的“导入…”按钮也可选择文件。文件会复制到该库的默认目录，不覆盖原有文件。图片库和视频库可按来源文件夹筛选。主题库的“下载主题”打开 [DreamSkin 主题库](https://dreamskin.cc/gallery)。
+- 四个库共用列表／宫格切换和大小滑条，默认宫格；展示方式、两种视图的大小和排序选择会保留到下次启动。库标题旁的问号图标悬停显示拖放导入提示。
 - 排序支持名称升序／降序、修改时间新到旧／旧到新、创建时间新到旧／旧到新。主题修改时间取 `theme.json`，Wallpaper Engine 取 `project.json`；创建时间取主题或项目目录，普通媒体取文件时间。无法读取的时间排在末尾。
-- “定位当前背景”会切换到正在使用的背景所属库，选中并滚动到对应项。启动时子页签也会跟随当前背景；主页面仍遵循设置中的启动页选择。
-- 图片库和视频库点击“选择”可进入多选，支持全选、取消全选及批量删除；也可右键删除单项。列表获得焦点时，Ctrl/Command+A 全选，空格切换勾选，Delete 发起删除。
+- “定位当前背景”会切换到正在使用的背景所属库，选中并滚动到对应项；“关闭主题”图标按钮恢复默认外观。启动时子页签也会跟随当前背景。
+- 主题库、图片库和视频库点击大小滑条左侧的“选择”图标进入多选，图标变为对勾（完成），同时出现可切换的“全选／取消全选”按钮；支持批量删除，也可右键删除单项。列表获得焦点时，Ctrl/Command+A 全选，空格切换勾选，Delete 发起删除，Enter 应用，F2 编辑或调整画面。
+- 右键菜单的应用项在四个库统一显示为“应用”。
 - **图片和视频删除会永久删除来源目录中的源文件，需二次确认；正在使用的文件会先关闭背景。** 移除“来源”只停止读取该目录，不删除文件。Wallpaper Engine 文件由外部程序管理，本工具不提供删除入口。
 - 视频库和 Wallpaper Engine video 的卡片悬停详情、列表及提示中显示原视频分辨率和大小（MB，按 1024² 字节折算），读取不到的元数据会省略。
 
@@ -90,7 +115,7 @@ Wallpaper Engine 主题库会通过 Steam 安装目录和 `libraryfolders.vdf` �
 
 macOS 的“打开 Wallpaper Engine”会自动发现并启动 Wallpaper Machine；未安装时，会在应用内提示并提供下载链接。设置中的“Wallpaper Engine 程序路径”可覆盖自动发现，仅影响此启动按钮，与主题库目录独立。
 
-video、scene 和 web 播放控制区提供暂停／继续图标按钮；视频按钮位于进度条左侧。手动暂停保留当前画面，切换窗口不会自动继续。scene、web 没有固定时长，不显示可拖动的时间轴。
+video、scene 和 web 播放控制区位于底部操作栏右侧：上一个／下一个壁纸、暂停／继续、音量（悬停 0.1 秒弹出音量层，点击静音）；视频还提供倍速按钮（默认显示“倍速”，其他倍速显示如 1.2×，弹出层内可一键还原 1.0×）和进度条。手动暂停保留当前画面，切换窗口不会自动继续。scene、web 没有固定时长，不显示可拖动的时间轴。
 
 默认允许后台播放，包括 Codex 全屏后切换到其他桌面时继续播放视频声音。在「设置 → 性能」开启“后台暂停播放”可降低后台开销：窗口不可见时暂停，返回后继续；该设置不会覆盖手动暂停。
 
@@ -107,14 +132,14 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 <img src="./docs/codex.jpg" alt="Codex 桌面应用使用自定义背景后的效果" width="1000" />
 
 - **完整主题样式默认关闭**，使用壁纸模式，保留 Codex 原生配色、字体和布局，不加载主题自定义 CSS。主题库、图片库、视频库和 Wallpaper Engine 的全部类型（Video、Web、Scene）都可开启完整样式。主题共用一个开关；图片、视频和壁纸各自独立，并通过“编辑样式…”维护自己的 `theme.json` 扩展字段和 `theme.css`，它们保存在 `~/.codex-switch/` 下而不是媒体文件旁边，文件移动或重命名后失效。
-- 面板透明度与主题透明度分别调整：面板 0% 不透明、100% 透明；背景浓度 0% 隐藏、100% 为原始画面。滑条松手后应用。效果与完整样式偏好保存在本地，切换背景及重启后保留，不修改主题包。
+- 面板、主题、模糊和输入框以紧凑按钮显示当前数值（如“面板 100%”），点击弹出滑条调节；输入框同时包含默认和上翻两档透明度。在按钮上滚动鼠标滚轮可微调（面板和主题 ±5%，模糊 ±1px），停止滚动约 0.5 秒后再应用。面板 0% 不透明、100% 透明；背景浓度 0% 隐藏、100% 为原始画面。松手后应用。效果与完整样式偏好保存在本地，切换背景及重启后保留，不修改主题包。
 - 仅修改透明度时直接更新现有渲染状态，不重新读取背景或重建主题样式、播放器；切换完整主题样式时仍需重新应用。
 - 编辑器只提供“基本信息”和 `theme.css` 两个页签：名称、背景、外观、安全区域、任务模式、焦点以及 10 个调色板颜色（背景、面板、强调色、文字等，用颜色选择器点选，点 × 清除后由壁纸自动推导）都在基本信息里直接填写，`theme.json` 由程序维护，不再手动编辑。“重置”对主题包会放弃未保存的修改、恢复为上次保存的文件；对图片、视频和壁纸则恢复默认颜色与样式表。
 - “调整画面…”支持填满窗口／完整显示、缩放、水平和垂直位置，以及左右翻转。切换显示方式保留三个滑条的值。
 - 切换显示方式或松开滑条后自动保存。**调整正在使用的背景会同步应用；调整未应用的背景只保存参数，不切换当前背景。** 编辑未应用的主题也只保存主题文件。
 - 图片／视频调整记录只跟随文件路径，重启或替换同路径文件后仍保留；“重置画面”会删除该路径的记录。主题包的调整则保存在自己的 `theme.json` 中。
 - 视频默认静音。取消静音后可独立调节音量（0–100%，默认 100%），松开滑条时保存并应用；静音与音量偏好由视频库和 Wallpaper Engine 共用，重启后保留。启用声音可能受到 Codex 自动播放策略限制。
-- 主窗口菜单和托盘菜单都可切换“全局静音”，一次关闭所有壁纸的声音。
+- 主窗口左下角的喇叭图标悬停显示全局音量（点击切换静音），顶部右侧另有同一全局静音的快捷按钮；全局音量与各壁纸自己的音量相乘生效。托盘菜单也可切换“全局静音”，一次关闭所有壁纸的声音。
 - 当前视频可拖动进度条跳转，也可按 0.1× 步进调整 0.1×–3.0× 播放倍速。进度默认每秒刷新一次，可在设置中调整，最低 0.5 秒。播放位置不写入本地设置。
 - 调整当前视频的画面、透明度、静音或音量时，会沿用原播放器与播放进度；更换视频文件或恢复异常播放时会重新加载。
 
@@ -124,13 +149,13 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 主题库、图片库和视频库的预览按需在后台生成磁盘缓存。图片按比例缩至最大 480 × 320，不随卡片尺寸反复生成；视频预览依赖平台缩略图提供程序，缺少解码器时显示占位图。Wallpaper Engine 直接读取项目自带的预览，不生成磁盘缓存；GIF 默认自动播放，可在「设置 → 性能」改为仅悬停时播放。
 
-提供缓存的库可在工具栏使用“重建缩略图”。设置中可打开缓存目录、清除缓存，或计算占用空间。缓存操作不删除源文件；清除后浏览时会按需重新生成。
+在「设置 → 缓存」中可打开缓存目录、清除所有缩略图缓存、计算占用空间，或重建所有缩略图。缓存操作不删除源文件；清除后浏览时会按需重新生成。
 
-右上角刷新按钮及 Ctrl+R（macOS 为 ⌘R）／F5 统一刷新当前面板：配置页刷新配置，主题页刷新当前库的资源列表。
+右上角刷新按钮及 Ctrl+R（macOS 为 ⌘R）／F5 统一刷新当前面板：配置页刷新配置，主题页刷新当前库的资源列表。Antigravity 的刷新按钮刷新当前页签。
 
 ## 设置与本地数据
 
-设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径和库目录。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S（macOS 为 ⌘S）保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
+设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页面、各应用的默认页签、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径（含 Antigravity）、本机代理和库目录。启动页面只能选 Codex 或 Antigravity，也可右键左侧栏图标快速设置；默认页签（Codex：配置切换／主题；Antigravity：界面语言／主题）决定每次启动后首次进入该页面时显示的页签，可右键对应页签设置，运行中切换其他页面再回来会保留上次所在页签。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S（macOS 为 ⌘S）保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
 
 首次启动按系统语言选择简体中文或英文，之后沿用保存的选择。配置及主题管理数据保存在本地：
 
@@ -139,6 +164,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 | 当前 Codex 配置 | `~/.codex/config.toml`、`~/.codex/auth.json` |
 | 配置备份与设置 | 配置目录下的 `backups/`；包含 `settings.json` 和各配置备份 |
 | 主题与媒体状态 | `~/.codex-switch/` 下的 `theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json`；每次写入前把上一份有效内容保留为同名 `.bak`，文件损坏时自动回退 |
+| Antigravity 状态 | `~/.codex-switch/` 下的 `antigravity-theme-state.json`、`antigravity-theme-view.json`、`antigravity-custom-translations.txt` |
 | 媒体完整样式 | `~/.codex-switch/media-styles/` 下按媒体路径存放的 `theme.css`；对应的 `theme.json` 扩展字段记录在 `media-library.json` 中 |
 | 默认资源库 | `~/.codex-switch/` 下的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
 | Windows 缩略图缓存 | `%LOCALAPPDATA%/codex-switch/Cache/thumbnails/` |
@@ -193,22 +219,22 @@ open "target/release/bundle/osx/Codex Switch.app"
 先提交要发布的改动，确保当前分支的工作区干净，再用 Node.js 指定新版本：
 
 ```sh
-node tools/release.mjs 1.0.0
+node tools/release.mjs 1.1.0
 ```
 
-脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.0.0` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
+脚本会同步更新 `Cargo.toml` 和 `Cargo.lock`，创建版本提交及 `v1.1.0` 标签，并打印推送命令。确认后手动执行。推送版本标签会触发 GitHub Actions；Windows x64 MSI 和 macOS 通用 DMG（Apple Silicon 和 Intel）都打包成功后，工作流会创建 Release、生成发布说明，并附上两个安装包。macOS 安装包未经过 Apple 公证。
 
 如果发布失败，需要用同一个版本号重新打包，先提交修复并确保工作区干净，然后运行：
 
 ```sh
-node tools/release.mjs --retag 1.0.0
+node tools/release.mjs --retag 1.1.0
 ```
 
-脚本会校验两个版本文件均为 `1.0.0`，删除已有的本地 `v1.0.0` 标签，并在当前提交上重新创建标签。它不会修改版本文件或创建新提交。请先手动删除远端旧标签（如果存在），再运行脚本打印的推送命令。
+脚本会校验两个版本文件均为 `1.1.0`，删除已有的本地 `v1.1.0` 标签，并在当前提交上重新创建标签。它不会修改版本文件或创建新提交。请先手动删除远端旧标签（如果存在），再运行脚本打印的推送命令。
 
 ## 致谢与维护
 
-主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，并集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 的共享渲染器、新版兼容处理及壁纸模式。
+主题功能源于 [Codex Dream Skin](https://github.com/Fei-Away/Codex-Dream-Skin)，并集成 [Codex Dynamic Skin](https://github.com/CCDawn/Codex-Dynamic-Skin) 的共享渲染器、新版兼容处理及壁纸模式。Antigravity 汉化来自 [Antigravity-Hans](https://github.com/yuexps/Antigravity-Hans)。
 
 - [DreamSkin 主题库](https://dreamskin.cc/gallery)
 - [主题渲染迁移记录与维护说明](./docs/theme-renderer-migration.md)

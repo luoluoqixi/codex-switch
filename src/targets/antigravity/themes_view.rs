@@ -125,6 +125,58 @@ impl ThemeTarget for AntigravityPanel {
     }
 }
 
+/// README screenshot hooks: synthetic running status plus the first applicable
+/// item marked active. Never contacts a real Antigravity instance.
+#[cfg(all(test, target_os = "windows"))]
+impl AntigravityPanel {
+    pub(crate) fn preview_prepare(
+        &mut self,
+        mode: Option<MediaMode>,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // Drop any in-flight real status probe so the fixture status stays.
+        self.revision += 1;
+        self.checking = false;
+        self.status = Some(super::app::AntigravityStatus {
+            pids: vec![9349],
+            path: Some(PathBuf::from("Antigravity.exe")),
+            problem: None,
+            debug_port: Some(9349),
+        });
+        let Some(mode) = mode else {
+            cx.notify();
+            return true;
+        };
+        if !self.library_loaded || self.library_loading {
+            return false;
+        }
+        let skip = row * self.current_columns();
+        let caps = self.theme_capabilities();
+        let source = match mode {
+            MediaMode::Themes => self.theme_entries.first().map(theme_entry_source),
+            other => self
+                .media_snapshot
+                .entries(other)
+                .iter()
+                .skip(skip)
+                .find(|entry| caps.can_apply_media(entry, other))
+                .map(|entry| media_entry_source(entry, other)),
+        };
+        let Some(source) = source else {
+            return false;
+        };
+        self.media_mode = mode;
+        self.selected_item_id = Some(source.id());
+        self.theme_state.selected = Some(source);
+        if row > 0 {
+            self.library_scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
+        cx.notify();
+        true
+    }
+}
+
 impl AntigravityPanel {
     pub(super) fn save_view_prefs(&self, cx: &mut Context<Self>) {
         let Some(writer) = &self.preference_writer else {

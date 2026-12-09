@@ -1,4 +1,5 @@
 use crate::media_library::MediaMode;
+use crate::targets::antigravity::AntigravityPanel;
 use crate::targets::codex::view::Switcher;
 use gpui_kit::{AnyWindowHandle, App, Entity};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -35,9 +36,24 @@ impl GraphicsCaptureApiHandler for Screenshot {
     }
 }
 
-pub(super) fn save(owner: Entity<Switcher>, handle: AnyWindowHandle, png: PathBuf, cx: &App) {
+pub(super) fn save(
+    owner: Entity<Switcher>,
+    antigravity: Entity<AntigravityPanel>,
+    handle: AnyWindowHandle,
+    png: PathBuf,
+    cx: &App,
+) {
     let workshop = std::env::var_os("CODEX_SWITCH_PREVIEW_WORKSHOP_DIR").is_some();
     let themes = std::env::var_os("CODEX_SWITCH_PREVIEW_THEMES_DIR").is_some();
+    // `Some(None)` is the Antigravity language tab; `Some(Some(mode))` a library.
+    let antigravity_mode =
+        (std::env::var("CODEX_SWITCH_PREVIEW_TARGET").as_deref() == Ok("antigravity")).then(|| {
+            match std::env::var("CODEX_SWITCH_PREVIEW_AG_MODE").as_deref() {
+                Ok("themes") => Some(MediaMode::Themes),
+                Ok("wallpaper-engine") => Some(MediaMode::WallpaperEngine),
+                _ => None,
+            }
+        });
     let row = std::env::var("CODEX_SWITCH_PREVIEW_WORKSHOP_ROW")
         .ok()
         .map(|value| value.parse::<usize>().expect("invalid workshop row"))
@@ -45,6 +61,16 @@ pub(super) fn save(owner: Entity<Switcher>, handle: AnyWindowHandle, png: PathBu
     cx.spawn(async move |cx| {
         let mut ready = false;
         for _ in 0..100 {
+            if let Some(mode) = antigravity_mode {
+                ready = antigravity.update(cx, |this, cx| this.preview_prepare(mode, row, cx));
+                if ready {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                continue;
+            }
             ready = owner.update(cx, |this, cx| {
                 if workshop {
                     let count = this
@@ -82,6 +108,13 @@ pub(super) fn save(owner: Entity<Switcher>, handle: AnyWindowHandle, png: PathBu
         cx.background_executor()
             .timer(Duration::from_millis(850))
             .await;
+        if let Some(mode) = antigravity_mode {
+            // Re-assert the fixture state, then give it one frame to paint.
+            antigravity.update(cx, |this, cx| this.preview_prepare(mode, row, cx));
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+        }
         let hwnd = handle
             .update(cx, |_, window, _| {
                 match window.window_handle().unwrap().as_raw() {

@@ -368,6 +368,7 @@ mod tests {
                                     profiles,
                                     settings: crate::persistence::settings::Settings {
                                         max_versions: if std::env::var("CODEX_SWITCH_PREVIEW_SETTINGS_INVALID").is_ok() { 0 } else { 10 },
+                                        antigravity_localization_enabled: true,
                                         ..Default::default()
                                     },
                                     current_name: names[0].into(),
@@ -417,9 +418,26 @@ mod tests {
                             }
                         });
                         cx.new(|cx| {
+                            use crate::persistence::settings::{
+                                AntigravityDefaultTab, StartupPage, StartupPreferences,
+                            };
+                            let antigravity_preview =
+                                std::env::var("CODEX_SWITCH_PREVIEW_TARGET").as_deref() == Ok("antigravity");
                             crate::app::workspace::Workspace::new(
                                 codex,
-                                crate::persistence::settings::StartupPreferences::default(),
+                                if antigravity_preview {
+                                    StartupPreferences {
+                                        startup_page: StartupPage::Antigravity,
+                                        antigravity_default_tab: if std::env::var("CODEX_SWITCH_PREVIEW_AG_MODE").as_deref() == Ok("language") {
+                                            AntigravityDefaultTab::Language
+                                        } else {
+                                            AntigravityDefaultTab::Themes
+                                        },
+                                        ..Default::default()
+                                    }
+                                } else {
+                                    StartupPreferences::default()
+                                },
                                 cx,
                             )
                         })
@@ -427,6 +445,7 @@ mod tests {
                 )
                 .unwrap();
                 let owner = workspace.read(cx).codex().clone();
+                let antigravity = workspace.read(cx).antigravity().clone();
                 cx.defer(move |cx| {
                     if check_animation {
                         cx.update_window(handle, |_, window, _| window.remove_window()).unwrap();
@@ -470,7 +489,7 @@ mod tests {
                         cx.notify();
                     });
                     if let Some(path) = capture {
-                        super::readme_capture::save(owner, handle, path.into(), cx);
+                        super::readme_capture::save(owner, antigravity, handle, path.into(), cx);
                         return;
                     }
                     // Use production auxiliary views with synthetic owner data.
