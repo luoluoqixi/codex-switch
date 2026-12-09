@@ -1,12 +1,13 @@
-//! Shared video playback transport, progress, speed, and volume popover UI.
+//! Shared video playback transport, progress, speed, and volume hover card UI.
 //!
 //! Used identically by Codex, Antigravity, and future targets so every target
-//! exposes the exact same SkipBack / Play-Pause / SkipForward, vertical Popover
-//! volume with wheel + hoverable tooltip, seekable progress bar, and playback
+//! exposes the exact same SkipBack / Play-Pause / SkipForward, vertical HoverCard
+//! volume with click-to-mute + wheel scrolling, seekable progress bar, and playback
 //! speed slider.
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Popup;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable,
+    ActiveTheme, Disableable, Sizable, ThemeStyled,
     button::{Button, ButtonVariants},
     popover::Popover,
     slider::{Slider, SliderState},
@@ -14,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 pub(crate) const VIDEO_SPEED_TENTHS: std::ops::RangeInclusive<u8> = 1..=30;
 pub(crate) const DEFAULT_VIDEO_SPEED_TENTHS: u8 = 10;
@@ -35,7 +36,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", DecreaseVideoSpeed, Some("VideoSpeed")),
         KeyBinding::new("right", IncreaseVideoSpeed, Some("VideoSpeed")),
         KeyBinding::new("up", IncreaseVideoSpeed, Some("VideoSpeed")),
+        KeyBinding::new("left", DecreaseVideoVolume, Some("VideoVolume")),
         KeyBinding::new("down", DecreaseVideoVolume, Some("VideoVolume")),
+        KeyBinding::new("right", IncreaseVideoVolume, Some("VideoVolume")),
         KeyBinding::new("up", IncreaseVideoVolume, Some("VideoVolume")),
     ]);
 }
@@ -62,17 +65,221 @@ pub(crate) fn playback_time(seconds: f64) -> String {
     }
 }
 
+const VOLUME_HOVER_OPEN_DELAY: Duration = Duration::from_millis(100);
+const VOLUME_HOVER_CLOSE_DELAY: Duration = Duration::from_millis(250);
+
+struct VolumeHoverState {
+    open: bool,
+    open_task: Option<Task<()>>,
+    close_task: Option<Task<()>>,
+    epoch: usize,
+    is_hovering_trigger: bool,
+    is_hovering_content: bool,
+    dragging_content: bool,
+}
+
+impl VolumeHoverState {
+    fn new() -> Self {
+        Self {
+            open: false,
+            open_task: None,
+            close_task: None,
+            epoch: 0,
+            is_hovering_trigger: false,
+            is_hovering_content: false,
+            dragging_content: false,
+        }
+    }
+
+    fn cancel_tasks(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.open_task = None;
+        self.close_task = None;
+    }
+
+    fn next_epoch(&mut self) -> usize {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch
+    }
+
+    fn schedule_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_tasks();
+        if self.open {
+            return;
+        }
+        let epoch = self.next_epoch();
+        self.open_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(VOLUME_HOVER_OPEN_DELAY)
+                .await;
+            let _ = this.update_in(cx, |state, _, cx| {
+                if state.epoch == epoch && !state.open {
+                    state.open = true;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn schedule_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging_content {
+            self.cancel_tasks();
+            return;
+        }
+        self.cancel_tasks();
+        let epoch = self.next_epoch();
+        self.close_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(VOLUME_HOVER_CLOSE_DELAY)
+                .await;
+            let _ = this.update_in(cx, |state, _, cx| {
+                if state.epoch == epoch
+                    && !state.is_hovering_trigger
+                    && !state.is_hovering_content
+                    && !state.dragging_content
+                    && !cx.has_active_drag()
+                    && state.open
+                {
+                    state.open = false;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn on_trigger_hover(&mut self, hovering: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_hovering_trigger = hovering;
+        if hovering {
+            self.schedule_open(window, cx);
+        } else if !self.is_hovering_content {
+            self.schedule_close(window, cx);
+        }
+    }
+
+    fn on_content_hover(&mut self, hovering: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_hovering_content = hovering;
+        if hovering {
+            self.cancel_tasks();
+        } else if !self.is_hovering_trigger {
+            self.schedule_close(window, cx);
+        }
+    }
+
+    fn on_content_press_start(&mut self) {
+        self.dragging_content = true;
+        self.cancel_tasks();
+    }
+
+    fn on_content_press_end(
+        &mut self,
+        inside_content: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dragging_content {
+            return;
+        }
+        self.dragging_content = false;
+        if inside_content {
+            self.is_hovering_content = true;
+            self.cancel_tasks();
+        } else {
+            self.is_hovering_content = false;
+            if !self.is_hovering_trigger {
+                self.schedule_close(window, cx);
+            }
+        }
+    }
+}
+
+impl Render for VolumeHoverState {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(IntoElement)]
+struct VolumeHoverPopup {
+    id: ElementId,
+    anchor: Anchor,
+    trigger: AnyElement,
+    content: AnyElement,
+}
+
+impl RenderOnce for VolumeHoverPopup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| VolumeHoverState::new());
+        let open = state.read(cx).open;
+        let popup = Popup::new(
+            self.id,
+            div()
+                .id("trigger")
+                .child(self.trigger)
+                .on_hover(window.listener_for(&state, |state, hovered, window, cx| {
+                    state.on_trigger_hover(*hovered, window, cx);
+                })),
+        )
+        .anchor(self.anchor)
+        .offset(window.rem_size() * 0.25);
+
+        if !open {
+            return popup;
+        }
+
+        let horizontal = matches!(self.anchor, Anchor::LeftCenter | Anchor::RightCenter);
+        popup.content(
+            div()
+                .id("content")
+                .occlude()
+                .tab_group()
+                .popover_style(cx)
+                .when(horizontal, |this| this.px_3().py_2())
+                .when(!horizontal, |this| this.p_3())
+                .on_hover(window.listener_for(&state, |state, hovered, window, cx| {
+                    state.on_content_hover(*hovered, window, cx);
+                }))
+                .capture_any_mouse_down(window.listener_for(
+                    &state,
+                    |state, event: &MouseDownEvent, _, _| {
+                        if event.button == MouseButton::Left {
+                            state.on_content_press_start();
+                        }
+                    },
+                ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    window.listener_for(&state, |state, _, window, cx| {
+                        state.on_content_press_end(true, window, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    window.listener_for(&state, |state, _, window, cx| {
+                        state.on_content_press_end(false, window, cx);
+                    }),
+                )
+                .child(self.content),
+        )
+    }
+}
+
 pub(crate) struct VolumeControlProps<'a> {
     pub(crate) id_prefix: &'static str,
+    pub(crate) trigger_id: Option<&'static str>,
     pub(crate) slider: &'a Entity<SliderState>,
     pub(crate) focus: &'a FocusHandle,
+    pub(crate) anchor: Anchor,
     pub(crate) muted: bool,
     pub(crate) disabled: bool,
     pub(crate) wheel_enabled: bool,
+    pub(crate) compact: bool,
+    pub(crate) mute_label: Option<&'static str>,
+    pub(crate) unmute_label: Option<&'static str>,
 }
 
-/// Renders the shared Popover vertical volume control with wheel scroll and
-/// hoverable percentage tooltip.
+/// Renders the shared HoverCard vertical volume control (100ms hover delay)
+/// where clicking the speaker trigger directly toggles mute, dragging the
+/// slider keeps the card open, and scrolling steps volume by ±5%.
 pub(crate) fn render_volume_popover(
     props: VolumeControlProps<'_>,
     on_toggle_mute: impl Fn(&mut Window, &mut App) + 'static,
@@ -81,109 +288,116 @@ pub(crate) fn render_volume_popover(
 ) -> Stateful<Div> {
     let VolumeControlProps {
         id_prefix,
+        trigger_id,
         slider,
         focus,
+        anchor,
         muted,
         disabled,
         wheel_enabled,
+        compact,
+        mute_label,
+        unmute_label,
     } = props;
     let value = slider.read(cx).value().start().round() as u8;
-    let volume_label = crate::tr!("media.video_volume"; value = value);
     let icon = if muted || value == 0 {
         IconName::VolumeX
     } else {
         IconName::Volume2
     };
-    let mute_label = if muted {
-        crate::tr!("media.video_unmute")
+    let toggle_label = if muted {
+        unmute_label.unwrap_or_else(|| crate::tr!("media.video_unmute"))
     } else {
-        crate::tr!("media.video_muted")
+        mute_label.unwrap_or_else(|| crate::tr!("media.video_muted"))
     };
     let ring = cx.theme().ring;
-    let tooltip_slider = slider.clone();
-    let trigger_id = SharedString::from(format!("{id_prefix}wallpaper-volume-trigger"));
-    let popover_id = SharedString::from(format!("{id_prefix}wallpaper-volume"));
+    let trigger_id = match trigger_id {
+        Some(explicit) => SharedString::from(explicit),
+        None => SharedString::from(format!("{id_prefix}wallpaper-volume-trigger")),
+    };
+    let card_id = SharedString::from(format!("{id_prefix}wallpaper-volume"));
     let slider_id = SharedString::from(format!("{id_prefix}wallpaper-volume-slider"));
-    let mute_id = SharedString::from(format!("{id_prefix}wallpaper-mute"));
     let wheel_id = SharedString::from(format!("{id_prefix}wallpaper-volume-wheel"));
+    let content_wheel_id = SharedString::from(format!("{id_prefix}wallpaper-volume-content-wheel"));
 
-    let mut trigger = Button::new(trigger_id)
+    let trigger = Button::new(trigger_id)
         .ghost()
-        .small()
+        .when(compact, |button| button.small())
         .icon(icon)
-        .accessibility_label(volume_label);
-    // Ordinary GPUI tooltips dismiss on scroll; keep this one visible so
-    // the percentage can follow the wheel without moving the pointer.
-    trigger.interactivity().hoverable_tooltip(move |_, cx| {
-        let slider = tooltip_slider.clone();
-        cx.new(|cx| {
-            cx.observe(&slider, |_, _, cx| cx.notify()).detach();
-            Tooltip::element(move |_, cx| {
-                let value = slider.read(cx).value().start().round() as u8;
-                div().child(crate::tr!("media.video_volume"; value = value))
-            })
-        })
-        .into()
-    });
+        .accessibility_label(toggle_label)
+        .disabled(disabled)
+        .on_click(move |_, window, cx| on_toggle_mute(window, cx));
 
     let on_step = Rc::new(on_step_volume);
     let on_dec = Rc::clone(&on_step);
     let on_inc = Rc::clone(&on_step);
     let on_wheel = Rc::clone(&on_step);
+    let on_content_wheel = Rc::clone(&on_step);
 
-    let popover = Popover::new(popover_id)
-        .anchor(Anchor::BottomCenter)
-        .trigger(trigger)
+    let horizontal = matches!(anchor, Anchor::LeftCenter | Anchor::RightCenter);
+    let slider_box = div()
+        .id(slider_id)
+        .track_focus(focus)
+        .key_context("VideoVolume")
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().transparent)
+        .focus_visible(move |style| style.border_color(ring))
+        .when(horizontal, |this| this.w_32())
+        .when(!disabled, |this| {
+            this.on_action(move |_: &DecreaseVideoVolume, window, cx| {
+                on_dec(-1, false, window, cx);
+            })
+            .on_action(move |_: &IncreaseVideoVolume, window, cx| {
+                on_inc(1, false, window, cx);
+            })
+        })
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .text_xs()
-                .child(format!("{value}%"))
-                .child(
-                    div()
-                        .id(slider_id)
-                        .track_focus(focus)
-                        .key_context("VideoVolume")
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().transparent)
-                        .focus_visible(move |style| style.border_color(ring))
-                        .when(!disabled, |this| {
-                            this.on_action(move |_: &DecreaseVideoVolume, window, cx| {
-                                on_dec(-1, false, window, cx);
-                            })
-                            .on_action(
-                                move |_: &IncreaseVideoVolume, window, cx| {
-                                    on_inc(1, false, window, cx);
-                                },
-                            )
-                        })
-                        .child(
-                            Slider::new(slider)
-                                .vertical()
-                                .disabled(disabled)
-                                .accessibility_label(crate::tr!("media.video_volume_range")),
-                        ),
-                )
-                .child(
-                    Button::new(mute_id)
-                        .ghost()
-                        .small()
-                        .icon(if muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        })
-                        .selected(muted)
-                        .tooltip(mute_label)
-                        .accessibility_label(mute_label)
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| on_toggle_mute(window, cx)),
-                ),
+            Slider::new(slider)
+                .when(!horizontal, |slider| slider.vertical())
+                .disabled(disabled)
+                .accessibility_label(crate::tr!("media.video_volume_range")),
         );
+
+    let content = div()
+        .id(content_wheel_id)
+        .flex()
+        .when(horizontal, |this| this.flex_row())
+        .when(!horizontal, |this| this.flex_col())
+        .items_center()
+        .gap_2()
+        .text_xs()
+        .on_scroll(move |event: &ScrollEvent, window, cx| {
+            if !wheel_enabled {
+                return;
+            }
+            let delta = event.delta.pixel_delta(px(1.)).y;
+            let step = match delta.partial_cmp(&px(0.)) {
+                Some(std::cmp::Ordering::Greater) => 5,
+                Some(std::cmp::Ordering::Less) => -5,
+                _ => return,
+            };
+            cx.stop_propagation();
+            on_content_wheel(step, true, window, cx);
+        });
+    let content = if horizontal {
+        content.child(slider_box).child(
+            div()
+                .w_8()
+                .flex_shrink_0()
+                .text_right()
+                .child(format!("{value}%")),
+        )
+    } else {
+        content.child(format!("{value}%")).child(slider_box)
+    };
+
+    let card = VolumeHoverPopup {
+        id: card_id.into(),
+        anchor,
+        trigger: trigger.into_any_element(),
+        content: content.into_any_element(),
+    };
 
     div()
         .id(wheel_id)
@@ -201,7 +415,7 @@ pub(crate) fn render_volume_popover(
             cx.stop_propagation();
             on_wheel(step, true, window, cx);
         })
-        .child(popover)
+        .child(card)
 }
 
 pub(crate) struct TransportNavProps {
@@ -278,7 +492,7 @@ pub(crate) struct ProgressBarProps<'a> {
     pub(crate) disabled: bool,
 }
 
-/// Renders the shared video progress bar (`进度` slider + `m:ss / m:ss`).
+/// Renders the shared video progress bar (slider + `m:ss / m:ss`).
 pub(crate) fn render_video_progress(props: ProgressBarProps<'_>, cx: &App) -> Div {
     let time = props.duration.map_or_else(
         || "--:-- / --:--".to_owned(),
@@ -295,14 +509,8 @@ pub(crate) fn render_video_progress(props: ProgressBarProps<'_>, cx: &App) -> Di
         .flex()
         .items_center()
         .gap_2()
-        .w_64()
+        .w_56()
         .flex_shrink_0()
-        .child(
-            div()
-                .text_xs()
-                .flex_shrink_0()
-                .child(crate::tr!("media.video_progress")),
-        )
         .child(
             Slider::new(props.slider)
                 .flex_1()
@@ -326,68 +534,140 @@ pub(crate) struct SpeedControlProps<'a> {
     pub(crate) disabled: bool,
 }
 
-/// Renders the shared playback speed control (`倍速 x.x×` + horizontal slider).
+/// Renders the shared playback speed control as an upward Popover with a
+/// vertical slider, keyboard stepping, wheel stepping, and a 1.0× reset button.
 pub(crate) fn render_video_speed(
     props: SpeedControlProps<'_>,
     on_step: impl Fn(i8, &mut Window, &mut App) + 'static,
     on_drag_state: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> Div {
+) -> Stateful<Div> {
     let tenths = (props.slider.read(cx).value().start() * 10.).round() as u8;
+    let label = speed_label(tenths);
     let ring = cx.theme().ring;
     let on_step = Rc::new(on_step);
     let on_dec = Rc::clone(&on_step);
     let on_inc = Rc::clone(&on_step);
+    let on_wheel = Rc::clone(&on_step);
+    let on_reset = Rc::clone(&on_step);
     let on_drag = Rc::new(on_drag_state);
     let on_down = Rc::clone(&on_drag);
     let on_up_out = Rc::clone(&on_drag);
     let on_up = Rc::clone(&on_drag);
     let focus = props.focus.clone();
+    let tooltip_slider = props.slider.clone();
+    let disabled = props.disabled;
+
+    let trigger_id = SharedString::from(format!("{}-trigger", props.id));
+    let popover_id = SharedString::from(format!("{}-popover", props.id));
+    let slider_id = SharedString::from(format!("{}-slider", props.id));
+    let reset_id = SharedString::from(format!("{}-reset", props.id));
+    let wheel_id = SharedString::from(format!("{}-wheel", props.id));
+
+    let trigger_label: SharedString = if tenths == DEFAULT_VIDEO_SPEED_TENTHS {
+        crate::tr!("media.video_speed_short").into()
+    } else {
+        label.clone().into()
+    };
+
+    let mut trigger = Button::new(trigger_id)
+        .ghost()
+        .small()
+        .label(trigger_label)
+        .accessibility_label(crate::tr!("media.video_speed_value"; value = label))
+        .disabled(disabled);
+    trigger.interactivity().hoverable_tooltip(move |_, cx| {
+        let slider = tooltip_slider.clone();
+        cx.new(|cx| {
+            cx.observe(&slider, |_, _, cx| cx.notify()).detach();
+            Tooltip::element(move |_, cx| {
+                let tenths = (slider.read(cx).value().start() * 10.).round() as u8;
+                div().child(crate::tr!("media.video_speed_value"; value = speed_label(tenths)))
+            })
+        })
+        .into()
+    });
+
+    let reset_delta = DEFAULT_VIDEO_SPEED_TENTHS as i8 - tenths as i8;
+    let popover = Popover::new(popover_id)
+        .anchor(Anchor::BottomCenter)
+        .trigger(trigger)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .child(label)
+                .child(
+                    div()
+                        .id(slider_id)
+                        .track_focus(props.focus)
+                        .key_context("VideoSpeed")
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().transparent)
+                        .focus_visible(move |style| style.border_color(ring))
+                        .when(!disabled, |this| {
+                            this.on_action(move |_: &DecreaseVideoSpeed, window, cx| {
+                                on_dec(-1, window, cx)
+                            })
+                            .on_action(move |_: &IncreaseVideoSpeed, window, cx| {
+                                on_inc(1, window, cx)
+                            })
+                            .capture_any_mouse_down(move |event: &MouseDownEvent, window, cx| {
+                                if event.button == MouseButton::Left {
+                                    on_down(true, window, cx);
+                                    focus.focus(window, cx);
+                                }
+                            })
+                            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                                on_up_out(false, window, cx);
+                            })
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                move |_, window, cx| {
+                                    on_up(false, window, cx);
+                                },
+                            )
+                        })
+                        .child(
+                            Slider::new(props.slider)
+                                .vertical()
+                                .disabled(disabled)
+                                .accessibility_label(crate::tr!("media.video_speed")),
+                        ),
+                )
+                .child(
+                    Button::new(reset_id)
+                        .ghost()
+                        .small()
+                        .icon(IconName::RotateCcw)
+                        .tooltip(crate::tr!("media.video_speed_reset"))
+                        .accessibility_label(crate::tr!("media.video_speed_reset"))
+                        .disabled(disabled || tenths == DEFAULT_VIDEO_SPEED_TENTHS)
+                        .on_click(move |_, window, cx| on_reset(reset_delta, window, cx)),
+                ),
+        );
 
     div()
-        .flex()
-        .items_center()
-        .gap_1()
+        .id(wheel_id)
         .flex_shrink_0()
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .child(crate::tr!("media.video_speed_value"; value = speed_label(tenths))),
-        )
-        .child(
-            div()
-                .id(props.id)
-                .flex()
-                .w(rems(7.))
-                .track_focus(props.focus)
-                .key_context("VideoSpeed")
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().transparent)
-                .focus_visible(move |style| style.border_color(ring))
-                .on_action(move |_: &DecreaseVideoSpeed, window, cx| on_dec(-1, window, cx))
-                .on_action(move |_: &IncreaseVideoSpeed, window, cx| on_inc(1, window, cx))
-                .when(!props.disabled, |this| {
-                    this.capture_any_mouse_down(move |event: &MouseDownEvent, window, cx| {
-                        if event.button == MouseButton::Left {
-                            on_down(true, window, cx);
-                            focus.focus(window, cx);
-                        }
-                    })
-                    .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                        on_up_out(false, window, cx);
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                        on_up(false, window, cx);
-                    })
-                })
-                .child(
-                    Slider::new(props.slider)
-                        .disabled(props.disabled)
-                        .accessibility_label(crate::tr!("media.video_speed")),
-                ),
-        )
+        .on_scroll(move |event: &ScrollEvent, window, cx| {
+            if disabled {
+                return;
+            }
+            let delta = event.delta.pixel_delta(px(1.)).y;
+            let step = match delta.partial_cmp(&px(0.)) {
+                Some(std::cmp::Ordering::Greater) => 1,
+                Some(std::cmp::Ordering::Less) => -1,
+                _ => return,
+            };
+            cx.stop_propagation();
+            on_wheel(step, window, cx);
+        })
+        .child(popover)
 }
 
 #[cfg(test)]

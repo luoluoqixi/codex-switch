@@ -6,7 +6,7 @@ use crate::{
     codex::profile_store::Store,
     codex::view::Switcher,
     media_library::{MediaMode, MediaSnapshot},
-    persistence::settings::StartupPage,
+    persistence::settings::StartupPreferences,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::*;
@@ -48,7 +48,7 @@ enum Command {
 pub(crate) fn start(
     store: Store,
     launched_at_login: bool,
-    startup_page: StartupPage,
+    startup: StartupPreferences,
     cx: &mut App,
 ) {
     let launch_hidden = cfg!(any(target_os = "windows", target_os = "macos"))
@@ -58,8 +58,8 @@ pub(crate) fn start(
     let window_state = cx.new(|cx| MainWindowState::new(store.state_file("window-state.json"), cx));
     let options = main_options(cx, !launch_hidden, window_state.read(cx));
     let (main_window, workspace) = open_window(options, cx, |window, cx| {
-        let codex = cx.new(|cx| Switcher::new(store, startup_page, window, cx));
-        cx.new(|cx| Workspace::new(codex, startup_page, cx))
+        let codex = cx.new(|cx| Switcher::new(store, startup.codex_default_tab, window, cx));
+        cx.new(|cx| Workspace::new(codex, startup, cx))
     })
     .expect(crate::tr!("shell.could_not_open_the_codex_switch_window"));
     attach_main_close(main_window, &workspace, cx);

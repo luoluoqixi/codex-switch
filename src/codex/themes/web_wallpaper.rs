@@ -106,7 +106,7 @@ pub(super) fn build(
         Ok(format!(
             "{SCRIPT_PREFIX}{}\n{script}",
             json!({"project": project, "scene": kind == LiveWallpaperKind::Scene,
-                "muted": effects.global_muted || effects.video_muted, "volume": effects.video_volume,
+                "muted": effects.global_muted || effects.video_muted, "volume": effects.effective_volume_percent(),
                 "quality": performance.quality.code(), "overrides": performance.overrides_json()})
         ))
     }

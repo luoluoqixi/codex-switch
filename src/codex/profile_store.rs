@@ -3,7 +3,9 @@
 //! Manages `~/.codex/config.toml` (required) and `~/.codex/auth.json` (optional)
 //! alongside Codex-specific TOML/JSON validation, `config.toml` editing, and
 //! application settings compatibility.
-pub(crate) use crate::persistence::settings::{Settings, StartupPage};
+pub(crate) use crate::persistence::settings::{
+    AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage, StartupPreferences,
+};
 use crate::persistence::{
     files::{read_optional, replace_all},
     paths::application_directory,
@@ -366,13 +368,23 @@ impl Store {
         Ok(self.settings()?.appearance)
     }
 
-    pub(crate) fn startup_page(&self) -> Result<StartupPage> {
-        Ok(self.settings()?.startup_page)
+    pub(crate) fn startup_preferences(&self) -> Result<StartupPreferences> {
+        Ok(self.settings()?.startup_preferences())
     }
 
     pub(crate) fn save_startup_page(&self, page: StartupPage) -> Result<()> {
         let _lock = self.repo.lock()?;
         settings_persistence::save_startup_page(&self.settings_path(), page)
+    }
+
+    pub(crate) fn save_codex_default_tab(&self, tab: CodexDefaultTab) -> Result<()> {
+        let _lock = self.repo.lock()?;
+        settings_persistence::save_codex_default_tab(&self.settings_path(), tab)
+    }
+
+    pub(crate) fn save_antigravity_default_tab(&self, tab: AntigravityDefaultTab) -> Result<()> {
+        let _lock = self.repo.lock()?;
+        settings_persistence::save_antigravity_default_tab(&self.settings_path(), tab)
     }
 
     pub(crate) fn save_antigravity_localization(
@@ -785,69 +797,138 @@ mod tests {
     }
 
     #[test]
-    fn startup_page_defaults_to_profiles_for_legacy_and_invalid_settings() {
+    fn startup_preferences_default_and_migrate_legacy_startup_page() {
         let (_directory, store) = fixture();
-        assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
+        assert_eq!(
+            store.startup_preferences().unwrap(),
+            StartupPreferences::default()
+        );
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
-        assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
+        assert_eq!(
+            store.startup_preferences().unwrap(),
+            StartupPreferences::default()
+        );
         for invalid in [Value::Null, json!(false), json!(42), json!("unknown")] {
             fs::write(
                 &path,
-                serde_json::to_vec(&json!({"maxVersions":10,"startupPage":invalid})).unwrap(),
+                serde_json::to_vec(&json!({
+                    "maxVersions": 10,
+                    "startupPage": invalid,
+                    "codexDefaultTab": invalid,
+                    "antigravityDefaultTab": invalid,
+                }))
+                .unwrap(),
             )
             .unwrap();
-            assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
+            assert_eq!(
+                store.startup_preferences().unwrap(),
+                StartupPreferences::default()
+            );
         }
+
+        // Legacy combined startupPage migrates cleanly to target + default tab.
+        fs::write(&path, br#"{"maxVersions":10,"startupPage":"themes"}"#).unwrap();
+        assert_eq!(
+            store.startup_preferences().unwrap(),
+            StartupPreferences {
+                startup_page: StartupPage::Codex,
+                codex_default_tab: CodexDefaultTab::Themes,
+                antigravity_default_tab: AntigravityDefaultTab::Language,
+            }
+        );
+        fs::write(
+            &path,
+            br#"{"maxVersions":10,"startupPage":"antigravity.themes"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            store.startup_preferences().unwrap(),
+            StartupPreferences {
+                startup_page: StartupPage::Antigravity,
+                codex_default_tab: CodexDefaultTab::Profiles,
+                antigravity_default_tab: AntigravityDefaultTab::Themes,
+            }
+        );
     }
 
     #[test]
-    fn startup_page_survives_reopening_and_preserves_other_settings() {
+    fn startup_preferences_survive_reopening_and_preserve_other_settings() {
         let (_directory, store) = fixture();
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         for page in StartupPage::ALL {
-            let settings = Settings {
-                startup_page: page,
-                launch_hidden_to_tray: true,
-                ..Default::default()
-            };
-            let mut value = json!({"futureSetting":{"preserve":true}});
-            settings.update_json(&mut value).unwrap();
-            assert_eq!(value["startupPage"], page.code());
-            assert_eq!(value["futureSetting"], json!({"preserve":true}));
-            // Exercise persistence without registering real system login items.
-            replace_all(
-                vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
-                |_| Ok(()),
-            )
-            .unwrap();
-            let reopened = Store::new(store.root().to_path_buf());
-            assert_eq!(reopened.startup_page().unwrap(), page);
-            let loaded = reopened.settings().unwrap();
-            assert!(!loaded.launch_at_login);
-            assert!(loaded.launch_hidden_to_tray);
-            assert_eq!(loaded.max_versions, settings.max_versions);
+            for codex_tab in CodexDefaultTab::ALL {
+                for ag_tab in AntigravityDefaultTab::ALL {
+                    let settings = Settings {
+                        startup_page: page,
+                        codex_default_tab: codex_tab,
+                        antigravity_default_tab: ag_tab,
+                        launch_hidden_to_tray: true,
+                        ..Default::default()
+                    };
+                    let mut value = json!({"futureSetting":{"preserve":true}});
+                    settings.update_json(&mut value).unwrap();
+                    assert_eq!(value["startupPage"], page.code());
+                    assert_eq!(value["codexDefaultTab"], codex_tab.code());
+                    assert_eq!(value["antigravityDefaultTab"], ag_tab.code());
+                    assert_eq!(value["futureSetting"], json!({"preserve":true}));
+                    replace_all(
+                        vec![(path.clone(), serde_json::to_vec_pretty(&value).unwrap())],
+                        |_| Ok(()),
+                    )
+                    .unwrap();
+                    let reopened = Store::new(store.root().to_path_buf());
+                    assert_eq!(
+                        reopened.startup_preferences().unwrap(),
+                        StartupPreferences {
+                            startup_page: page,
+                            codex_default_tab: codex_tab,
+                            antigravity_default_tab: ag_tab,
+                        }
+                    );
+                    let loaded = reopened.settings().unwrap();
+                    assert!(!loaded.launch_at_login);
+                    assert!(loaded.launch_hidden_to_tray);
+                    assert_eq!(loaded.max_versions, settings.max_versions);
+                }
+            }
         }
     }
 
     #[test]
-    fn startup_page_shortcut_changes_only_that_setting() {
+    fn startup_and_default_tab_shortcuts_change_only_their_own_setting() {
         let (_directory, store) = fixture();
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         let mut settings = json!({"maxVersions": 12, "unknown": {"preserve": true}});
         fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
-        for page in [StartupPage::CodexThemes, StartupPage::AntigravityLanguage] {
-            store.save_startup_page(page).unwrap();
-            assert_eq!(store.startup_page().unwrap(), page);
-            settings["startupPage"] = json!(page.code());
-            assert_eq!(
-                serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
-                settings
-            );
-        }
+
+        store.save_startup_page(StartupPage::Antigravity).unwrap();
+        settings["startupPage"] = json!("antigravity");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            settings
+        );
+
+        store
+            .save_codex_default_tab(CodexDefaultTab::Themes)
+            .unwrap();
+        settings["codexDefaultTab"] = json!("themes");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            settings
+        );
+
+        store
+            .save_antigravity_default_tab(AntigravityDefaultTab::Themes)
+            .unwrap();
+        settings["antigravityDefaultTab"] = json!("themes");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            settings
+        );
     }
 
     #[test]
@@ -1028,7 +1109,9 @@ mod tests {
                 video_progress_interval: Duration::from_millis(1250),
                 background_playback: false,
                 wallpaper_performance: Default::default(),
-                startup_page: StartupPage::CodexThemes,
+                startup_page: StartupPage::Antigravity,
+                codex_default_tab: CodexDefaultTab::Themes,
+                antigravity_default_tab: AntigravityDefaultTab::Themes,
                 max_versions: 25,
                 language: crate::app::i18n::Language::English,
                 chatgpt_app_path: "C:/Apps/ChatGPT.exe".into(),
@@ -1065,6 +1148,11 @@ mod tests {
             assert_eq!(reopened.appearance().unwrap(), appearance);
             let loaded = reopened.settings().unwrap();
             assert_eq!(loaded.startup_page, settings.startup_page);
+            assert_eq!(loaded.codex_default_tab, settings.codex_default_tab);
+            assert_eq!(
+                loaded.antigravity_default_tab,
+                settings.antigravity_default_tab
+            );
             assert_eq!(
                 loaded.video_progress_interval,
                 settings.video_progress_interval

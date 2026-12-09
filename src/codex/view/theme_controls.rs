@@ -40,6 +40,12 @@ impl Switcher {
         }
     }
 
+    pub(crate) fn set_global_volume(&mut self, volume: u8, cx: &mut Context<Self>) {
+        if self.can_toggle_global_mute() && volume <= 100 && volume != self.themes.global_volume {
+            self.run_with_origin(Operation::GlobalVolume(volume), None, cx);
+        }
+    }
+
     pub(crate) fn select_theme_from_tray(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.loaded && !self.operation_pending() {
             self.run_with_origin(Operation::SelectTheme(id), None, cx);
@@ -407,7 +413,7 @@ mod tests {
                         cx.new(|cx| {
                             crate::app::workspace::Workspace::new(
                                 codex,
-                                crate::persistence::settings::StartupPage::default(),
+                                crate::persistence::settings::StartupPreferences::default(),
                                 cx,
                             )
                         })

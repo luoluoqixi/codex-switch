@@ -158,17 +158,18 @@ impl Switcher {
     }
 
     fn render_main_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |page, id, label| {
+        let tab = |default_tab: CodexDefaultTab, id, label| {
             let owner = cx.entity().downgrade();
             let feedback_owner = owner.clone();
             let disabled = self.prompt_open || !self.loaded || self.operation_pending();
-            crate::app::workspace::startup_page_tab(
-                page,
+            crate::app::workspace::default_tab_item(
                 id,
                 label,
                 owner,
                 disabled,
                 self.prompt_open,
+                move |settings| settings.codex_default_tab == default_tab,
+                move |codex, cx| codex.save_codex_default_tab(default_tab, cx),
                 move |result, cx| {
                     let _ = feedback_owner.update(cx, |this, cx| match result {
                         Ok(()) => {
@@ -190,12 +191,12 @@ impl Switcher {
                 MainPanel::Themes => 1,
             })
             .child(tab(
-                StartupPage::CodexProfiles,
+                CodexDefaultTab::Profiles,
                 "profiles-startup-menu",
                 crate::tr!("view.profiles_tab"),
             ))
             .child(tab(
-                StartupPage::CodexThemes,
+                CodexDefaultTab::Themes,
                 "themes-startup-menu",
                 crate::tr!("view.themes_tab"),
             ))
@@ -230,6 +231,7 @@ impl Switcher {
                     .available()
                     .map(|_| self.render_update_button(cx)),
             )
+            .child(self.render_top_video_volume(cx))
             .child(
                 Button::new("refresh")
                     .ghost()

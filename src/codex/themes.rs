@@ -213,6 +213,7 @@ pub(crate) struct ThemeSnapshot {
     pub composer: ComposerTransparency,
     pub full_ui: bool,
     pub global_muted: bool,
+    pub global_volume: u8,
     pub video_muted: bool,
     pub video_volume: u8,
     pub video_speed_tenths: u8,
@@ -232,6 +233,7 @@ impl Default for ThemeSnapshot {
             composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
+            global_volume: 100,
             video_muted: true,
             video_volume: 100,
             video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
@@ -272,6 +274,7 @@ struct Effects {
     composer: ComposerTransparency,
     full_ui: bool,
     global_muted: bool,
+    global_volume: u8,
     video_muted: bool,
     video_volume: u8,
     video_speed_tenths: u8,
@@ -286,6 +289,7 @@ impl Default for Effects {
             composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
+            global_volume: 100,
             video_muted: true,
             video_volume: 100,
             video_speed_tenths: DEFAULT_VIDEO_SPEED_TENTHS,
@@ -322,6 +326,7 @@ impl Effects {
                 global_muted: get("globalMuted")
                     .as_bool()
                     .unwrap_or(defaults.global_muted),
+                global_volume: percent(get("globalVolume")).unwrap_or(defaults.global_volume),
                 video_muted: get("videoMuted").as_bool().unwrap_or(defaults.video_muted),
                 video_volume: percent(get("videoVolume")).unwrap_or(defaults.video_volume),
                 video_speed_tenths: percent(get("videoSpeedTenths"))
@@ -351,10 +356,27 @@ impl Effects {
             "composerOccludedTransparency": self.composer.occluded,
             "fullUi": self.full_ui,
             "globalMuted": self.global_muted,
+            "globalVolume": self.global_volume,
             "videoMuted": self.video_muted,
             "videoVolume": self.video_volume,
             "videoSpeedTenths": self.video_speed_tenths,
         })
+    }
+
+    pub(super) fn effective_volume_ratio(self) -> f64 {
+        let target = self.video_volume.min(100);
+        let global = self.global_volume.min(100);
+        if global == 100 {
+            f64::from(target) / 100.
+        } else {
+            (f64::from(target) * f64::from(global)) / 10_000.
+        }
+    }
+
+    pub(super) fn effective_volume_percent(self) -> u8 {
+        let target = u16::from(self.video_volume.min(100));
+        let global = u16::from(self.global_volume.min(100));
+        ((target * global + 50) / 100) as u8
     }
 }
 
@@ -548,6 +570,7 @@ impl ThemeService {
             selected: library.selected.clone(),
             full_ui: library.full_ui()?,
             global_muted: library.effects.global_muted,
+            global_volume: library.effects.global_volume,
             video_muted: library.effects.video_muted,
             video_volume: library.effects.video_volume,
             video_speed_tenths: library.effects.video_speed_tenths,
@@ -711,6 +734,12 @@ impl ThemeService {
         .into())
     }
 
+    pub(crate) fn set_global_volume(&self, volume: u8) -> Result<String> {
+        ensure!(volume <= 100, crate::tr!("media.video_volume_range"));
+        self.update_video_preferences(|effects| effects.global_volume = volume)?;
+        Ok(crate::tr!("media.video_sound_saved").into())
+    }
+
     pub(crate) fn set_video_muted(&self, muted: bool) -> Result<String> {
         self.update_video_preferences(|effects| {
             if effects.video_muted && !muted {
@@ -751,6 +780,7 @@ impl ThemeService {
         let mut effects = library.effects;
         update(&mut effects);
         let script = if effects.global_muted != library.effects.global_muted
+            || effects.global_volume != library.effects.global_volume
             || library.video.is_some()
             || library
                 .selected

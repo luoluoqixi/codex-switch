@@ -20,7 +20,7 @@ use crate::codex::desktop::{self, AppAction, AppStatus, DesktopApp};
 use crate::codex::profile_store::{Profile, Snapshot, Store};
 use crate::codex::themes::{ComposerTransparency, ThemeService, ThemeSnapshot};
 use crate::media_library::LiveWallpaperKind;
-use crate::persistence::settings::{Settings, StartupPage};
+use crate::persistence::settings::{AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MainPanel {
@@ -30,10 +30,10 @@ pub(crate) enum MainPanel {
 }
 
 impl MainPanel {
-    pub(crate) fn from_startup_page(page: StartupPage) -> Self {
-        match page {
-            StartupPage::CodexThemes => Self::Themes,
-            _ => Self::Profiles,
+    pub(crate) fn from_default_tab(tab: CodexDefaultTab) -> Self {
+        match tab {
+            CodexDefaultTab::Themes => Self::Themes,
+            CodexDefaultTab::Profiles => Self::Profiles,
         }
     }
 }
@@ -85,6 +85,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(COMMAND_KEYS[0], Refresh, Some("Switcher")),
         KeyBinding::new("f5", Refresh, Some("Switcher")),
+        KeyBinding::new(COMMAND_KEYS[0], Refresh, Some("AntigravityPanel")),
+        KeyBinding::new("f5", Refresh, Some("AntigravityPanel")),
         KeyBinding::new(COMMAND_KEYS[1], SaveBackup, Some("Switcher")),
         KeyBinding::new(COMMAND_KEYS[2], NewBackup, Some("Switcher")),
         KeyBinding::new("up", PreviousProfile, Some("Profiles")),
@@ -142,6 +144,7 @@ enum Operation {
     ImportMedia(crate::media_library::MediaMode, Vec<PathBuf>),
     ThemeEffects(u8, u8, ComposerTransparency, u8, bool),
     GlobalMuted(bool),
+    GlobalVolume(u8),
     VideoMuted(bool),
     VideoVolume(u8),
     VideoSpeed(u8),
@@ -289,6 +292,28 @@ impl Switcher {
         Ok(())
     }
 
+    pub(crate) fn save_codex_default_tab(
+        &mut self,
+        tab: CodexDefaultTab,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.store.save_codex_default_tab(tab)?;
+        self.snapshot.settings.codex_default_tab = tab;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn save_antigravity_default_tab(
+        &mut self,
+        tab: AntigravityDefaultTab,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.store.save_antigravity_default_tab(tab)?;
+        self.snapshot.settings.antigravity_default_tab = tab;
+        cx.notify();
+        Ok(())
+    }
+
     pub(crate) fn save_antigravity_localization(
         &mut self,
         enabled: bool,
@@ -326,6 +351,12 @@ impl Switcher {
         self.loaded && !self.operation_pending()
     }
 
+    pub(crate) fn report_shell_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.message = message;
+        self.is_error = false;
+        cx.notify();
+    }
+
     pub(crate) fn report_shell_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.message = message;
         self.is_error = true;
@@ -338,11 +369,11 @@ impl Switcher {
 
     pub fn new(
         store: Store,
-        startup_page: StartupPage,
+        default_tab: CodexDefaultTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let main_panel = MainPanel::from_startup_page(startup_page);
+        let main_panel = MainPanel::from_default_tab(default_tab);
         let theme_view_path = store.state_file("theme-view.json");
         let theme_service = ThemeService::with_legacy_profile(
             store.state_file("theme-state.json"),
@@ -519,6 +550,7 @@ impl Switcher {
                 | Operation::ImportMedia(_, _)
                 | Operation::ThemeEffects(..)
                 | Operation::GlobalMuted(_)
+                | Operation::GlobalVolume(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
                 | Operation::VideoSpeed(_)
@@ -543,6 +575,10 @@ impl Switcher {
         };
         let volume_update = match &operation {
             Operation::VideoVolume(volume) => Some(*volume),
+            _ => None,
+        };
+        let global_volume_update = match &operation {
+            Operation::GlobalVolume(volume) => Some(*volume),
             _ => None,
         };
         let close_auxiliary = matches!(operation, Operation::Create(_));
@@ -577,9 +613,10 @@ impl Switcher {
                 crate::tr!("media.applying_scene").into()
             }
             Operation::DeleteMedia(_, _) => crate::tr!("media.deleting").into(),
-            Operation::GlobalMuted(_) | Operation::VideoMuted(_) | Operation::VideoVolume(_) => {
-                crate::tr!("media.video_sound_saving").into()
-            }
+            Operation::GlobalMuted(_)
+            | Operation::GlobalVolume(_)
+            | Operation::VideoMuted(_)
+            | Operation::VideoVolume(_) => crate::tr!("media.video_sound_saving").into(),
             Operation::VideoSpeed(_) => crate::tr!("media.video_speed_saving").into(),
             Operation::ImportThemes(_) => crate::tr!("view.importing_themes").into(),
             Operation::ImportMedia(_, _) => crate::tr!("media.importing").into(),
@@ -614,6 +651,7 @@ impl Switcher {
                 | Operation::ImportMedia(_, _)
                 | Operation::ThemeEffects(..)
                 | Operation::GlobalMuted(_)
+                | Operation::GlobalVolume(_)
                 | Operation::VideoMuted(_)
                 | Operation::VideoVolume(_)
                 | Operation::VideoSpeed(_)
@@ -825,6 +863,14 @@ impl Switcher {
                             ..Default::default()
                         })
                 }
+                Operation::GlobalVolume(volume) => {
+                    theme_service
+                        .set_global_volume(volume)
+                        .map(|message| Outcome {
+                            message,
+                            ..Default::default()
+                        })
+                }
                 Operation::VideoMuted(muted) => {
                     theme_service.set_video_muted(muted).map(|message| Outcome {
                         message,
@@ -894,6 +940,9 @@ impl Switcher {
                 }
                 if success && let Some(volume) = volume_update {
                     this.themes.video_volume = volume;
+                }
+                if success && let Some(volume) = global_volume_update {
+                    this.themes.global_volume = volume;
                 }
                 let webview2 = result.as_ref().is_err_and(|error| error.is::<crate::codex::themes::WebView2Initialization>());
                 if image_framing_saved && let Some((path, framing)) = applied_image {

@@ -14,6 +14,8 @@ assets::icon_assets!(
         LayoutGrid,
         LocateFixed,
         List,
+        ListChecks,
+        MessageSquare,
         CircleQuestionMark,
         SkipBack,
         SkipForward,
@@ -30,13 +32,24 @@ assets::icon_assets!(
 
 pub(super) const CODEX_ICON: &str = "targets/codex.png";
 pub(super) const ANTIGRAVITY_ICON: &str = "targets/antigravity.png";
+pub(crate) const WALLPAPER_ENGINE_ICON: &str = "targets/wallpaper-engine.png";
+pub(crate) const DREAMSKIN_ICON: &str = "targets/dreamskin.png";
 
-// The originals are icon-codex-light.png in ChatGPT.app and icon.icns in Antigravity.app.
-const TARGET_ICONS: [(&str, &[u8]); 2] = [
+// The originals are icon-codex-light.png in ChatGPT.app, icon.icns in Antigravity.app,
+// the app icon extracted from wallpaper64.exe, and the dreamskin.cc site icon.
+const TARGET_ICONS: [(&str, &[u8]); 4] = [
     (CODEX_ICON, include_bytes!("../../assets/targets/codex.png")),
     (
         ANTIGRAVITY_ICON,
         include_bytes!("../../assets/targets/antigravity.png"),
+    ),
+    (
+        WALLPAPER_ENGINE_ICON,
+        include_bytes!("../../assets/targets/wallpaper-engine.png"),
+    ),
+    (
+        DREAMSKIN_ICON,
+        include_bytes!("../../assets/targets/dreamskin.png"),
     ),
 ];
 
@@ -110,6 +123,9 @@ mod tests {
             IconName::ArrowLeftRight,
             IconName::SlidersHorizontal,
             IconName::FolderOpen,
+            IconName::ListChecks,
+            IconName::MessageSquare,
+            IconName::Check,
         ] {
             let bytes = AppAssets.load(icon.path().as_ref()).unwrap().unwrap();
             assert!(String::from_utf8_lossy(&bytes).contains("<svg"));
@@ -119,7 +135,7 @@ mod tests {
     #[test]
     fn target_icons_are_embedded_pngs() {
         let assets = AppAssets.list("targets/").unwrap();
-        assert_eq!(assets.len(), 2);
+        assert_eq!(assets.len(), 4);
         for path in assets {
             let bytes = AppAssets.load(path.as_ref()).unwrap().unwrap();
             let icon =

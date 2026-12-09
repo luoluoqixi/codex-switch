@@ -10,7 +10,7 @@ use crate::codex::desktop;
 use crate::codex::view::{OperationFinished, Switcher};
 use crate::media_library::quality::WallpaperPerformance;
 use crate::media_library::wallpaper_app;
-use crate::persistence::settings::{Settings, StartupPage};
+use crate::persistence::settings::{AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
@@ -123,6 +123,8 @@ pub(crate) struct SettingsWindow {
     appearance: Appearance,
     animation_effects: AnimationEffects,
     startup_page: StartupPage,
+    codex_default_tab: CodexDefaultTab,
+    antigravity_default_tab: AntigravityDefaultTab,
     resetting_window_size: bool,
     cache_busy: bool,
     cache_usage: Option<u64>,
@@ -351,6 +353,8 @@ impl SettingsWindow {
             appearance: settings.appearance,
             animation_effects: settings.animation_effects,
             startup_page: settings.startup_page,
+            codex_default_tab: settings.codex_default_tab,
+            antigravity_default_tab: settings.antigravity_default_tab,
             resetting_window_size: false,
             cache_busy: false,
             cache_usage: None,
@@ -530,6 +534,8 @@ impl SettingsWindow {
                     background_playback: self.background_playback,
                     wallpaper_performance: self.wallpaper_performance,
                     startup_page: self.startup_page,
+                    codex_default_tab: self.codex_default_tab,
+                    antigravity_default_tab: self.antigravity_default_tab,
                     max_versions,
                     theme_image_directory: self
                         .image_directory
@@ -718,6 +724,80 @@ impl SettingsWindow {
                                         return;
                                     }
                                     this.startup_page = page;
+                                    this.error.clear();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn render_codex_default_tab(
+        &self,
+        selected: CodexDefaultTab,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        Button::new("codex-default-tab")
+            .outline()
+            .w_56()
+            .justify_between()
+            .label(selected.label())
+            .icon(IconName::ChevronDown)
+            .accessibility_label(crate::tr!("settings_window.codex_default_tab"))
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for tab in CodexDefaultTab::ALL {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(tab.label())
+                            .checked(tab == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.operation_pending(cx) {
+                                        return;
+                                    }
+                                    this.codex_default_tab = tab;
+                                    this.error.clear();
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn render_antigravity_default_tab(
+        &self,
+        selected: AntigravityDefaultTab,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        Button::new("antigravity-default-tab")
+            .outline()
+            .w_56()
+            .justify_between()
+            .label(selected.label())
+            .icon(IconName::ChevronDown)
+            .accessibility_label(crate::tr!("settings_window.antigravity_default_tab"))
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for tab in AntigravityDefaultTab::ALL {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(tab.label())
+                            .checked(tab == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if this.operation_pending(cx) {
+                                        return;
+                                    }
+                                    this.antigravity_default_tab = tab;
                                     this.error.clear();
                                     cx.notify();
                                 });
@@ -978,10 +1058,44 @@ impl SettingsWindow {
                     .gap_3()
                     .child(
                         div()
+                            .w_40()
+                            .flex_shrink_0()
                             .text_sm()
                             .child(crate::tr!("settings_window.startup_page")),
                     )
                     .child(self.render_startup_page(self.startup_page, busy, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w_40()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .child(crate::tr!("settings_window.codex_default_tab")),
+                    )
+                    .child(self.render_codex_default_tab(self.codex_default_tab, busy, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w_40()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .child(crate::tr!("settings_window.antigravity_default_tab")),
+                    )
+                    .child(self.render_antigravity_default_tab(
+                        self.antigravity_default_tab,
+                        busy,
+                        cx,
+                    )),
             )
             .child(
                 Switch::new("launch-at-login")
@@ -1375,19 +1489,11 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .font_semibold()
                     .child(crate::tr!("settings_window.thumbnail_cache")),
-            )
-            .child(
-                Button::new("open-thumbnail-cache")
-                    .outline()
-                    .icon(IconName::FolderOpen)
-                    .label(crate::tr!("media.cache_open"))
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_thumbnail_cache(cx))),
             )
             .child(self.render_thumbnail_cache_actions(busy, cx))
             .child(

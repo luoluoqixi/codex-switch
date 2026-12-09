@@ -36,6 +36,7 @@ pub(super) struct ThemePanel {
     blur_slider: Entity<SliderState>,
     video_volume_slider: Entity<SliderState>,
     video_volume_focus: FocusHandle,
+    top_video_volume_focus: FocusHandle,
     video_volume_dirty: bool,
     video_volume_adjusting: bool,
     video_volume_saving: bool,
@@ -170,6 +171,7 @@ impl ThemePanel {
             blur_slider,
             video_volume_slider,
             video_volume_focus: cx.focus_handle().tab_stop(true),
+            top_video_volume_focus: cx.focus_handle().tab_stop(true),
             video_volume_dirty: false,
             video_volume_adjusting: false,
             video_volume_saving: false,
@@ -220,6 +222,7 @@ impl Switcher {
             && self.themes.composer == snapshot.composer
             && self.themes.full_ui == snapshot.full_ui
             && self.themes.global_muted == snapshot.global_muted
+            && self.themes.global_volume == snapshot.global_volume
             && self.themes.video_muted == snapshot.video_muted
             && self.themes.video_volume == snapshot.video_volume
             && self.themes.video_speed_tenths == snapshot.video_speed_tenths
@@ -391,6 +394,37 @@ impl Switcher {
         disabled: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        self.render_video_volume_control(
+            "",
+            &self.theme_ui.video_volume_focus,
+            Anchor::BottomCenter,
+            true,
+            disabled,
+            cx,
+        )
+    }
+
+    pub(super) fn render_top_video_volume(&self, cx: &Context<Self>) -> impl IntoElement {
+        let disabled = !self.loaded || self.operation_pending();
+        self.render_video_volume_control(
+            "top-",
+            &self.theme_ui.top_video_volume_focus,
+            Anchor::TopCenter,
+            false,
+            disabled,
+            cx,
+        )
+    }
+
+    fn render_video_volume_control(
+        &self,
+        id_prefix: &'static str,
+        focus: &FocusHandle,
+        anchor: Anchor,
+        compact: bool,
+        disabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         let entity_step = entity.clone();
         let muted = self.themes.video_muted || self.themes.global_muted;
@@ -399,12 +433,17 @@ impl Switcher {
             && (!disabled || self.theme_ui.video_volume_saving);
         crate::media_library::ui::transport::render_volume_popover(
             crate::media_library::ui::transport::VolumeControlProps {
-                id_prefix: "",
+                id_prefix,
+                trigger_id: None,
                 slider: &self.theme_ui.video_volume_slider,
-                focus: &self.theme_ui.video_volume_focus,
+                focus,
+                anchor,
                 muted,
                 disabled,
                 wheel_enabled,
+                compact,
+                mute_label: None,
+                unmute_label: None,
             },
             move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
@@ -694,67 +733,200 @@ impl Switcher {
             layout.list_id(),
             usize::from(self.theme_ui.view.size(layout)),
         );
-        div().id("themes-panel").flex().flex_col().flex_1().min_w_0().min_h_0()
+        div()
+            .id("themes-panel")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             // Set the id on `Scrollable` (after `overflow_y_scrollbar()`), not
             // just the inner `div`, so `Scrollable`'s default `Location::caller()`
             // id does not split `TabBar("media-modes")`'s element path between
             // `render_theme_panel` and `render_media_panel`.
-            .child(div().flex().flex_col().flex_shrink_0()
-                .h_auto().max_h(relative(0.46)).overflow_y_scrollbar().id("theme-toolbar")
-                .child(self.render_library_header(cx))
-                .child(div().flex().items_center().flex_shrink_0().flex_wrap().gap_2().px_3().py_2()
-                    .child(div().font_semibold().flex_1().child(crate::tr!("theme_panel.themes"; count = count)))
-                    .child(self.render_theme_layout(cx))
-                    .child(Button::new("theme-multi-select").outline().small().selected(self.theme_ui.multi_select)
-                        .label(if self.theme_ui.multi_select { crate::tr!("view.done") } else { crate::tr!("view.select") })
-                        .disabled(disabled || count == 0)
-                        .on_click(cx.listener(|this, _, _, cx| { this.theme_ui.multi_select = !this.theme_ui.multi_select; this.theme_ui.checked.clear(); cx.notify(); })))
-                    .children(self.theme_ui.multi_select.then(|| Button::new("select-all-themes").ghost().small().label(crate::tr!("view.select_all"))
-                        .disabled(disabled || self.theme_ui.checked.len() == count).on_click(cx.listener(|this, _, _, cx| this.select_all_themes(cx)))))
-                    .children(self.theme_ui.multi_select.then(|| Button::new("clear-theme-selection").ghost().small().label(crate::tr!("view.deselect_all"))
-                        .disabled(disabled || self.theme_ui.checked.is_empty()).on_click(cx.listener(|this, _, _, cx| { this.theme_ui.checked.clear(); cx.notify(); }))))
-                    .child(self.render_theme_sort(cx))
-                    .child(Button::new("import-theme").outline().small().icon(IconName::FileUp).label(crate::tr!("theme_controls.import"))
-                        .tooltip(crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_files")).disabled(disabled)
-                        .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))))
-                    .child(self.render_gallery_button(disabled, cx))
-                    .child(self.render_library_folder_button(disabled, cx))
-                    .child(self.render_thumbnail_cache_button(cx)))
-                .child(self.render_drop_hint(crate::media_library::MediaMode::Themes, cx)))
-            .child(div().on_children_prepainted(grid_observer).id("theme-drop-target").test_support().flex().flex_col().flex_1().min_h_0().relative().track_focus(&self.theme_focus).key_context("Themes")
-                .can_drop(move |value, _, _| !disabled && value.is::<ExternalPaths>())
-                .drag_over::<ExternalPaths>(move |style, _, _, cx| if !disabled { style.bg(cx.theme().muted) } else { style })
-                .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.import_dropped_files(files, window, cx)))
-                .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| this.move_theme_selection(-(this.theme_columns() as isize), cx)))
-                .on_action(cx.listener(|this, _: &NextProfile, _, cx| this.move_theme_selection(this.theme_columns() as isize, cx)))
-                .on_action(cx.listener(|this, _: &PreviousTheme, _, cx| this.move_theme_selection(-1, cx)))
-                .on_action(cx.listener(|this, _: &NextTheme, _, cx| this.move_theme_selection(1, cx)))
-                .on_action(cx.listener(|this, _: &FirstTheme, _, cx| this.move_theme_selection(isize::MIN, cx)))
-                .on_action(cx.listener(|this, _: &LastTheme, _, cx| this.move_theme_selection(isize::MAX, cx)))
-                .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| this.switch_selected_theme(window, cx)))
-                .on_action(cx.listener(|this, _: &DeleteThemes, window, cx| this.confirm_delete_themes(this.theme_targets(), window, cx)))
-                .on_action(cx.listener(|this, _: &SelectAllThemes, _, cx| this.select_all_themes(cx)))
-                .on_action(cx.listener(|this, _: &ToggleThemeSelection, _, cx| {
-                    if this.theme_ui.multi_select && let Some(id) = this.theme_ui.selected.clone() {
-                        this.toggle_theme_checked(&id, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &EditSelectedTheme, window, cx| {
-                    if let Some(id) = this.theme_ui.selected.clone() { this.edit_theme(id, window, cx); }
-                }))
-                .child(if count == 0 {
-                    div().flex().flex_col().flex_1().items_center().justify_center().gap_2().p_4()
-                        .child(div().font_semibold().child(if loading { crate::tr!("theme_panel.loading") } else { crate::tr!("theme_panel.empty") }))
-                        .children((!loading).then(|| div().text_xs().text_color(cx.theme().muted_foreground).child(self.themes.library_error.clone().unwrap_or_else(|| crate::tr!("theme_panel.empty_help").into())))).into_any_element()
-                } else {
-                    uniform_list(list_id, count.div_ceil(columns), move |range, _, cx| entity.update(cx, |this, cx| {
-                        range.map(|ix| match layout {
-                            ThemeLayout::List => this.render_theme_row(&this.themes.themes[ix], cx).into_any_element(),
-                            ThemeLayout::Grid => this.render_theme_grid_row(ix, columns, cx).into_any_element(),
-                        }).collect()
-                    })).track_scroll(&self.theme_ui.scroll).w_full().flex_1().min_h_0().into_any_element()
-                }).child(Scrollbar::vertical(&self.theme_ui.scroll).viewport_from_layout()))
-            .child(self.render_theme_actions(inline_effects, cx)).into_any_element()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .h_auto()
+                    .max_h(relative(0.46))
+                    .overflow_y_scrollbar()
+                    .id("theme-toolbar")
+                    .child(self.render_library_header(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .flex_wrap()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .child(chrome::render_library_heading(
+                                "codex-themes",
+                                crate::tr!("theme_panel.themes"; count = count),
+                                crate::media_library::MediaMode::Themes,
+                                cx,
+                            ))
+                            .child({
+                                let toggle_view = cx.entity().downgrade();
+                                let all_view = toggle_view.clone();
+                                let clear_view = toggle_view.clone();
+                                chrome::render_selection_controls(
+                                    "codex-themes",
+                                    self.theme_ui.multi_select,
+                                    self.theme_ui.checked.len(),
+                                    count,
+                                    disabled,
+                                    move |_, cx| {
+                                        let _ = toggle_view.update(cx, |this, cx| {
+                                            this.theme_ui.multi_select =
+                                                !this.theme_ui.multi_select;
+                                            this.theme_ui.checked.clear();
+                                            cx.notify();
+                                        });
+                                    },
+                                    move |_, cx| {
+                                        let _ = all_view
+                                            .update(cx, |this, cx| this.select_all_themes(cx));
+                                    },
+                                    move |_, cx| {
+                                        let _ = clear_view.update(cx, |this, cx| {
+                                            this.theme_ui.checked.clear();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            })
+                            .child(self.render_theme_layout(cx))
+                            .child(self.render_theme_sort(cx))
+                            .child({
+                                let import_view = cx.entity().downgrade();
+                                chrome::render_import_button(
+                                    "import-theme",
+                                    crate::media_library::MediaMode::Themes,
+                                    disabled,
+                                    move |window, cx| {
+                                        let _ = import_view
+                                            .update(cx, |this, cx| this.import_theme(window, cx));
+                                    },
+                                )
+                            })
+                            .child(self.render_gallery_button(disabled, cx))
+                            .child(self.render_library_folder_button(disabled, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .on_children_prepainted(grid_observer)
+                    .id("theme-drop-target")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .track_focus(&self.theme_focus)
+                    .key_context("Themes")
+                    .can_drop(move |value, _, _| !disabled && value.is::<ExternalPaths>())
+                    .drag_over::<ExternalPaths>(move |style, _, _, cx| {
+                        if !disabled {
+                            style.bg(cx.theme().muted)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                        this.import_dropped_files(files, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousProfile, _, cx| {
+                        this.move_theme_selection(-(this.theme_columns() as isize), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &NextProfile, _, cx| {
+                        this.move_theme_selection(this.theme_columns() as isize, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PreviousTheme, _, cx| {
+                        this.move_theme_selection(-1, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &NextTheme, _, cx| this.move_theme_selection(1, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &FirstTheme, _, cx| {
+                        this.move_theme_selection(isize::MIN, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &LastTheme, _, cx| {
+                        this.move_theme_selection(isize::MAX, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| {
+                        this.switch_selected_theme(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &DeleteThemes, window, cx| {
+                        this.confirm_delete_themes(this.theme_targets(), window, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &SelectAllThemes, _, cx| this.select_all_themes(cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &ToggleThemeSelection, _, cx| {
+                        if this.theme_ui.multi_select
+                            && let Some(id) = this.theme_ui.selected.clone()
+                        {
+                            this.toggle_theme_checked(&id, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &EditSelectedTheme, window, cx| {
+                        if let Some(id) = this.theme_ui.selected.clone() {
+                            this.edit_theme(id, window, cx);
+                        }
+                    }))
+                    .child(if count == 0 {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .p_4()
+                            .child(div().font_semibold().child(if loading {
+                                crate::tr!("theme_panel.loading")
+                            } else {
+                                crate::tr!("theme_panel.empty")
+                            }))
+                            .children((!loading).then(|| {
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(self.themes.library_error.clone().unwrap_or_else(|| {
+                                        crate::tr!("theme_panel.empty_help").into()
+                                    }))
+                            }))
+                            .into_any_element()
+                    } else {
+                        uniform_list(list_id, count.div_ceil(columns), move |range, _, cx| {
+                            entity.update(cx, |this, cx| {
+                                range
+                                    .map(|ix| match layout {
+                                        ThemeLayout::List => this
+                                            .render_theme_row(&this.themes.themes[ix], cx)
+                                            .into_any_element(),
+                                        ThemeLayout::Grid => this
+                                            .render_theme_grid_row(ix, columns, cx)
+                                            .into_any_element(),
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .track_scroll(&self.theme_ui.scroll)
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .into_any_element()
+                    })
+                    .child(Scrollbar::vertical(&self.theme_ui.scroll).viewport_from_layout()),
+            )
+            .child(self.render_theme_actions(inline_effects, cx))
+            .into_any_element()
     }
 
     fn selected_theme(&self) -> Option<&ThemeEntry> {
@@ -811,7 +983,9 @@ impl Switcher {
                         Button::new("switch-theme")
                             .primary()
                             .icon(IconName::ArrowLeftRight)
-                            .label(crate::tr!("theme_panel.switch"))
+                            .label(crate::tr!("media.apply"))
+                            .tooltip(crate::tr!("theme_panel.switch"))
+                            .accessibility_label(crate::tr!("theme_panel.switch"))
                             .disabled(
                                 disabled
                                     || self.theme_ui.multi_select
@@ -827,7 +1001,8 @@ impl Switcher {
                         return Button::new("preview-selected-theme")
                             .outline()
                             .icon(IconName::Eye)
-                            .label(crate::tr!("media.preview"))
+                            .tooltip(crate::tr!("media.preview"))
+                            .accessibility_label(crate::tr!("media.preview"))
                             .disabled(
                                 disabled
                                     || self.theme_ui.multi_select
@@ -849,7 +1024,8 @@ impl Switcher {
                         Button::new("edit-selected-theme")
                             .outline()
                             .icon(IconName::FilePen)
-                            .label(crate::tr!("theme_panel.edit"))
+                            .tooltip(crate::tr!("theme_panel.edit"))
+                            .accessibility_label(crate::tr!("theme_panel.edit"))
                             .disabled(
                                 disabled
                                     || self.theme_ui.multi_select
@@ -863,54 +1039,22 @@ impl Switcher {
                                 }
                             })),
                     )
-                    .child(
-                        Button::new("disable-theme")
-                            .outline()
-                            .label(crate::tr!("shell.theme_off"))
-                            .disabled(disabled || self.themes.selected.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.run(Operation::SelectTheme(None), window, cx)
-                            })),
-                    )
-                    .child(
-                        Checkbox::new("full-theme-ui")
-                            .ml_2()
-                            .flex_shrink_0()
-                            .label(crate::tr!("theme_controls.full_ui"))
-                            // Media keeps its own switch per item; themes share one.
-                            .tooltip(format!(
-                                "{}\n{}",
-                                crate::tr!("theme_controls.mode_help"),
-                                if self.themes.media_path().is_some() {
-                                    crate::tr!("theme_panel.media_effects_help")
-                                } else {
-                                    crate::tr!("theme_panel.effects_help")
-                                },
-                            ))
-                            .checked(self.theme_ui.full_ui)
-                            .disabled(effects_disabled)
-                            .on_click(cx.listener(|this, value, _, cx| {
-                                this.theme_ui.full_ui = *value;
-                                this.theme_ui.dirty = true;
-                                this.flush_theme_effects(cx);
-                            })),
-                    )
-                    .child(div().flex_1())
-                    .child(
+                    .child({
+                        let delete_label = if self.theme_ui.multi_select {
+                            crate::tr!("view.delete"; arg0 = self.theme_ui.checked.len())
+                        } else {
+                            crate::tr!("view.delete_2").into()
+                        };
                         Button::new("delete-theme")
                             .danger()
-                            .small()
                             .icon(IconName::Trash)
-                            .label(if self.theme_ui.multi_select {
-                                crate::tr!("view.delete"; arg0 = self.theme_ui.checked.len())
-                            } else {
-                                crate::tr!("view.delete_2").into()
-                            })
+                            .tooltip(delete_label.clone())
+                            .accessibility_label(delete_label)
                             .disabled(disabled || self.theme_targets().is_empty())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_delete_themes(this.theme_targets(), window, cx)
-                            })),
-                    ),
+                            }))
+                    }),
             )
             .child(self.render_effect_sliders(inline_effects, effects_disabled, cx))
     }

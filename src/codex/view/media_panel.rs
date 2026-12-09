@@ -52,7 +52,6 @@ pub(super) struct MediaPanel {
     visited_images: bool,
     refresh_again: bool,
     initial_mode_pending: bool,
-    cache_busy: bool,
     hovered_workshop_preview: Option<PathBuf>,
     workshop_filter: WorkshopFilter,
     workshop_matches: Vec<usize>,
@@ -76,7 +75,6 @@ impl MediaPanel {
             visited_images: false,
             refresh_again: false,
             initial_mode_pending: true,
-            cache_busy: false,
             hovered_workshop_preview: None,
             workshop_filter: WorkshopFilter::default(),
             workshop_matches: Vec::new(),
@@ -214,6 +212,75 @@ impl Switcher {
         }
     }
 
+    pub(crate) fn import_media(
+        &mut self,
+        mode: MediaMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending()
+            || !self.loaded
+            || self.theme_ui.media.busy
+            || !matches!(mode, MediaMode::Images | MediaMode::Videos)
+        {
+            return;
+        }
+        self.prompt_open = true;
+        let owner = cx.entity().downgrade();
+        let origin = window.window_handle();
+        let prompt = if mode == MediaMode::Images {
+            crate::tr!("media.choose_images")
+        } else {
+            crate::tr!("media.choose_videos")
+        };
+        cx.notify();
+        cx.defer(move |cx| {
+            let receiver = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some(prompt.into()),
+            });
+            cx.spawn(async move |cx| {
+                let result = receiver.await;
+                cx.update(|cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.prompt_open = false;
+                        match result {
+                            Ok(Ok(Some(paths))) => {
+                                if !paths.is_empty() {
+                                    this.theme_ui.media.set_source_filter(mode, None);
+                                    this.run_with_origin(
+                                        Operation::ImportMedia(mode, paths),
+                                        Some(origin),
+                                        cx,
+                                    );
+                                }
+                            }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(error)) => this.show_theme_error(
+                                crate::tr!(
+                                    "theme_controls.could_not_select_theme_files";
+                                    error = format!("{:#}", error)
+                                ),
+                                cx,
+                            ),
+                            Err(_) => this.show_theme_error(
+                                crate::tr!(
+                                    "theme_controls.the_file_picker_returned_no_result_try_again"
+                                )
+                                .into(),
+                                cx,
+                            ),
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+        });
+    }
+
     pub(super) fn import_dropped_files(
         &mut self,
         files: &ExternalPaths,
@@ -240,10 +307,6 @@ impl Switcher {
             MediaMode::WallpaperEngine => return,
         };
         self.run(operation, window, cx);
-    }
-
-    pub(super) fn render_drop_hint(&self, mode: MediaMode, cx: &App) -> Div {
-        crate::media_library::ui::chrome::render_drop_hint(mode, cx)
     }
 
     pub(super) fn clear_workshop_preview_hover(&mut self) {
@@ -325,81 +388,6 @@ impl Switcher {
             });
         });
         window.focus(&self.theme_focus, cx);
-        cx.notify();
-    }
-
-    pub(super) fn render_thumbnail_cache_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new("rebuild-thumbnail-cache")
-            .outline()
-            .small()
-            .label(if self.theme_ui.media.cache_busy {
-                crate::tr!("media.cache_rebuilding")
-            } else {
-                crate::tr!("media.cache_rebuild")
-            })
-            .tooltip(crate::tr!("media.cache_rebuild_help"))
-            .disabled(
-                self.operation_pending()
-                    || self.theme_ui.media.busy
-                    || self.theme_ui.media.cache_busy,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.rebuild_thumbnails(cx)))
-    }
-
-    fn rebuild_thumbnails(&mut self, cx: &mut Context<Self>) {
-        if self.theme_ui.media.cache_busy || self.theme_ui.media.busy || self.operation_pending() {
-            return;
-        }
-        let mode = self.theme_ui.media.mode;
-        if mode == MediaMode::WallpaperEngine {
-            return;
-        }
-        let previews: Vec<_> = if mode == MediaMode::Themes {
-            self.themes
-                .themes
-                .iter()
-                .filter_map(|e| e.preview.clone())
-                .collect()
-        } else {
-            self.theme_ui
-                .media
-                .snapshot
-                .entries(mode)
-                .iter()
-                .filter_map(|e| e.preview.clone())
-                .collect()
-        };
-        self.theme_ui.media.cache_busy = true;
-        let job = cx.background_spawn(async move {
-            crate::media_library::thumbnail_cache::rebuild(mode, &previews)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                this.theme_ui.media.cache_busy = false;
-                // Bump asset keys in place; rebuilding must not reset selection or scroll.
-                if mode == MediaMode::Themes {
-                    for entry in &mut this.themes.themes {
-                        if let Some(p) = &mut entry.preview { p.refresh_revision(); }
-                    }
-                } else {
-                    let entries = match mode {
-                        MediaMode::Images => &mut this.theme_ui.media.snapshot.images,
-                        MediaMode::Videos => &mut this.theme_ui.media.snapshot.videos,
-                        _ => &mut this.theme_ui.media.snapshot.wallpapers,
-                    };
-                    for entry in entries { if let Some(p) = &mut entry.preview { p.refresh_revision(); } }
-                }
-                match result {
-                    Ok((generated, failed)) => {
-                        this.message = crate::tr!("media.cache_rebuilt"; library = mode.label(), generated = generated, failed = failed);
-                        this.is_error = failed > 0;
-                    }
-                    Err(error) => this.report_shell_error(format!("{error:#}"), cx),
-                }
-                cx.notify();
-            });
-        }).detach();
         cx.notify();
     }
 
@@ -604,17 +592,27 @@ impl Switcher {
                             .child(self.themes.status.message()),
                     ),
             )
-            .child(
-                Button::new("locate-active-theme")
-                    .ghost()
-                    .icon(gpui_kit::assets::IconName::LocateFixed)
-                    .accessibility_label(crate::tr!("media.locate_active"))
-                    .tooltip(crate::tr!("media.locate_active"))
-                    .disabled(self.themes.selected.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.locate_active_theme(window, cx)),
-                    ),
-            )
+            .child({
+                let locate_entity = cx.entity().downgrade();
+                let off_entity = locate_entity.clone();
+                let off_disabled =
+                    self.operation_pending() || !self.loaded || self.themes.selected.is_none();
+                crate::media_library::ui::chrome::render_active_theme_actions(
+                    "locate-active-theme",
+                    "disable-theme",
+                    self.themes.selected.is_none(),
+                    off_disabled,
+                    move |window, cx| {
+                        let _ = locate_entity
+                            .update(cx, |this, cx| this.locate_active_theme(window, cx));
+                    },
+                    move |window, cx| {
+                        let _ = off_entity.update(cx, |this, cx| {
+                            this.run(Operation::SelectTheme(None), window, cx)
+                        });
+                    },
+                )
+            })
             .child(crate::media_library::tabs::render(
                 "media-modes",
                 &MediaMode::ALL,
@@ -649,13 +647,14 @@ impl Switcher {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        Button::new("theme-gallery")
-            .outline()
-            .small()
-            .icon(IconName::ExternalLink)
-            .label(crate::tr!("theme_panel.gallery"))
-            .disabled(disabled)
-            .on_click(cx.listener(|this, _, _, cx| this.open_theme_gallery(cx)))
+        let entity = cx.entity().downgrade();
+        crate::media_library::ui::chrome::render_download_themes_button(
+            "theme-gallery",
+            disabled,
+            move |_, cx| {
+                let _ = entity.update(cx, |this, cx| this.open_theme_gallery(cx));
+            },
+        )
     }
     pub(super) fn render_library_folder_button(
         &self,
@@ -688,13 +687,14 @@ impl Switcher {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        Button::new("open-wallpaper-engine")
-            .outline()
-            .small()
-            .icon(IconName::ExternalLink)
-            .label(crate::tr!("media.open_wallpaper_engine"))
-            .disabled(disabled)
-            .on_click(cx.listener(|this, _, window, cx| this.open_wallpaper_engine(window, cx)))
+        let entity = cx.entity().downgrade();
+        crate::media_library::ui::chrome::render_open_wallpaper_engine_button(
+            "open-wallpaper-engine",
+            disabled,
+            move |window, cx| {
+                let _ = entity.update(cx, |this, cx| this.open_wallpaper_engine(window, cx));
+            },
+        )
     }
 
     pub(crate) fn media_sources_map(&self) -> std::collections::BTreeMap<String, Vec<PathBuf>> {
@@ -1242,16 +1242,17 @@ impl Switcher {
                             .gap_2()
                             .px_3()
                             .py_2()
-                            .child(div().flex_1().font_semibold().child(format!(
-                                "{} · {}",
-                                mode.label(),
-                                count
-                            )))
-                            .child(self.render_theme_layout(cx))
+                            .child(crate::media_library::ui::chrome::render_library_heading(
+                                "codex-media",
+                                format!("{} · {}", mode.label(), count),
+                                mode,
+                                cx,
+                            ))
                             .children(
                                 matches!(mode, MediaMode::Images | MediaMode::Videos)
                                     .then(|| self.render_media_selection(disabled, cx)),
                             )
+                            .child(self.render_theme_layout(cx))
                             .children(
                                 (mode == MediaMode::WallpaperEngine)
                                     .then(|| self.render_workshop_filter(disabled, cx)),
@@ -1261,6 +1262,21 @@ impl Switcher {
                                     .then(|| self.render_source_filter(mode, disabled, cx)),
                             )
                             .child(self.render_theme_sort(cx))
+                            .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
+                                || {
+                                    let import_view = cx.entity().downgrade();
+                                    crate::media_library::ui::chrome::render_import_button(
+                                        "import-media",
+                                        mode,
+                                        disabled,
+                                        move |window, cx| {
+                                            let _ = import_view.update(cx, |this, cx| {
+                                                this.import_media(mode, window, cx)
+                                            });
+                                        },
+                                    )
+                                },
+                            ))
                             .child(
                                 div()
                                     .flex()
@@ -1270,15 +1286,7 @@ impl Switcher {
                                     .children((mode == MediaMode::WallpaperEngine).then(|| {
                                         self.render_open_wallpaper_engine_button(disabled, cx)
                                     })),
-                            )
-                            .children(
-                                (mode != MediaMode::WallpaperEngine)
-                                    .then(|| self.render_thumbnail_cache_button(cx)),
                             ),
-                    )
-                    .children(
-                        (mode != MediaMode::WallpaperEngine)
-                            .then(|| self.render_drop_hint(mode, cx)),
                     )
                     .children((!error.is_empty()).then(|| {
                         let detail = error.clone();
@@ -1461,138 +1469,97 @@ impl Switcher {
                     .py_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(
+                    .child({
+                        let apply_tooltip = if mode == MediaMode::Images {
+                            crate::tr!("media.apply_image")
+                        } else if mode == MediaMode::Videos || (can_adjust && !selected_live) {
+                            crate::tr!("media.apply_video")
+                        } else {
+                            crate::tr!("media.apply_wallpaper")
+                        };
+                        let transport_disabled = disabled || !self.theme_ui.synced;
                         div()
                             .flex()
                             .items_center()
+                            .flex_wrap()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        Button::new("apply-media")
-                                            .primary()
-                                            .label(if mode == MediaMode::Images {
-                                                crate::tr!("media.apply_image")
-                                            } else if mode == MediaMode::Videos
-                                                || (can_adjust && !selected_live)
-                                            {
-                                                crate::tr!("media.apply_video")
-                                            } else {
-                                                crate::tr!("media.apply_wallpaper")
-                                            })
-                                            .disabled(
-                                                disabled
-                                                    || media.multi_select
-                                                    || media.selected().is_none(),
-                                            )
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.activate_media(window, cx)
-                                            })),
+                                Button::new("apply-media")
+                                    .primary()
+                                    .icon(IconName::ArrowLeftRight)
+                                    .label(crate::tr!("media.apply"))
+                                    .tooltip(apply_tooltip)
+                                    .accessibility_label(apply_tooltip)
+                                    .disabled(
+                                        disabled
+                                            || media.multi_select
+                                            || media.selected().is_none(),
                                     )
-                                    .children(cfg!(any(windows, target_os = "macos")).then(|| {
-                                        #[cfg(any(windows, target_os = "macos"))]
-                                        return Button::new("preview-selected-media")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.activate_media(window, cx)
+                                    })),
+                            )
+                            .children(cfg!(any(windows, target_os = "macos")).then(|| {
+                                #[cfg(any(windows, target_os = "macos"))]
+                                return Button::new("preview-selected-media")
+                                    .outline()
+                                    .icon(IconName::Eye)
+                                    .tooltip(crate::tr!("media.preview"))
+                                    .accessibility_label(crate::tr!("media.preview"))
+                                    .disabled(
+                                        disabled
+                                            || media.multi_select
+                                            || media
+                                                .selected()
+                                                .and_then(|entry| {
+                                                    super::preview_window::media_source(entry, mode)
+                                                })
+                                                .is_none(),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(entry) = this.theme_ui.media.selected()
+                                            && let Some(source) =
+                                                super::preview_window::media_source(entry, mode)
+                                        {
+                                            this.open_media_preview(
+                                                &entry.name.clone(),
+                                                source,
+                                                cx,
+                                            );
+                                        }
+                                    }));
+                                #[cfg(not(any(windows, target_os = "macos")))]
+                                unreachable!()
+                            }))
+                            .children(
+                                media
+                                    .selected()
+                                    .and_then(|entry| media_style_id(entry, mode))
+                                    .map(|id| {
+                                        Button::new("adjust-media")
                                             .outline()
-                                            .icon(IconName::Eye)
-                                            .label(crate::tr!("media.preview"))
-                                            .disabled(
-                                                disabled
-                                                    || media.multi_select
-                                                    || media
-                                                        .selected()
-                                                        .and_then(|entry| {
-                                                            super::preview_window::media_source(
-                                                                entry, mode,
-                                                            )
-                                                        })
-                                                        .is_none(),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(entry) = this.theme_ui.media.selected()
-                                                    && let Some(source) =
-                                                        super::preview_window::media_source(
-                                                            entry, mode,
-                                                        )
-                                                {
-                                                    this.open_media_preview(
-                                                        &entry.name.clone(),
-                                                        source,
-                                                        cx,
-                                                    );
-                                                }
-                                            }));
-                                        #[cfg(not(any(windows, target_os = "macos")))]
-                                        unreachable!()
-                                    }))
-                                    .children(
-                                        media
-                                            .selected()
-                                            .and_then(|entry| media_style_id(entry, mode))
-                                            .map(|id| {
-                                                Button::new("adjust-media")
-                                                    .outline()
-                                                    .icon(IconName::SlidersHorizontal)
-                                                    .label(crate::tr!("media.adjust"))
-                                                    .disabled(disabled || media.multi_select)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.edit_theme(id.clone(), window, cx)
-                                                        },
-                                                    ))
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("media-off")
-                                            .outline()
-                                            .label(crate::tr!("shell.theme_off"))
-                                            .disabled(disabled || self.themes.selected.is_none())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.run(Operation::SelectTheme(None), window, cx)
-                                            })),
-                                    )
-                                    // Full styling is stored per item; stored
-                                    // theme.json and theme.css edits only apply while on.
-                                    .child(
-                                        Checkbox::new("full-media-style")
-                                            .ml_2()
-                                            .flex_shrink_0()
-                                            .label(crate::tr!("theme_controls.full_ui"))
-                                            .tooltip(format!(
-                                                "{}\n{}",
-                                                crate::tr!("theme_controls.mode_help"),
-                                                crate::tr!("theme_panel.media_effects_help"),
-                                            ))
-                                            .checked(self.theme_ui.full_ui)
-                                            .disabled(
-                                                disabled
-                                                    || !self.theme_ui.synced
-                                                    || self.themes.selected.is_none(),
-                                            )
-                                            .on_click(cx.listener(|this, value, _, cx| {
-                                                this.theme_ui.full_ui = *value;
-                                                this.theme_ui.dirty = true;
-                                                this.flush_theme_effects(cx);
-                                            })),
-                                    ),
+                                            .icon(IconName::SlidersHorizontal)
+                                            .tooltip(crate::tr!("media.adjust"))
+                                            .accessibility_label(crate::tr!("media.adjust"))
+                                            .disabled(disabled || media.multi_select)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.edit_theme(id.clone(), window, cx)
+                                            }))
+                                    }),
                             )
                             .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
                                 || {
+                                    let delete_label = if media.multi_select {
+                                        crate::tr!("view.delete"; arg0 = media.checked.len())
+                                    } else {
+                                        crate::tr!("view.delete_2").into()
+                                    };
                                     Button::new("delete-media")
                                         .danger()
-                                        .small()
                                         .flex_shrink_0()
                                         .icon(IconName::Trash)
-                                        .label(if media.multi_select {
-                                            crate::tr!("view.delete"; arg0 = media.checked.len())
-                                        } else {
-                                            crate::tr!("view.delete_2").into()
-                                        })
+                                        .tooltip(delete_label.clone())
+                                        .accessibility_label(delete_label)
                                         .disabled(
                                             disabled
                                                 || if media.multi_select {
@@ -1609,31 +1576,29 @@ impl Switcher {
                                             );
                                         }))
                                 },
-                            )),
-                    )
-                    .children(
-                        matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine).then(|| {
-                            let disabled = disabled || !self.theme_ui.synced;
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .min_w_0()
-                                .gap_2()
-                                .child(self.render_wallpaper_transport(
-                                    disabled,
-                                    video_controls || web_controls,
-                                    cx,
-                                ))
-                                .children(
-                                    video_controls
-                                        .then(|| self.render_video_progress(disabled, cx)),
-                                )
-                                .children(
-                                    video_controls.then(|| self.render_video_speed(disabled, cx)),
-                                )
-                        }),
-                    )
+                            ))
+                            .child(div().flex_1())
+                            .children(
+                                matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+                                    .then(|| {
+                                        self.render_wallpaper_transport(
+                                            transport_disabled,
+                                            video_controls || web_controls,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .children(
+                                (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+                                    && video_controls)
+                                    .then(|| self.render_video_speed(transport_disabled, cx)),
+                            )
+                            .children(
+                                (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
+                                    && video_controls)
+                                    .then(|| self.render_video_progress(transport_disabled, cx)),
+                            )
+                    })
                     .children(
                         (mode != MediaMode::WallpaperEngine
                             || can_apply

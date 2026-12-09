@@ -3,7 +3,9 @@ use super::{MainPanel, Switcher, ThemeService};
 use crate::app::{settings_window::SettingsWindow, window::window_state, workspace::Workspace};
 use crate::codex::profile_store::Store;
 use crate::media_library::{MediaEntry, MediaMode, theme_catalog};
-use crate::persistence::settings::{Settings, StartupPage};
+use crate::persistence::settings::{
+    AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage, StartupPreferences,
+};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Bounds, Entity, Pixels, Size, TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -51,7 +53,17 @@ fn open_workspace(
                 });
                 codex
             });
-            cx.new(|cx| Workspace::new(codex, StartupPage::CodexThemes, cx))
+            cx.new(|cx| {
+                Workspace::new(
+                    codex,
+                    StartupPreferences {
+                        startup_page: StartupPage::Codex,
+                        codex_default_tab: CodexDefaultTab::Themes,
+                        antigravity_default_tab: AntigravityDefaultTab::Language,
+                    },
+                    cx,
+                )
+            })
         })
         .unwrap()
     })
@@ -330,7 +342,17 @@ fn workspace_opens_directly_on_antigravity_startup_page(cx: &mut TestAppContext)
                 codex.loaded = true;
                 codex
             });
-            cx.new(|cx| Workspace::new(codex, StartupPage::AntigravityThemes, cx))
+            cx.new(|cx| {
+                Workspace::new(
+                    codex,
+                    StartupPreferences {
+                        startup_page: StartupPage::Antigravity,
+                        codex_default_tab: CodexDefaultTab::Profiles,
+                        antigravity_default_tab: AntigravityDefaultTab::Themes,
+                    },
+                    cx,
+                )
+            })
         })
         .unwrap()
     });
@@ -339,6 +361,81 @@ fn workspace_opens_directly_on_antigravity_startup_page(cx: &mut TestAppContext)
         assert!(window.find("antigravity-panel").visible());
         assert!(window.find("antigravity-themes-tab").visible());
         assert!(window.try_find("antigravity-language-tab").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn switching_targets_uses_default_tab_on_first_entry_and_preserves_explicit_tab(
+    cx: &mut TestAppContext,
+) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(options(window_state::default_size()), cx, |window, cx| {
+            let codex = cx.new(|cx| {
+                let mut codex = Switcher::with_theme_state(
+                    Store::new(fixture.path().to_path_buf()),
+                    MainPanel::from_default_tab(CodexDefaultTab::Profiles),
+                    fixture.path().join("theme-view.json"),
+                    ThemeService::new(fixture.path().join("theme-state.json")),
+                    window,
+                    cx,
+                );
+                codex.loaded = true;
+                codex
+            });
+            cx.new(|cx| {
+                Workspace::new(
+                    codex,
+                    StartupPreferences {
+                        startup_page: StartupPage::Codex,
+                        codex_default_tab: CodexDefaultTab::Profiles,
+                        antigravity_default_tab: AntigravityDefaultTab::Themes,
+                    },
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).codex().read(cx).main_panel,
+            MainPanel::Profiles
+        );
+        // Switch Codex explicitly to Themes.
+        window.within("main-panels").click(1usize, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).codex().read(cx).main_panel,
+            MainPanel::Themes
+        );
+
+        // First entry into Antigravity opens its configured default tab (Themes).
+        window.click("Antigravity", cx);
+        window.render_frame(cx);
+        assert!(window.find("antigravity-themes-tab").visible());
+
+        // Switch Antigravity explicitly to Language.
+        window.within("antigravity-panels").click(0usize, cx);
+        window.render_frame(cx);
+        assert!(window.find("antigravity-language-tab").visible());
+
+        // Returning to Codex preserves Themes; returning to Antigravity preserves Language.
+        window.click("Codex", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            workspace.read(cx).codex().read(cx).main_panel,
+            MainPanel::Themes
+        );
+
+        window.click("Antigravity", cx);
+        window.render_frame(cx);
+        assert!(window.find("antigravity-language-tab").visible());
     })
     .unwrap();
 }
@@ -378,7 +475,17 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
                     images_dir.to_string_lossy().into_owned();
                 codex
             });
-            cx.new(|cx| Workspace::new(codex, StartupPage::AntigravityThemes, cx))
+            cx.new(|cx| {
+                Workspace::new(
+                    codex,
+                    StartupPreferences {
+                        startup_page: StartupPage::Antigravity,
+                        codex_default_tab: CodexDefaultTab::Profiles,
+                        antigravity_default_tab: AntigravityDefaultTab::Themes,
+                    },
+                    cx,
+                )
+            })
         })
         .unwrap()
     });

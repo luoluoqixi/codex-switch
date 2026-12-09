@@ -99,7 +99,7 @@ fn main() -> anyhow::Result<()> {
     i18n::set_language(store.initialize_language()?);
     let animation_effects = store.animation_effects().unwrap_or_default();
     let appearance = store.appearance().unwrap_or_default();
-    let startup_page = store.startup_page().unwrap_or_default();
+    let startup = store.startup_preferences().unwrap_or_default();
     // Windows otherwise quits when its last window closes, even if a tray icon
     // and application-owned state are still alive. Debug and release share this.
     let app = application()
@@ -117,7 +117,7 @@ fn main() -> anyhow::Result<()> {
         crate::app::settings_window::bind_keys(cx);
         antigravity::custom_rules_window::bind_keys(cx);
         codex::view::bind_keys(cx);
-        shell::start(store, options.launched_at_login, startup_page, cx);
+        shell::start(store, options.launched_at_login, startup, cx);
         cx.spawn(async move |cx| {
             while activation_requests.recv().await.is_ok() {
                 cx.update(|cx| {

@@ -10,50 +10,104 @@ use std::{path::Path, time::Duration};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum StartupPage {
     #[default]
-    CodexProfiles,
-    CodexThemes,
-    AntigravityLanguage,
-    AntigravityThemes,
+    Codex,
+    Antigravity,
 }
 
 impl StartupPage {
-    pub(crate) const ALL: [Self; 4] = [
-        Self::CodexProfiles,
-        Self::CodexThemes,
-        Self::AntigravityLanguage,
-        Self::AntigravityThemes,
-    ];
+    pub(crate) const ALL: [Self; 2] = [Self::Codex, Self::Antigravity];
 
     pub(crate) fn from_code(code: &str) -> Self {
         match code {
-            "themes" | "codex.themes" => Self::CodexThemes,
-            "antigravity.language" => Self::AntigravityLanguage,
-            "antigravity.themes" => Self::AntigravityThemes,
-            _ => Self::CodexProfiles,
+            "antigravity" | "antigravity.language" | "antigravity.themes" => Self::Antigravity,
+            _ => Self::Codex,
         }
     }
 
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::CodexProfiles => "profiles",
-            Self::CodexThemes => "themes",
-            Self::AntigravityLanguage => "antigravity.language",
-            Self::AntigravityThemes => "antigravity.themes",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
 
-    pub(crate) fn label(self) -> String {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::CodexProfiles => format!("Codex · {}", crate::tr!("view.profiles_tab")),
-            Self::CodexThemes => format!("Codex · {}", crate::tr!("view.themes_tab")),
-            Self::AntigravityLanguage => {
-                format!("Antigravity · {}", crate::tr!("antigravity.tab_language"))
-            }
-            Self::AntigravityThemes => {
-                format!("Antigravity · {}", crate::tr!("antigravity.tab_themes"))
-            }
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CodexDefaultTab {
+    #[default]
+    Profiles,
+    Themes,
+}
+
+impl CodexDefaultTab {
+    pub(crate) const ALL: [Self; 2] = [Self::Profiles, Self::Themes];
+
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
+            "themes" | "codex.themes" => Self::Themes,
+            _ => Self::Profiles,
+        }
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Profiles => "profiles",
+            Self::Themes => "themes",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Profiles => crate::tr!("view.profiles_tab"),
+            Self::Themes => crate::tr!("view.themes_tab"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AntigravityDefaultTab {
+    #[default]
+    Language,
+    Themes,
+}
+
+impl AntigravityDefaultTab {
+    pub(crate) const ALL: [Self; 2] = [Self::Language, Self::Themes];
+
+    pub(crate) fn from_code(code: &str) -> Self {
+        match code {
+            "themes" | "antigravity.themes" => Self::Themes,
+            _ => Self::Language,
+        }
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Language => "language",
+            Self::Themes => "themes",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Language => crate::tr!("antigravity.tab_language"),
+            Self::Themes => crate::tr!("antigravity.tab_themes"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StartupPreferences {
+    pub startup_page: StartupPage,
+    pub codex_default_tab: CodexDefaultTab,
+    pub antigravity_default_tab: AntigravityDefaultTab,
 }
 
 #[derive(Clone)]
@@ -65,6 +119,8 @@ pub(crate) struct Settings {
     pub background_playback: bool,
     pub wallpaper_performance: WallpaperPerformance,
     pub startup_page: StartupPage,
+    pub codex_default_tab: CodexDefaultTab,
+    pub antigravity_default_tab: AntigravityDefaultTab,
     pub max_versions: usize,
     pub chatgpt_app_path: String,
     pub antigravity_app_path: String,
@@ -93,6 +149,8 @@ impl Default for Settings {
             background_playback: true,
             wallpaper_performance: Default::default(),
             startup_page: StartupPage::default(),
+            codex_default_tab: CodexDefaultTab::default(),
+            antigravity_default_tab: AntigravityDefaultTab::default(),
             max_versions: 10,
             chatgpt_app_path: String::new(),
             antigravity_app_path: String::new(),
@@ -128,6 +186,14 @@ impl Settings {
         [self.chatgpt_app_path.clone()]
     }
 
+    pub(crate) fn startup_preferences(&self) -> StartupPreferences {
+        StartupPreferences {
+            startup_page: self.startup_page,
+            codex_default_tab: self.codex_default_tab,
+            antigravity_default_tab: self.antigravity_default_tab,
+        }
+    }
+
     pub(crate) fn from_json(value: &Value) -> Result<Self> {
         let count = value["maxVersions"]
             .as_u64()
@@ -136,6 +202,17 @@ impl Settings {
             (1..=1000).contains(&count),
             crate::tr!("store.the_backup_retention_limit_must_be_between_1_and")
         );
+        let raw_startup = value["startupPage"].as_str().unwrap_or_default();
+        let codex_default_tab = match value["codexDefaultTab"].as_str() {
+            Some(code) => CodexDefaultTab::from_code(code),
+            None if matches!(raw_startup, "themes" | "codex.themes") => CodexDefaultTab::Themes,
+            None => CodexDefaultTab::default(),
+        };
+        let antigravity_default_tab = match value["antigravityDefaultTab"].as_str() {
+            Some(code) => AntigravityDefaultTab::from_code(code),
+            None if raw_startup == "antigravity.themes" => AntigravityDefaultTab::Themes,
+            None => AntigravityDefaultTab::default(),
+        };
         Ok(Self {
             language: value["language"]
                 .as_str()
@@ -147,7 +224,9 @@ impl Settings {
             animation_effects: crate::app::animation::AnimationEffects::from_code(
                 value["animationEffects"].as_str().unwrap_or_default(),
             ),
-            startup_page: StartupPage::from_code(value["startupPage"].as_str().unwrap_or_default()),
+            startup_page: StartupPage::from_code(raw_startup),
+            codex_default_tab,
+            antigravity_default_tab,
             video_progress_interval: value["videoProgressIntervalSeconds"]
                 .as_f64()
                 .and_then(Self::parse_video_progress_interval)
@@ -214,6 +293,14 @@ impl Settings {
             json!(self.animation_effects.code()),
         );
         object.insert("startupPage".into(), json!(self.startup_page.code()));
+        object.insert(
+            "codexDefaultTab".into(),
+            json!(self.codex_default_tab.code()),
+        );
+        object.insert(
+            "antigravityDefaultTab".into(),
+            json!(self.antigravity_default_tab.code()),
+        );
         object.insert("backgroundPlayback".into(), json!(self.background_playback));
         object.insert(
             "wallpaperQuality".into(),
@@ -314,7 +401,7 @@ pub(crate) fn initialize_language(
     Ok(detected)
 }
 
-pub(crate) fn save_startup_page(path: &Path, page: StartupPage) -> Result<()> {
+fn update_setting_field(path: &Path, key: &str, field_value: Value) -> Result<()> {
     let mut value = read_optional(path)?
         .map(|bytes| serde_json::from_slice::<Value>(&bytes))
         .transpose()
@@ -323,11 +410,23 @@ pub(crate) fn save_startup_page(path: &Path, page: StartupPage) -> Result<()> {
     let object = value
         .as_object_mut()
         .context(crate::tr!("store.invalid_global_settings_format"))?;
-    object.insert("startupPage".into(), json!(page.code()));
+    object.insert(key.into(), field_value);
     replace_all(
         vec![(path.to_path_buf(), serde_json::to_vec_pretty(&value)?)],
         |_| Ok(()),
     )
+}
+
+pub(crate) fn save_startup_page(path: &Path, page: StartupPage) -> Result<()> {
+    update_setting_field(path, "startupPage", json!(page.code()))
+}
+
+pub(crate) fn save_codex_default_tab(path: &Path, tab: CodexDefaultTab) -> Result<()> {
+    update_setting_field(path, "codexDefaultTab", json!(tab.code()))
+}
+
+pub(crate) fn save_antigravity_default_tab(path: &Path, tab: AntigravityDefaultTab) -> Result<()> {
+    update_setting_field(path, "antigravityDefaultTab", json!(tab.code()))
 }
 
 pub(crate) fn save_antigravity_localization(

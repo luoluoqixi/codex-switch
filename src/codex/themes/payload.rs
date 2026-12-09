@@ -200,7 +200,7 @@ pub(super) fn build_video(
                 "image": transparent_art()?,
                 "appearance": "auto", "wallpaperFraming": framing.json(),
                 "media": {"type": "video", "localFile": true, "localFileIdentity": source.identity,
-                    "muted": effects.global_muted || effects.video_muted, "volume": f64::from(effects.video_volume) / 100.,
+                    "muted": effects.global_muted || effects.video_muted, "volume": effects.effective_volume_ratio(),
                     "playbackRate": f64::from(effects.video_speed_tenths) / 10.},
             }),
             style,
@@ -334,6 +334,17 @@ fn build_payload(
     }
     if effects.global_muted {
         theme["media"]["muted"] = json!(true);
+    }
+    if effects.global_volume < 100
+        && theme["media"]["type"].as_str() == Some("video")
+        && theme["media"]["localFile"] != json!(true)
+    {
+        let base = theme["media"]["volume"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        theme["media"]["volume"] = json!(base * (f64::from(effects.global_volume) / 100.));
     }
     theme["media"]["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);
     let css_path = theme_dir.join("theme.css");

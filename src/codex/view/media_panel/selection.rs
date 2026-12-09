@@ -60,51 +60,32 @@ impl Switcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let media = &self.theme_ui.media;
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("media-multi-select")
-                    .outline()
-                    .small()
-                    .selected(media.multi_select)
-                    .label(if media.multi_select {
-                        crate::tr!("view.done")
-                    } else {
-                        crate::tr!("view.select")
-                    })
-                    .disabled(disabled || (!media.multi_select && media.entries().len() == 0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.theme_ui.media.multi_select = !this.theme_ui.media.multi_select;
-                        this.theme_ui.media.checked.clear();
-                        cx.notify();
-                    })),
-            )
-            .children(media.multi_select.then(|| {
-                Button::new("select-all-media")
-                    .ghost()
-                    .small()
-                    .label(crate::tr!("view.select_all"))
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.select_all_media(cx)))
-            }))
-            .children(media.multi_select.then(|| {
-                Button::new("clear-media-selection")
-                    .ghost()
-                    .small()
-                    .label(crate::tr!("view.deselect_all"))
-                    .disabled(disabled || media.checked.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.theme_ui.media.checked.clear();
-                        cx.notify();
-                    }))
-            }))
-            .children(media.multi_select.then(|| {
-                div()
-                    .text_xs()
-                    .child(crate::tr!("media.selected_count"; count = media.checked.len()))
-            }))
+        let toggle_view = cx.entity().downgrade();
+        let all_view = toggle_view.clone();
+        let clear_view = toggle_view.clone();
+        crate::media_library::ui::chrome::render_selection_controls(
+            "codex-media",
+            media.multi_select,
+            media.checked.len(),
+            media.entries().len(),
+            disabled,
+            move |_, cx| {
+                let _ = toggle_view.update(cx, |this, cx| {
+                    this.theme_ui.media.multi_select = !this.theme_ui.media.multi_select;
+                    this.theme_ui.media.checked.clear();
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = all_view.update(cx, |this, cx| this.select_all_media(cx));
+            },
+            move |_, cx| {
+                let _ = clear_view.update(cx, |this, cx| {
+                    this.theme_ui.media.checked.clear();
+                    cx.notify();
+                });
+            },
+        )
     }
 
     pub(super) fn render_media_checkbox(

@@ -1566,6 +1566,57 @@ fn video_volume_and_speed_persist_and_are_shared_between_libraries() {
 }
 
 #[test]
+fn global_volume_persists_and_multiplies_with_target_volume() {
+    assert_eq!(Effects::default().global_volume, 100);
+    assert_eq!(ThemeSnapshot::default().global_volume, 100);
+    for invalid in [json!(-1), json!(101), json!("50"), json!(null)] {
+        assert_eq!(
+            Effects::from_saved(&json!({"effects":{"globalVolume":invalid}})).global_volume,
+            100
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Themes");
+    effects_themes(&root);
+    let path = temp.path().join("movie.mp4");
+    fs::write(&path, b"fixture").unwrap();
+    let state = temp.path().join("state.json");
+    let service = ThemeService::new(state.clone());
+    let (scripts, _) = fake_worker(&service);
+
+    service.set_video_volume(80).unwrap();
+    service.set_global_volume(50).unwrap();
+    service
+        .apply_video(path, crate::media_library::Framing::default())
+        .unwrap();
+
+    // 80% target * 50% global = 40% effective (0.4).
+    assert!(
+        scripts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .contains(r#""volume":0.4"#)
+    );
+
+    let restored = ThemeService::new(state.clone());
+    let snapshot = restored.snapshot(root.to_str().unwrap()).unwrap();
+    assert_eq!(snapshot.global_volume, 50);
+    assert_eq!(snapshot.video_volume, 80);
+    assert!(restored.set_global_volume(101).is_err());
+
+    let eff = Effects {
+        video_volume: 80,
+        global_volume: 50,
+        ..Effects::default()
+    };
+    assert_eq!(eff.effective_volume_percent(), 40);
+    assert!((eff.effective_volume_ratio() - 0.4).abs() < 1e-9);
+}
+
+#[test]
 fn failed_sound_changes_restore_preference_and_saved_video() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("Themes");

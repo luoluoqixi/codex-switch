@@ -1,13 +1,16 @@
 //! Shared chrome builders for the 4-library Theme page:
-//! - Drag-and-drop import hint line
+//! - Active-theme header action icons (Locate active + Turn off theme)
+//! - Library heading with hoverable drag-and-drop hint icon
+//! - Wallpaper Engine app icon launcher button
 //! - Item size slider + List/Grid toggle button group
 //! - 5-slider live effects bar (Panel, Theme, Composer, Scrolled Composer, Blur)
 use super::view_prefs::ThemeLayout;
 use crate::media_library::MediaMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Selectable, Sizable,
-    button::{Button, ButtonGroup},
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt,
+    button::{Button, ButtonGroup, ButtonVariants},
+    popover::Popover,
     slider::{Slider, SliderState},
     tooltip::Tooltip,
 };
@@ -22,19 +25,215 @@ pub(crate) struct EffectSliders<'a> {
     pub(crate) blur: &'a Entity<SliderState>,
 }
 
-/// Renders the subtle drag-and-drop hint line directly below the sub-toolbar.
-pub(crate) fn render_drop_hint(mode: MediaMode, cx: &App) -> Div {
+/// Renders the compact `[Locate active] [Turn off theme]` icon group placed
+/// beside the active theme summary in the top band of the Themes page.
+pub(crate) fn render_active_theme_actions(
+    locate_id: &'static str,
+    off_id: &'static str,
+    locate_disabled: bool,
+    off_disabled: bool,
+    on_locate: impl Fn(&mut Window, &mut App) + 'static,
+    on_off: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
     div()
-        .px_3()
-        .pb_2()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(match mode {
-            MediaMode::Themes => crate::tr!("media.drop_themes"),
-            MediaMode::Images => crate::tr!("media.drop_images"),
-            MediaMode::Videos => crate::tr!("media.drop_videos"),
-            MediaMode::WallpaperEngine => "",
-        })
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap_1()
+        .child(
+            Button::new(off_id)
+                .ghost()
+                .icon(IconName::X)
+                .accessibility_label(crate::tr!("shell.theme_off"))
+                .tooltip(crate::tr!("shell.theme_off"))
+                .disabled(off_disabled)
+                .on_click(move |_, window, cx| on_off(window, cx)),
+        )
+        .child(
+            Button::new(locate_id)
+                .ghost()
+                .icon(IconName::LocateFixed)
+                .accessibility_label(crate::tr!("media.locate_active"))
+                .tooltip(crate::tr!("media.locate_active"))
+                .disabled(locate_disabled)
+                .on_click(move |_, window, cx| on_locate(window, cx)),
+        )
+}
+
+/// Renders the library count heading with an optional hoverable drag-and-drop
+/// help icon immediately to its right (omitted for Wallpaper Engine).
+pub(crate) fn render_library_heading(
+    id_prefix: &'static str,
+    heading: impl Into<SharedString>,
+    mode: MediaMode,
+    cx: &App,
+) -> Div {
+    let hint = match mode {
+        MediaMode::Themes => Some(crate::tr!("media.drop_themes")),
+        MediaMode::Images => Some(crate::tr!("media.drop_images")),
+        MediaMode::Videos => Some(crate::tr!("media.drop_videos")),
+        MediaMode::WallpaperEngine => None,
+    };
+    let muted = cx.theme().muted_foreground;
+    let foreground = cx.theme().foreground;
+    div()
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .gap_1p5()
+        .child(div().font_semibold().truncate().child(heading.into()))
+        .children(hint.map(|hint| {
+            div()
+                .id(SharedString::from(format!("{id_prefix}-drop-hint")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .size_5()
+                .rounded_sm()
+                .text_color(muted)
+                .hover(move |style| style.text_color(foreground))
+                .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+                .child(Icon::new(IconName::CircleQuestionMark).size_3p5())
+        }))
+}
+
+/// Renders the compact icon-only button that launches Wallpaper Engine using
+/// its embedded app icon.
+pub(crate) fn render_open_wallpaper_engine_button(
+    id: &'static str,
+    disabled: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .tooltip(crate::tr!("media.open_wallpaper_engine"))
+        .accessibility_label(crate::tr!("media.open_wallpaper_engine"))
+        .disabled(disabled)
+        .child(
+            img(crate::app::app_assets::WALLPAPER_ENGINE_ICON)
+                .size_4()
+                .object_fit(ObjectFit::Contain),
+        )
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// Renders the "Download themes" button with the embedded dreamskin.cc site icon.
+pub(crate) fn render_download_themes_button(
+    id: &'static str,
+    disabled: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .tooltip(crate::tr!(
+            "theme_controls.browse_the_dreamskin_theme_gallery"
+        ))
+        .accessibility_label(crate::tr!("theme_panel.gallery"))
+        .disabled(disabled)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    img(crate::app::app_assets::DREAMSKIN_ICON)
+                        .size_4()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .child(crate::tr!("theme_panel.gallery")),
+        )
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// Renders the shared "Import…" button for Themes, Images, and Videos libraries.
+pub(crate) fn render_import_button(
+    id: &'static str,
+    mode: MediaMode,
+    disabled: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    let tooltip = match mode {
+        MediaMode::Themes => {
+            crate::tr!("theme_controls.import_theme_zips_or_background_images_multiple_files")
+        }
+        MediaMode::Images => crate::tr!("media.drop_images"),
+        MediaMode::Videos => crate::tr!("media.drop_videos"),
+        MediaMode::WallpaperEngine => crate::tr!("media.import"),
+    };
+    Button::new(id)
+        .outline()
+        .small()
+        .icon(IconName::FileUp)
+        .label(crate::tr!("media.import"))
+        .tooltip(tooltip)
+        .accessibility_label(crate::tr!("media.import"))
+        .disabled(disabled)
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// Renders the compact multi-select icon toggle (`ListChecks` -> `Check` when active)
+/// and a single shared Select All / Deselect All button directly to the left of
+/// the size controls.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_selection_controls(
+    id_prefix: &'static str,
+    multi_select: bool,
+    checked_count: usize,
+    total_count: usize,
+    disabled: bool,
+    on_toggle_mode: impl Fn(&mut Window, &mut App) + 'static,
+    on_select_all: impl Fn(&mut Window, &mut App) + 'static,
+    on_deselect_all: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let toggle_id = SharedString::from(format!("{id_prefix}-multi-select"));
+    let all_toggle_id = SharedString::from(format!("{id_prefix}-select-all-toggle"));
+    let all_selected = total_count > 0 && checked_count >= total_count;
+    let toggle_label = if multi_select {
+        crate::tr!("view.done")
+    } else {
+        crate::tr!("view.select")
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .gap_1p5()
+        .child(
+            Button::new(toggle_id)
+                .outline()
+                .small()
+                .selected(multi_select)
+                .icon(if multi_select {
+                    IconName::Check
+                } else {
+                    IconName::ListChecks
+                })
+                .tooltip(toggle_label)
+                .accessibility_label(toggle_label)
+                .disabled(disabled || (!multi_select && total_count == 0))
+                .on_click(move |_, window, cx| on_toggle_mode(window, cx)),
+        )
+        .children(multi_select.then(|| {
+            if all_selected {
+                Button::new(all_toggle_id)
+                    .ghost()
+                    .small()
+                    .label(crate::tr!("view.deselect_all"))
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| on_deselect_all(window, cx))
+            } else {
+                Button::new(all_toggle_id)
+                    .ghost()
+                    .small()
+                    .label(crate::tr!("view.select_all"))
+                    .disabled(disabled || total_count == 0)
+                    .on_click(move |_, window, cx| on_select_all(window, cx))
+            }
+        }))
 }
 
 /// Renders the shared `大小` slider + `列表/宫格` `ButtonGroup`.
@@ -102,8 +301,8 @@ pub(crate) fn render_layout_controls(
         .child(buttons)
 }
 
-/// Renders the unified 5-slider effects bar (Panel, Theme, Composer, Scrolled Composer, Blur)
-/// used identically by Codex and Antigravity.
+/// Renders the unified effects bar (Panel, Theme, Blur sliders + Composer
+/// transparency Popover button) used identically by Codex and Antigravity.
 pub(crate) fn render_effects_bar(
     id_prefix: &'static str,
     inline: bool,
@@ -127,20 +326,6 @@ pub(crate) fn render_effects_bar(
             "%",
         ),
         (
-            sliders.composer,
-            "theme_controls.composer_transparency",
-            "theme_controls.compact_composer",
-            "theme_editor.composer_transparency",
-            "%",
-        ),
-        (
-            sliders.composer_occluded,
-            "theme_controls.composer_occluded_transparency",
-            "theme_controls.compact_composer_scrolled",
-            "theme_editor.composer_occluded_transparency",
-            "%",
-        ),
-        (
             sliders.blur,
             "antigravity.theme_blur",
             "antigravity.theme_compact_blur",
@@ -148,42 +333,91 @@ pub(crate) fn render_effects_bar(
             "px",
         ),
     ];
-    div().flex().gap_4().children(controls.into_iter().map(
-        |(state, label, short_label, title, unit)| {
-            let value = state.read(cx).value().start().round() as u8;
-            let title = crate::app::i18n::text(title);
-            let slider = Slider::new(state)
-                .w_full()
-                .disabled(disabled)
-                .accessibility_label(title);
-            if !inline {
-                return if unit == "px" {
-                    effect_px_slider_column(title, value, slider)
-                } else {
-                    effect_slider_column(label, value, slider)
-                };
-            }
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_3()
-                .child(
+
+    let composer_val = sliders.composer.read(cx).value().start().round() as u8;
+    let composer_occluded_val = sliders.composer_occluded.read(cx).value().start().round() as u8;
+    let composer_trigger = Button::new(SharedString::from(format!("{id_prefix}-composer-trigger")))
+        .outline()
+        .small()
+        .icon(IconName::MessageSquare)
+        .label(crate::tr!("theme_controls.compact_composer"))
+        .tooltip(crate::tr!("theme_editor.composer_transparency"))
+        .accessibility_label(crate::tr!("theme_editor.composer_transparency"))
+        .disabled(disabled);
+    let composer_popover =
+        Popover::new(SharedString::from(format!("{id_prefix}-composer-popover")))
+            .anchor(Anchor::BottomRight)
+            .trigger(composer_trigger)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .w(rems(16.))
+                    .p_1()
+                    .child(effect_slider_column(
+                        "theme_controls.composer_transparency",
+                        composer_val,
+                        Slider::new(sliders.composer)
+                            .w_full()
+                            .disabled(disabled)
+                            .accessibility_label(crate::tr!("theme_editor.composer_transparency")),
+                    ))
+                    .child(effect_slider_column(
+                        "theme_controls.composer_occluded_transparency",
+                        composer_occluded_val,
+                        Slider::new(sliders.composer_occluded)
+                            .w_full()
+                            .disabled(disabled)
+                            .accessibility_label(crate::tr!(
+                                "theme_editor.composer_occluded_transparency"
+                            )),
+                    )),
+            );
+
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .children(
+            controls
+                .into_iter()
+                .map(|(state, label, short_label, title, unit)| {
+                    let value = state.read(cx).value().start().round() as u8;
+                    let title = crate::app::i18n::text(title);
+                    let slider = Slider::new(state)
+                        .w_full()
+                        .disabled(disabled)
+                        .accessibility_label(title);
+                    if !inline {
+                        return if unit == "px" {
+                            effect_px_slider_column(title, value, slider)
+                        } else {
+                            effect_slider_column(label, value, slider)
+                        };
+                    }
                     div()
-                        .id(SharedString::from(format!("{id_prefix}:{short_label}")))
                         .flex()
+                        .flex_1()
+                        .min_w_0()
                         .items_center()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .text_xs()
-                        .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
-                        .child(crate::app::i18n::text(short_label))
-                        .child(div().w_9().text_right().child(format!("{value}{unit}"))),
-                )
-                .child(div().flex_1().min_w_0().child(slider))
-        },
-    ))
+                        .gap_3()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id_prefix}:{short_label}")))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .gap_1()
+                                .text_xs()
+                                .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
+                                .child(crate::app::i18n::text(short_label))
+                                .child(div().w_9().text_right().child(format!("{value}{unit}"))),
+                        )
+                        .child(div().flex_1().min_w_0().child(slider))
+                }),
+        )
+        .child(div().flex_shrink_0().child(composer_popover))
 }
 
 pub(crate) fn effect_slider_column(label: &str, value: u8, control: impl IntoElement) -> Div {

@@ -146,6 +146,7 @@ pub(crate) struct AntigravityThemeEffects {
     pub(crate) video_volume: u8,
     pub(crate) video_speed_tenths: u8,
     pub(crate) global_muted: bool,
+    pub(crate) global_volume: u8,
     pub(crate) framing: Framing,
 }
 
@@ -186,6 +187,7 @@ impl Default for AntigravityThemeEffects {
             video_volume: default_video_volume(),
             video_speed_tenths: default_video_speed_tenths(),
             global_muted: false,
+            global_volume: 100,
             framing: Framing::default(),
         }
     }
@@ -210,6 +212,7 @@ impl AntigravityThemeEffects {
             video_volume: self.video_volume.min(100),
             video_speed_tenths,
             global_muted: self.global_muted,
+            global_volume: self.global_volume.min(100),
             framing: Framing {
                 mode: self.framing.mode,
                 flip_horizontal: self.framing.flip_horizontal,
@@ -222,6 +225,16 @@ impl AntigravityThemeEffects {
 
     pub(crate) fn effective_muted(&self) -> bool {
         self.video_muted || self.global_muted
+    }
+
+    pub(crate) fn effective_volume_ratio(&self) -> f64 {
+        let target = self.video_volume.min(100);
+        let global = self.global_volume.min(100);
+        if global == 100 {
+            f64::from(target) / 100.0
+        } else {
+            (f64::from(target) * f64::from(global)) / 10_000.0
+        }
     }
 
     fn to_json(&self) -> Value {
@@ -237,6 +250,7 @@ impl AntigravityThemeEffects {
             "videoVolume": clamped.video_volume,
             "videoSpeedTenths": clamped.video_speed_tenths,
             "globalMuted": clamped.global_muted,
+            "globalVolume": clamped.global_volume,
             "framing": clamped.framing.json(),
         })
     }
@@ -261,6 +275,7 @@ impl AntigravityThemeEffects {
             video_volume: read_u8("videoVolume", default_video_volume()),
             video_speed_tenths: read_u8("videoSpeedTenths", default_video_speed_tenths()),
             global_muted: value["globalMuted"].as_bool().unwrap_or(false),
+            global_volume: read_u8("globalVolume", 100),
             framing: Framing::from_json(&value["framing"]),
         }
         .clamped()
@@ -873,7 +888,7 @@ fn compute_fingerprint(
     hasher.update(custom_css.as_bytes());
     hasher.update(
         format!(
-            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};f={}",
+            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};gv={};f={}",
             effects.transparency,
             effects.wallpaper_reveal,
             effects.wallpaper_blur,
@@ -884,6 +899,7 @@ fn compute_fingerprint(
             effects.video_volume,
             effects.video_speed_tenths,
             effects.global_muted,
+            effects.global_volume,
             effects.framing.json()
         )
         .as_bytes(),
@@ -1080,7 +1096,7 @@ fn build_install_script(
             "kind": "video",
             "identity": spec.identity,
             "muted": effects.effective_muted(),
-            "volume": f64::from(effects.video_volume) / 100.0,
+            "volume": effects.effective_volume_ratio(),
             "playbackRate": f64::from(effects.video_speed_tenths) / 10.0,
         }),
     };
@@ -1325,6 +1341,7 @@ mod tests {
                 video_volume: 120,
                 video_speed_tenths: 99,
                 global_muted: true,
+                global_volume: 130,
                 framing: Framing {
                     mode: FramingMode::Contain,
                     flip_horizontal: true,
@@ -1346,6 +1363,7 @@ mod tests {
         assert!(loaded.effects.full_ui);
         assert_eq!(loaded.effects.video_volume, 100);
         assert_eq!(loaded.effects.video_speed_tenths, 10);
+        assert_eq!(loaded.effects.global_volume, 100);
         assert!(loaded.effects.effective_muted());
         assert_eq!(loaded.effects.framing.mode, FramingMode::Contain);
         assert!(loaded.effects.framing.flip_horizontal);
@@ -1485,8 +1503,17 @@ mod tests {
         assert_eq!(spec.path, mp4);
         assert_eq!(spec.size, 15);
         assert!(p.install_script.contains("\"muted\":true"));
+        assert!(p.install_script.contains("\"volume\":0.5"));
         assert!(p.install_script.contains("\"playbackRate\":1.0"));
         assert!(p.install_script.contains("__CODEX_SWITCH_AG_PLAYBACK__"));
+
+        // Global volume multiplies with Antigravity target video volume.
+        let mut scaled = video_state.clone();
+        scaled.effects.video_volume = 80;
+        scaled.effects.global_volume = 50;
+        let scaled_payload = prepare_payload(&scaled, None).unwrap().unwrap();
+        assert!(scaled_payload.install_script.contains("\"volume\":0.4"));
+        assert_ne!(p.fingerprint, scaled_payload.fingerprint);
 
         // Wallpaper Engine video project
         let proj = temp.path().join("we-proj");

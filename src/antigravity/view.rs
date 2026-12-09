@@ -6,7 +6,7 @@ use super::{
         parse_custom_translations, save_custom_translations_text, upstream_info,
     },
     session::{AntigravitySession, LocalizationState, SessionConfig, ThemeRuntimeState},
-    themes::{self, AgPlaybackState, AntigravityThemeState, MAX_BLUR_PX},
+    themes::{self, AgPlaybackState, AntigravityThemeSource, AntigravityThemeState, MAX_BLUR_PX},
     themes_view::WorkshopTypeFilter,
 };
 use crate::codex::view::Switcher;
@@ -18,7 +18,7 @@ use crate::media_library::{
         view_prefs::{PreferenceWriter, ThemeLayout, ThemeView, grid_columns},
     },
 };
-use crate::persistence::settings::StartupPage;
+use crate::persistence::settings::AntigravityDefaultTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Link;
 use gpui_kit::component::{
@@ -45,10 +45,10 @@ enum AntigravityTab {
 }
 
 impl AntigravityTab {
-    fn from_startup_page(page: StartupPage) -> Self {
-        match page {
-            StartupPage::AntigravityThemes => Self::Themes,
-            _ => Self::Language,
+    fn from_default_tab(tab: AntigravityDefaultTab) -> Self {
+        match tab {
+            AntigravityDefaultTab::Themes => Self::Themes,
+            AntigravityDefaultTab::Language => Self::Language,
         }
     }
 }
@@ -86,7 +86,6 @@ pub(crate) struct AntigravityPanel {
     pub(super) image_source_filter: Option<PathBuf>,
     pub(super) video_source_filter: Option<PathBuf>,
     pub(super) workshop_filter: WorkshopTypeFilter,
-    pub(super) cache_rebuilding: bool,
     pub(super) theme_entries: Vec<ThemeEntry>,
     pub(super) media_snapshot: MediaSnapshot,
     pub(super) library_loading: bool,
@@ -102,6 +101,7 @@ pub(crate) struct AntigravityPanel {
     pub(super) composer_occluded_slider: Entity<SliderState>,
     pub(super) video_volume_slider: Entity<SliderState>,
     pub(super) video_volume_focus: FocusHandle,
+    pub(super) top_video_volume_focus: FocusHandle,
     pub(super) video_volume_adjusting: bool,
     pub(super) video_volume_debounce: Option<Task<()>>,
     pub(super) video_progress_slider: Entity<SliderState>,
@@ -124,7 +124,7 @@ pub(crate) struct AntigravityPanel {
 impl AntigravityPanel {
     pub(crate) fn new(
         codex: WeakEntity<Switcher>,
-        startup_page: StartupPage,
+        default_tab: AntigravityDefaultTab,
         cx: &mut Context<Self>,
     ) -> Self {
         let custom_rules_path = Self::resolve_data_path(
@@ -171,7 +171,9 @@ impl AntigravityPanel {
             .and_then(|path| themes::load_state(path).ok())
             .unwrap_or_default();
         if let Some(codex_entity) = codex.upgrade() {
-            theme_state.effects.global_muted = codex_entity.read(cx).theme_snapshot().global_muted;
+            let snap = codex_entity.read(cx).theme_snapshot();
+            theme_state.effects.global_muted = snap.global_muted;
+            theme_state.effects.global_volume = snap.global_volume;
         }
         let initial_config = Self::build_session_config(
             &codex,
@@ -354,8 +356,14 @@ impl AntigravityPanel {
                 )
             })
             .unwrap_or_default();
-        let tab = AntigravityTab::from_startup_page(startup_page);
+        let tab = AntigravityTab::from_default_tab(default_tab);
         let selected_item_id = theme_state.selected.as_ref().map(|s| s.id());
+        let media_mode = match theme_state.selected.as_ref() {
+            Some(AntigravityThemeSource::Image { .. }) => MediaMode::Images,
+            Some(AntigravityThemeSource::Video { .. }) => MediaMode::Videos,
+            Some(AntigravityThemeSource::WallpaperEngineVideo { .. }) => MediaMode::WallpaperEngine,
+            Some(AntigravityThemeSource::ThemePackage { .. }) | None => MediaMode::Themes,
+        };
 
         let mut panel = Self {
             codex,
@@ -377,7 +385,7 @@ impl AntigravityPanel {
             theme_state_path,
             media_library_path,
             theme_state,
-            media_mode: MediaMode::Themes,
+            media_mode,
             theme_view,
             preference_writer,
             grid_columns: 4,
@@ -390,7 +398,6 @@ impl AntigravityPanel {
             image_source_filter: None,
             video_source_filter: None,
             workshop_filter: WorkshopTypeFilter::All,
-            cache_rebuilding: false,
             theme_entries: Vec::new(),
             media_snapshot: MediaSnapshot::default(),
             library_loading: false,
@@ -406,6 +413,7 @@ impl AntigravityPanel {
             composer_occluded_slider,
             video_volume_slider,
             video_volume_focus: cx.focus_handle().tab_stop(true),
+            top_video_volume_focus: cx.focus_handle().tab_stop(true),
             video_volume_adjusting: false,
             video_volume_debounce: None,
             video_progress_slider,
@@ -544,6 +552,36 @@ impl AntigravityPanel {
         self.sync_settings_from_codex(cx);
     }
 
+    pub(crate) fn media_library_path_cloned(&self) -> Option<PathBuf> {
+        self.media_library_path.clone()
+    }
+
+    pub(crate) fn thumbnail_cache_cleared(&mut self, cx: &mut Context<Self>) {
+        for entry in &mut self.theme_entries {
+            if let Some(preview) = &mut entry.preview {
+                preview.refresh_revision();
+            }
+        }
+        for entry in self
+            .media_snapshot
+            .images
+            .iter_mut()
+            .chain(&mut self.media_snapshot.videos)
+            .chain(&mut self.media_snapshot.wallpapers)
+        {
+            if let Some(preview) = &mut entry.preview {
+                preview.refresh_revision();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn report_shell_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.message = message;
+        self.is_error = false;
+        cx.notify();
+    }
+
     pub(crate) fn report_shell_error(&mut self, message: String, cx: &mut Context<Self>) {
         self.message = message;
         self.is_error = true;
@@ -555,12 +593,18 @@ impl AntigravityPanel {
         let mut catalog_changed = false;
         if let Some(codex) = self.codex.upgrade() {
             let codex_ref = codex.read(cx);
-            let global_muted = codex_ref.theme_snapshot().global_muted;
-            if self.theme_state.effects.global_muted != global_muted {
-                self.theme_state.effects.global_muted = global_muted;
-                if let Some(path) = self.theme_state_path.as_deref() {
-                    let _ = themes::save_state(path, &self.theme_state);
-                }
+            let snap = codex_ref.theme_snapshot();
+            let mut global_audio_changed = false;
+            if self.theme_state.effects.global_muted != snap.global_muted {
+                self.theme_state.effects.global_muted = snap.global_muted;
+                global_audio_changed = true;
+            }
+            if self.theme_state.effects.global_volume != snap.global_volume {
+                self.theme_state.effects.global_volume = snap.global_volume;
+                global_audio_changed = true;
+            }
+            if global_audio_changed && let Some(path) = self.theme_state_path.as_deref() {
+                let _ = themes::save_state(path, &self.theme_state);
             }
             let next_sources = codex_ref.media_sources_map();
             if next_sources != self.last_media_sources {
@@ -738,6 +782,16 @@ impl AntigravityPanel {
             return;
         }
         cx.defer(move |cx| cx.reveal_path(&path));
+    }
+
+    pub(crate) fn refresh_current_tab(&mut self, cx: &mut Context<Self>) {
+        if self.operation_pending() {
+            return;
+        }
+        self.refresh_status(cx);
+        if self.tab == AntigravityTab::Themes {
+            self.refresh_libraries(cx);
+        }
     }
 
     pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -1033,15 +1087,16 @@ impl AntigravityPanel {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let disabled = self.operation_pending() || !self.settings_ready(cx);
-        let tab = |page, id, label| {
+        let tab = |default_tab: AntigravityDefaultTab, id, label| {
             let panel = cx.entity().downgrade();
-            crate::app::workspace::startup_page_tab(
-                page,
+            crate::app::workspace::default_tab_item(
                 id,
                 label,
                 self.codex.clone(),
                 disabled,
                 self.prompt_open,
+                move |settings| settings.antigravity_default_tab == default_tab,
+                move |codex, cx| codex.save_antigravity_default_tab(default_tab, cx),
                 move |result, cx| {
                     let _ = panel.update(cx, |this, cx| match result {
                         Ok(()) => {
@@ -1063,12 +1118,12 @@ impl AntigravityPanel {
                 AntigravityTab::Themes => 1,
             })
             .child(tab(
-                StartupPage::AntigravityLanguage,
+                AntigravityDefaultTab::Language,
                 "antigravity-language-startup-menu",
                 crate::tr!("antigravity.tab_language"),
             ))
             .child(tab(
-                StartupPage::AntigravityThemes,
+                AntigravityDefaultTab::Themes,
                 "antigravity-themes-startup-menu",
                 crate::tr!("antigravity.tab_themes"),
             ))
@@ -1083,11 +1138,20 @@ impl AntigravityPanel {
                 };
                 if this.tab != next {
                     this.tab = next;
-                    if next == AntigravityTab::Themes
-                        && !this.library_loaded
-                        && !this.library_loading
-                    {
-                        this.refresh_libraries(cx);
+                    if next == AntigravityTab::Themes {
+                        if !this.library_loaded && !this.library_loading {
+                            this.refresh_libraries(cx);
+                        } else {
+                            this.scroll_to_selected_item();
+                            let owner = cx.entity().downgrade();
+                            cx.defer(move |cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.scroll_to_selected_item();
+                                    cx.notify();
+                                });
+                            });
+                            cx.notify();
+                        }
                     } else {
                         cx.notify();
                     }
@@ -1129,16 +1193,35 @@ impl AntigravityPanel {
                             .min_w_0()
                             .items_center()
                             .justify_end()
+                            .gap_2()
+                            .child(self.render_top_volume_control(cx))
                             .child(
                                 Button::new("refresh-antigravity")
                                     .ghost()
                                     .icon(IconName::RefreshCw)
-                                    .accessibility_label(crate::tr!("antigravity.refresh_status"))
-                                    .tooltip(crate::tr!("antigravity.refresh_status"))
-                                    .disabled(self.busy || self.checking)
-                                    .loading(self.checking)
+                                    .accessibility_label(crate::tr!(
+                                        "desktop_controls.refresh_current_panel"
+                                    ))
+                                    .tooltip(if cfg!(target_os = "macos") {
+                                        crate::tr!("desktop_controls.refresh_current_panel_r_f5")
+                                    } else {
+                                        crate::tr!(
+                                            "desktop_controls.refresh_current_panel_ctrl_r_f5"
+                                        )
+                                    })
+                                    .disabled(
+                                        self.operation_pending()
+                                            || self.checking
+                                            || (self.tab == AntigravityTab::Themes
+                                                && self.library_loading),
+                                    )
+                                    .loading(
+                                        self.checking
+                                            || (self.tab == AntigravityTab::Themes
+                                                && self.library_loading),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_status(cx);
+                                        this.refresh_current_tab(cx);
                                     })),
                             ),
                     ),
@@ -1633,7 +1716,11 @@ impl Render for AntigravityPanel {
         div()
             .id("antigravity-panel")
             .test_support()
+            .key_context("AntigravityPanel")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::codex::view::Refresh, _, cx| {
+                this.refresh_current_tab(cx);
+            }))
             .v_flex()
             .flex_1()
             .min_w_0()

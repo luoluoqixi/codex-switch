@@ -11,7 +11,6 @@ mod parameters;
 use crate::media_library::{
     Framing, FramingMode,
     theme_document::{EditorEffects, ThemeDocument},
-    ui::chrome::{effect_px_slider_column, effect_slider_column},
 };
 use autosave::Autosave;
 use gpui_kit::assets::IconName;
@@ -1055,65 +1054,52 @@ impl ThemeEditor {
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_4()
-                                .children(
-                                    [
-                                        (
-                                            0,
-                                            "theme_controls.panel_transparency",
-                                            "theme_controls.panel_transparency_0_to_100",
-                                        ),
-                                        (
-                                            1,
-                                            "theme_controls.theme_transparency",
-                                            "theme_controls.wallpaper_reveal_0_to_100",
-                                        ),
-                                        (
-                                            3,
-                                            "theme_controls.composer_transparency",
-                                            "theme_editor.composer_transparency",
-                                        ),
-                                        (
-                                            4,
-                                            "theme_controls.composer_occluded_transparency",
-                                            "theme_editor.composer_occluded_transparency",
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .map(
-                                        |(index, label, accessibility)| {
-                                            let state = &self.effect_sliders[index];
-                                            effect_slider_column(
-                                                label,
-                                                state.read(cx).value().start().round() as u8,
-                                                self.render_percent_slider_track(
-                                                    state,
-                                                    crate::app::i18n::text(accessibility),
-                                                    effects_disabled,
-                                                    cx,
-                                                ),
-                                            )
-                                        },
+                        .children(
+                            [
+                                (
+                                    0,
+                                    "theme_editor.panel_transparency",
+                                    "theme_controls.panel_transparency_0_to_100",
+                                ),
+                                (
+                                    1,
+                                    "theme_editor.wallpaper_transparency",
+                                    "theme_controls.wallpaper_reveal_0_to_100",
+                                ),
+                                (
+                                    3,
+                                    "theme_editor.composer_transparency",
+                                    "theme_editor.composer_transparency",
+                                ),
+                                (
+                                    4,
+                                    "theme_editor.composer_occluded_transparency",
+                                    "theme_editor.composer_occluded_transparency",
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(index, label, accessibility)| {
+                                form_field(
+                                    crate::app::i18n::text(label),
+                                    self.render_percent_slider(
+                                        &self.effect_sliders[index],
+                                        crate::app::i18n::text(accessibility),
+                                        effects_disabled,
+                                        cx,
                                     ),
                                 )
-                                .child({
-                                    let state = &self.effect_sliders[5];
-                                    let title = crate::tr!("antigravity.theme_blur");
-                                    effect_px_slider_column(
-                                        title,
-                                        state.read(cx).value().start().round() as u8,
-                                        self.render_percent_slider_track(
-                                            state,
-                                            title,
-                                            effects_disabled,
-                                            cx,
-                                        ),
-                                    )
-                                }),
+                            }),
                         )
+                        .child(form_field(
+                            crate::tr!("antigravity.theme_blur"),
+                            self.render_unit_slider(
+                                &self.effect_sliders[5],
+                                crate::tr!("antigravity.theme_blur"),
+                                "px",
+                                effects_disabled,
+                                cx,
+                            ),
+                        ))
                         .children(supports_audio.then(|| {
                             form_field(
                                 crate::tr!("media.video_muted"),
@@ -1297,6 +1283,17 @@ impl ThemeEditor {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        self.render_unit_slider(state, label, "%", disabled, cx)
+    }
+
+    fn render_unit_slider(
+        &self,
+        state: &Entity<SliderState>,
+        label: &'static str,
+        unit: &'static str,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         div()
             .flex()
             .items_center()
@@ -1310,7 +1307,7 @@ impl ThemeEditor {
                 div()
                     .w_12()
                     .text_right()
-                    .child(format!("{:.0}%", state.read(cx).value().start())),
+                    .child(format!("{:.0}{unit}", state.read(cx).value().start())),
             )
     }
 
