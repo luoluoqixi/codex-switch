@@ -159,7 +159,7 @@ enum Operation {
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
     ImportMedia(crate::media_library::MediaMode, Vec<PathBuf>),
-    ThemeEffects(u8, u8, ComposerTransparency, bool),
+    ThemeEffects(u8, u8, ComposerTransparency, u8, bool),
     GlobalMuted(bool),
     VideoMuted(bool),
     VideoVolume(u8),
@@ -646,9 +646,14 @@ impl Switcher {
             Operation::Desktop(_, AppAction::Open | AppAction::Restart)
         );
         let job = cx.background_spawn(async move {
-            if let Some((panel, wallpaper, composer, full_ui)) = pending_effects
-                && let Err(error) =
-                    theme_service.set_theme_effects(panel, wallpaper, Some(composer), full_ui)
+            if let Some((panel, wallpaper, composer, blur, full_ui)) = pending_effects
+                && let Err(error) = theme_service.set_theme_effects_with_blur(
+                    panel,
+                    wallpaper,
+                    Some(composer),
+                    Some(blur),
+                    full_ui,
+                )
             {
                 return (Err(error), store.load(), false);
             }
@@ -817,9 +822,15 @@ impl Switcher {
                         message,
                         ..Default::default()
                     }),
-                Operation::ThemeEffects(value, wallpaper_reveal, composer, full_ui) => {
+                Operation::ThemeEffects(value, wallpaper_reveal, composer, blur, full_ui) => {
                     theme_service
-                        .set_theme_effects(value, wallpaper_reveal, Some(composer), full_ui)
+                        .set_theme_effects_with_blur(
+                            value,
+                            wallpaper_reveal,
+                            Some(composer),
+                            Some(blur),
+                            full_ui,
+                        )
                         .map(|message| Outcome {
                             message,
                             ..Default::default()

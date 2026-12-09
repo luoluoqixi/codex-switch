@@ -367,8 +367,14 @@ impl Switcher {
         cx.notify();
         let service = self.theme_service.clone();
         let job = cx.background_spawn(async move {
-            if let Some((panel, wallpaper, composer, full_ui)) = pending_effects {
-                service.set_theme_effects(panel, wallpaper, Some(composer), full_ui)?;
+            if let Some((panel, wallpaper, composer, blur, full_ui)) = pending_effects {
+                service.set_theme_effects_with_blur(
+                    panel,
+                    wallpaper,
+                    Some(composer),
+                    Some(blur),
+                    full_ui,
+                )?;
             }
             service.shutdown()
         });

@@ -175,11 +175,19 @@ impl Switcher {
     }
 
     pub(super) fn manage_media_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.manage_media_sources_for(self.theme_ui.media.mode, window, cx);
+    }
+
+    pub(crate) fn manage_media_sources_for(
+        &mut self,
+        mode: MediaMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.operation_pending() || self.theme_ui.media.busy || window.has_active_dialog(cx) {
             return;
         }
         let owner = cx.entity();
-        let mode = self.theme_ui.media.mode;
         let content = cx.new(|cx| SourceManager {
             _subscription: cx.observe(&owner, |_, _, cx| cx.notify()),
             owner: owner.clone(),

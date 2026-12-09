@@ -5,9 +5,16 @@ use super::{
         LocalizationConfig, UpstreamInfo, custom_translation_stats, load_custom_translations_text,
         parse_custom_translations, save_custom_translations_text, upstream_info,
     },
-    session::{AntigravitySession, LocalizationState, SessionConfig},
+    session::{AntigravitySession, LocalizationState, SessionConfig, ThemeRuntimeState},
+    themes::{self, AntigravityThemeEffects, AntigravityThemeState, MAX_BLUR_PX},
+    themes_view::WorkshopTypeFilter,
 };
 use crate::codex::view::Switcher;
+use crate::media_library::{
+    Framing, MediaMode, MediaSnapshot,
+    theme_catalog::ThemeEntry,
+    ui::view_prefs::{PreferenceWriter, ThemeLayout, ThemeView, grid_columns},
+};
 use crate::persistence::settings::StartupPage;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Link;
@@ -15,13 +22,17 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     scroll::ScrollableElement,
+    slider::{SliderEvent, SliderState},
     switch::Switch,
     tab::TabBar,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum AntigravityTab {
@@ -40,21 +51,58 @@ impl AntigravityTab {
 }
 
 pub(crate) struct AntigravityPanel {
-    codex: WeakEntity<Switcher>,
+    pub(super) codex: WeakEntity<Switcher>,
     focus: FocusHandle,
     tab: AntigravityTab,
     status: Option<AntigravityStatus>,
     checking: bool,
     busy: bool,
-    prompt_open: bool,
+    pub(super) prompt_open: bool,
     revision: u64,
-    message: String,
-    is_error: bool,
-    session: AntigravitySession,
+    pub(super) message: String,
+    pub(super) is_error: bool,
+    pub(super) session: AntigravitySession,
     upstream: UpstreamInfo,
     custom_rules_path: Option<PathBuf>,
     saved_custom_text: String,
     rules_window: Option<AnyWindowHandle>,
+    framing_window: Option<AnyWindowHandle>,
+    pub(super) theme_state_path: Option<PathBuf>,
+    pub(super) media_library_path: Option<PathBuf>,
+    pub(super) theme_state: AntigravityThemeState,
+    pub(super) media_mode: MediaMode,
+    pub(super) theme_view: ThemeView,
+    pub(super) preference_writer: Option<PreferenceWriter>,
+    pub(super) grid_columns: usize,
+    pub(super) last_viewport_width_rem: f32,
+    pub(super) inline_effects: bool,
+    pub(super) hovered_workshop_preview: Option<PathBuf>,
+    pub(super) library_scroll: UniformListScrollHandle,
+    pub(super) multi_select: bool,
+    pub(super) checked_ids: HashSet<String>,
+    pub(super) image_source_filter: Option<PathBuf>,
+    pub(super) video_source_filter: Option<PathBuf>,
+    pub(super) workshop_filter: WorkshopTypeFilter,
+    pub(super) cache_rebuilding: bool,
+    pub(super) theme_entries: Vec<ThemeEntry>,
+    pub(super) media_snapshot: MediaSnapshot,
+    pub(super) library_loading: bool,
+    pub(super) library_loaded: bool,
+    pub(super) library_revision: u64,
+    pub(super) selected_item_id: Option<String>,
+    pub(super) list_size_slider: Entity<SliderState>,
+    pub(super) grid_size_slider: Entity<SliderState>,
+    pub(super) transparency_slider: Entity<SliderState>,
+    pub(super) wallpaper_reveal_slider: Entity<SliderState>,
+    pub(super) blur_slider: Entity<SliderState>,
+    pub(super) composer_slider: Entity<SliderState>,
+    pub(super) composer_occluded_slider: Entity<SliderState>,
+    pub(super) video_volume_slider: Entity<SliderState>,
+    sliders_need_sync: bool,
+    last_library_dirs: (String, String, String, String),
+    last_media_sources: BTreeMap<String, Vec<PathBuf>>,
+    last_catalog_version: u64,
+    _slider_subscriptions: Vec<Subscription>,
     _session_task: Task<()>,
 }
 
@@ -64,12 +112,54 @@ impl AntigravityPanel {
         startup_page: StartupPage,
         cx: &mut Context<Self>,
     ) -> Self {
-        let custom_rules_path = Self::resolve_custom_rules_path(&codex, cx);
+        let custom_rules_path = Self::resolve_data_path(
+            &codex,
+            "antigravity-custom-translations.txt",
+            crate::persistence::paths::antigravity_custom_translations_path,
+            cx,
+        );
+        let theme_state_path = Self::resolve_data_path(
+            &codex,
+            "antigravity-theme-state.json",
+            crate::persistence::paths::antigravity_theme_state_path,
+            cx,
+        );
+        let theme_view_path = Self::resolve_data_path(
+            &codex,
+            "antigravity-theme-view.json",
+            || {
+                Ok(crate::persistence::paths::application_directory()?
+                    .join("antigravity-theme-view.json"))
+            },
+            cx,
+        );
+        let media_library_path = Self::resolve_data_path(
+            &codex,
+            "media-library.json",
+            || Ok(crate::persistence::paths::application_directory()?.join("media-library.json")),
+            cx,
+        );
+        let (theme_view, preference_writer) = match theme_view_path {
+            Some(path) => {
+                let (view, writer) = PreferenceWriter::new(path, cx);
+                (view, Some(writer))
+            }
+            None => (ThemeView::default(), None),
+        };
+
         let saved_custom_text = custom_rules_path
             .as_deref()
             .and_then(|path| load_custom_translations_text(path).ok())
             .unwrap_or_default();
-        let initial_config = Self::build_session_config(&codex, &saved_custom_text, cx);
+        let mut theme_state = theme_state_path
+            .as_deref()
+            .and_then(|path| themes::load_state(path).ok())
+            .unwrap_or_default();
+        if let Some(codex_entity) = codex.upgrade() {
+            theme_state.effects.global_muted = codex_entity.read(cx).theme_snapshot().global_muted;
+        }
+        let initial_config =
+            Self::build_session_config(&codex, &saved_custom_text, &theme_state, cx);
 
         let session = if cfg!(test) {
             let _ = initial_config;
@@ -94,10 +184,111 @@ impl AntigravityPanel {
             }
         });
 
-        Self {
+        let make_slider = |max: f32, value: f32, cx: &mut Context<Self>| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(0.)
+                    .max(max)
+                    .step(1.)
+                    .default_value(value)
+            })
+        };
+        let list_size_slider = make_slider(100., f32::from(theme_view.size(ThemeLayout::List)), cx);
+        let grid_size_slider = make_slider(100., f32::from(theme_view.size(ThemeLayout::Grid)), cx);
+        let transparency_slider =
+            make_slider(100., f32::from(theme_state.effects.transparency), cx);
+        let wallpaper_reveal_slider =
+            make_slider(100., f32::from(theme_state.effects.wallpaper_reveal), cx);
+        let blur_slider = make_slider(
+            f32::from(MAX_BLUR_PX),
+            f32::from(theme_state.effects.wallpaper_blur),
+            cx,
+        );
+        let composer_slider = make_slider(
+            100.,
+            f32::from(theme_state.effects.composer_transparency),
+            cx,
+        );
+        let composer_occluded_slider = make_slider(
+            100.,
+            f32::from(theme_state.effects.composer_occluded_transparency),
+            cx,
+        );
+        let video_volume_slider =
+            make_slider(100., f32::from(theme_state.effects.video_volume), cx);
+        let mut slider_subscriptions: Vec<Subscription> = [
+            &transparency_slider,
+            &wallpaper_reveal_slider,
+            &blur_slider,
+            &composer_slider,
+            &composer_occluded_slider,
+            &video_volume_slider,
+        ]
+        .into_iter()
+        .map(|slider| {
+            cx.subscribe(slider, |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(_) => cx.notify(),
+                SliderEvent::Release(_) => this.flush_theme_effects(cx),
+            })
+        })
+        .collect();
+        slider_subscriptions.push(cx.subscribe(
+            &list_size_slider,
+            |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(val) => {
+                    if this.theme_view.set_size(ThemeLayout::List, val.start()) {
+                        this.library_scroll = UniformListScrollHandle::new();
+                        this.scroll_to_selected_item();
+                        cx.notify();
+                    }
+                }
+                SliderEvent::Release(_) => this.save_view_prefs(cx),
+            },
+        ));
+        slider_subscriptions.push(cx.subscribe(
+            &grid_size_slider,
+            |this, _, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(val) => {
+                    if this.theme_view.set_size(ThemeLayout::Grid, val.start()) {
+                        if this.last_viewport_width_rem > 0. {
+                            this.grid_columns = grid_columns(
+                                this.last_viewport_width_rem,
+                                this.theme_view.grid_width(),
+                            );
+                        }
+                        this.library_scroll = UniformListScrollHandle::new();
+                        this.scroll_to_selected_item();
+                        cx.notify();
+                    }
+                }
+                SliderEvent::Release(_) => this.save_view_prefs(cx),
+            },
+        ));
+
+        let (last_library_dirs, last_media_sources, last_catalog_version) = codex
+            .upgrade()
+            .map(|c| {
+                let c_ref = c.read(cx);
+                let s = c_ref.current_settings();
+                (
+                    (
+                        s.theme_directory,
+                        s.theme_image_directory,
+                        s.theme_video_directory,
+                        s.wallpaper_engine_directory,
+                    ),
+                    c_ref.media_sources_map(),
+                    c_ref.theme_catalog_version(),
+                )
+            })
+            .unwrap_or_default();
+        let tab = AntigravityTab::from_startup_page(startup_page);
+        let selected_item_id = theme_state.selected.as_ref().map(|s| s.id());
+
+        let mut panel = Self {
             codex,
             focus: cx.focus_handle().tab_stop(true),
-            tab: AntigravityTab::from_startup_page(startup_page),
+            tab,
             status: None,
             checking: false,
             busy: false,
@@ -110,38 +301,87 @@ impl AntigravityPanel {
             custom_rules_path,
             saved_custom_text,
             rules_window: None,
+            framing_window: None,
+            theme_state_path,
+            media_library_path,
+            theme_state,
+            media_mode: MediaMode::Themes,
+            theme_view,
+            preference_writer,
+            grid_columns: 4,
+            last_viewport_width_rem: 0.0,
+            inline_effects: true,
+            hovered_workshop_preview: None,
+            library_scroll: UniformListScrollHandle::new(),
+            multi_select: false,
+            checked_ids: HashSet::new(),
+            image_source_filter: None,
+            video_source_filter: None,
+            workshop_filter: WorkshopTypeFilter::All,
+            cache_rebuilding: false,
+            theme_entries: Vec::new(),
+            media_snapshot: MediaSnapshot::default(),
+            library_loading: false,
+            library_loaded: false,
+            library_revision: 0,
+            selected_item_id,
+            list_size_slider,
+            grid_size_slider,
+            transparency_slider,
+            wallpaper_reveal_slider,
+            blur_slider,
+            composer_slider,
+            composer_occluded_slider,
+            video_volume_slider,
+            sliders_need_sync: false,
+            last_library_dirs,
+            last_media_sources,
+            last_catalog_version,
+            _slider_subscriptions: slider_subscriptions,
             _session_task: session_task,
+        };
+        if panel.tab == AntigravityTab::Themes {
+            panel.refresh_libraries(cx);
         }
+        panel
     }
 
-    fn resolve_custom_rules_path(codex: &WeakEntity<Switcher>, cx: &App) -> Option<PathBuf> {
+    fn resolve_data_path(
+        codex: &WeakEntity<Switcher>,
+        test_filename: &str,
+        prod_path: impl FnOnce() -> anyhow::Result<PathBuf>,
+        cx: &App,
+    ) -> Option<PathBuf> {
         if cfg!(test) {
             #[cfg(test)]
             {
-                codex.upgrade().map(|c| {
-                    c.read(cx)
-                        .store_root()
-                        .join("antigravity-custom-translations.txt")
-                })
+                let _ = prod_path;
+                codex
+                    .upgrade()
+                    .map(|c| c.read(cx).store_root().join(test_filename))
             }
             #[cfg(not(test))]
             {
-                let _ = (codex, cx);
+                let _ = (codex, test_filename, prod_path, cx);
                 unreachable!()
             }
         } else {
-            let _ = (codex, cx);
-            crate::persistence::paths::antigravity_custom_translations_path().ok()
+            let _ = (codex, test_filename, cx);
+            prod_path().ok()
         }
     }
 
     fn build_session_config(
         codex: &WeakEntity<Switcher>,
         custom_text: &str,
+        theme_state: &AntigravityThemeState,
         cx: &App,
     ) -> SessionConfig {
         let Some(codex) = codex.upgrade() else {
-            return SessionConfig::default();
+            return SessionConfig {
+                theme: theme_state.clone(),
+                ..SessionConfig::default()
+            };
         };
         let codex_ref = codex.read(cx);
         let settings = codex_ref.current_settings();
@@ -152,8 +392,15 @@ impl AntigravityPanel {
                 keep_english_labels: settings.antigravity_keep_english_labels,
                 custom_rules: parse_custom_translations(custom_text),
             },
+            theme: theme_state.clone(),
             custom_app_path: settings.antigravity_app_path,
         }
+    }
+
+    pub(super) fn push_session_config(&self, cx: &App) {
+        let config =
+            Self::build_session_config(&self.codex, &self.saved_custom_text, &self.theme_state, cx);
+        self.session.configure(config);
     }
 
     pub(crate) fn focus_handle(&self) -> FocusHandle {
@@ -178,6 +425,46 @@ impl AntigravityPanel {
         }
     }
 
+    pub(crate) fn framing_window(&self) -> Option<AnyWindowHandle> {
+        self.framing_window
+    }
+
+    pub(crate) fn set_framing_window(&mut self, handle: Option<AnyWindowHandle>) {
+        self.framing_window = handle;
+    }
+
+    pub(crate) fn clear_framing_window(&mut self, handle: AnyWindowHandle) {
+        if self.framing_window == Some(handle) {
+            self.framing_window = None;
+        }
+    }
+
+    pub(crate) fn apply_framing_and_effects(
+        &mut self,
+        playback_path: PathBuf,
+        framing: Framing,
+        effects: AntigravityThemeEffects,
+        cx: &mut Context<Self>,
+    ) {
+        self.media_snapshot
+            .remember_framing(&playback_path, framing);
+        self.theme_state.effects.transparency = effects.transparency;
+        self.theme_state.effects.wallpaper_reveal = effects.wallpaper_reveal;
+        self.theme_state.effects.composer_transparency = effects.composer_transparency;
+        self.theme_state.effects.composer_occluded_transparency =
+            effects.composer_occluded_transparency;
+        self.theme_state.effects.wallpaper_blur = effects.wallpaper_blur;
+        let matches_active = self.theme_state.selected.as_ref().is_some_and(|src| {
+            Self::playback_path_for_source(src)
+                .is_ok_and(|active_path| active_path == playback_path)
+        });
+        if matches_active {
+            self.theme_state.effects.framing = framing;
+        }
+        self.sliders_need_sync = true;
+        self.persist_and_sync_theme(cx);
+    }
+
     pub(crate) fn apply_saved_custom_rules(&mut self, text: String, cx: &mut Context<Self>) {
         self.saved_custom_text = text;
         let count = parse_custom_translations(&self.saved_custom_text).len();
@@ -193,8 +480,39 @@ impl AntigravityPanel {
     }
 
     pub(crate) fn sync_settings_from_codex(&mut self, cx: &mut Context<Self>) {
-        let config = Self::build_session_config(&self.codex, &self.saved_custom_text, cx);
-        self.session.configure(config);
+        let mut sources_changed = false;
+        let mut catalog_changed = false;
+        if let Some(codex) = self.codex.upgrade() {
+            let codex_ref = codex.read(cx);
+            let global_muted = codex_ref.theme_snapshot().global_muted;
+            if self.theme_state.effects.global_muted != global_muted {
+                self.theme_state.effects.global_muted = global_muted;
+                if let Some(path) = self.theme_state_path.as_deref() {
+                    let _ = themes::save_state(path, &self.theme_state);
+                }
+            }
+            let next_sources = codex_ref.media_sources_map();
+            if next_sources != self.last_media_sources {
+                self.last_media_sources = next_sources;
+                sources_changed = true;
+            }
+            let next_catalog_version = codex_ref.theme_catalog_version();
+            if next_catalog_version != self.last_catalog_version {
+                self.last_catalog_version = next_catalog_version;
+                catalog_changed = true;
+            }
+        }
+        let dirs = self.library_directories(cx);
+        if dirs != self.last_library_dirs || sources_changed || catalog_changed {
+            self.last_library_dirs = dirs;
+            if self.library_loaded || self.tab == AntigravityTab::Themes {
+                self.refresh_libraries(cx);
+            }
+        }
+        self.push_session_config(cx);
+        if catalog_changed {
+            self.session.probe_now();
+        }
         cx.notify();
     }
 
@@ -694,7 +1012,14 @@ impl AntigravityPanel {
                 };
                 if this.tab != next {
                     this.tab = next;
-                    cx.notify();
+                    if next == AntigravityTab::Themes
+                        && !this.library_loaded
+                        && !this.library_loading
+                    {
+                        this.refresh_libraries(cx);
+                    } else {
+                        cx.notify();
+                    }
                 }
             }))
     }
@@ -1169,46 +1494,44 @@ impl AntigravityPanel {
                     ),
             )
     }
-
-    fn render_themes_placeholder(&self, cx: &App) -> impl IntoElement {
-        div()
-            .v_flex()
-            .flex_1()
-            .min_h_0()
-            .justify_center()
-            .px_6()
-            .child(
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .mx_auto()
-                    .max_w_96()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_semibold()
-                            .child(crate::tr!("antigravity.tab_themes")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(crate::tr!("antigravity.themes_pending")),
-                    ),
-            )
-    }
 }
 
 impl Render for AntigravityPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sliders_need_sync {
+            self.sliders_need_sync = false;
+            let eff = &self.theme_state.effects;
+            self.transparency_slider.update(cx, |s, cx| {
+                s.set_value(f32::from(eff.transparency), window, cx)
+            });
+            self.wallpaper_reveal_slider.update(cx, |s, cx| {
+                s.set_value(f32::from(eff.wallpaper_reveal), window, cx)
+            });
+            self.composer_slider.update(cx, |s, cx| {
+                s.set_value(f32::from(eff.composer_transparency), window, cx)
+            });
+            self.composer_occluded_slider.update(cx, |s, cx| {
+                s.set_value(f32::from(eff.composer_occluded_transparency), window, cx)
+            });
+            self.blur_slider.update(cx, |s, cx| {
+                s.set_value(f32::from(eff.wallpaper_blur), window, cx)
+            });
+        }
         let snap = self.session.snapshot();
         let (status_text, status_is_error) = if !self.message.is_empty() {
             (self.message.clone(), self.is_error)
+        } else if let ThemeRuntimeState::Failed(error) = &snap.theme_state {
+            (
+                crate::tr!("antigravity.theme_status_failed"; error = error),
+                true,
+            )
         } else if let LocalizationState::Failed(error) = &snap.state {
             (
                 crate::tr!("antigravity.localization_status_failed"; error = error),
                 true,
             )
+        } else if let Some(notice) = &snap.last_theme_notice {
+            (notice.clone(), false)
         } else if let Some(notice) = &snap.last_restore_notice {
             (notice.clone(), false)
         } else {
@@ -1219,9 +1542,12 @@ impl Render for AntigravityPanel {
         } else {
             cx.theme().muted_foreground
         };
+        let selection_status = (self.tab == AntigravityTab::Themes)
+            .then(|| self.theme_selection_status())
+            .flatten();
         let body = match self.tab {
             AntigravityTab::Language => self.render_language_tab(cx).into_any_element(),
-            AntigravityTab::Themes => self.render_themes_placeholder(cx).into_any_element(),
+            AntigravityTab::Themes => self.render_themes_tab(cx).into_any_element(),
         };
         div()
             .id("antigravity-panel")
@@ -1239,7 +1565,7 @@ impl Render for AntigravityPanel {
                     .test_support()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .role(Role::Status)
                     .min_h(px(26.))
                     .px_3()
@@ -1248,7 +1574,14 @@ impl Render for AntigravityPanel {
                     .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(status_color)
-                    .child(div().flex_1().min_w_0().truncate().child(status_text)),
+                    .child(div().flex_1().min_w_0().truncate().child(status_text))
+                    .children(selection_status.map(|selected| {
+                        div()
+                            .max_w(relative(0.45))
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(selected)
+                    })),
             )
     }
 }

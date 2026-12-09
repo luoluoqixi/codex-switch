@@ -41,6 +41,23 @@ impl Drop for Session {
 }
 
 impl Switcher {
+    pub(crate) fn preview_theme_entry(&mut self, theme: &ThemeEntry, cx: &mut Context<Self>) {
+        if let Some(source) = theme_source(theme) {
+            self.open_media_preview(&theme.name, source, cx);
+        }
+    }
+
+    pub(crate) fn preview_media_entry(
+        &mut self,
+        entry: &MediaEntry,
+        mode: MediaMode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(source) = media_source(entry, mode) {
+            self.open_media_preview(&entry.name, source, cx);
+        }
+    }
+
     pub(super) fn open_media_preview(
         &mut self,
         title: &str,

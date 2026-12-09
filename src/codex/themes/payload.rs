@@ -326,6 +326,7 @@ fn build_payload(
         }
     }
     theme["userTransparency"] = json!(effects.transparency);
+    theme["wallpaperBlur"] = json!(effects.wallpaper_blur);
     theme["composerTransparency"] = json!(effects.composer.normal);
     theme["composerOccludedTransparency"] = json!(effects.composer.occluded);
     if !theme["media"].is_object() {
@@ -366,10 +367,11 @@ fn build_payload(
         ""
     };
     let config = format!(
-        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.backgroundPlayback = /*codex-switch-background-playback*/true; config.userTransparency = effects.userTransparency; config.composerTransparency = effects.composerTransparency; config.composerOccludedTransparency = effects.composerOccludedTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
+        "(() => {{ const config = {config_json}; const effects = window.__CODEX_SWITCH_EFFECTS__?.generation === generation ? window.__CODEX_SWITCH_EFFECTS__ : _codexSwitchEffects; config.backgroundPlayback = /*codex-switch-background-playback*/true; config.userTransparency = effects.userTransparency; config.wallpaperBlur = effects.wallpaperBlur ?? 0; config.composerTransparency = effects.composerTransparency; config.composerOccludedTransparency = effects.composerOccludedTransparency; config.media.opacity = effects.opacity; {video_url} return config; }})()"
     );
     let effect_defaults = json!({
         "generation": generation, "userTransparency": effects.transparency,
+        "wallpaperBlur": effects.wallpaper_blur,
         "composerTransparency": effects.composer.normal,
         "composerOccludedTransparency": effects.composer.occluded,
         "opacity": f64::from(effects.wallpaper_reveal) / 100.,
@@ -505,6 +507,7 @@ fn effects_argument(script: &str) -> Option<(std::ops::Range<usize>, Value)> {
 pub(super) fn update_effects(script: &str, effects: super::Effects) -> Option<String> {
     let (range, mut value) = effects_argument(script)?;
     value["userTransparency"] = json!(effects.transparency);
+    value["wallpaperBlur"] = json!(effects.wallpaper_blur);
     value["composerTransparency"] = json!(effects.composer.normal);
     value["composerOccludedTransparency"] = json!(effects.composer.occluded);
     value["opacity"] = json!(f64::from(effects.wallpaper_reveal) / 100.);

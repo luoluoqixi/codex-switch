@@ -209,6 +209,7 @@ pub(crate) struct ThemeSnapshot {
     pub selected: Option<String>,
     pub transparency: u8,
     pub wallpaper_reveal: u8,
+    pub wallpaper_blur: u8,
     pub composer: ComposerTransparency,
     pub full_ui: bool,
     pub global_muted: bool,
@@ -227,6 +228,7 @@ impl Default for ThemeSnapshot {
             selected: None,
             transparency: 30,
             wallpaper_reveal: 100,
+            wallpaper_blur: 0,
             composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
@@ -287,6 +289,7 @@ impl ComposerTransparency {
 struct Effects {
     transparency: u8,
     wallpaper_reveal: u8,
+    wallpaper_blur: u8,
     composer: ComposerTransparency,
     full_ui: bool,
     global_muted: bool,
@@ -300,6 +303,7 @@ impl Default for Effects {
         Self {
             transparency: 30,
             wallpaper_reveal: 100,
+            wallpaper_blur: 0,
             composer: ComposerTransparency::default(),
             full_ui: false,
             global_muted: false,
@@ -325,6 +329,10 @@ impl Effects {
                 transparency: percent(get("panelTransparency")).unwrap_or(defaults.transparency),
                 wallpaper_reveal: percent(get("wallpaperReveal"))
                     .unwrap_or(defaults.wallpaper_reveal),
+                wallpaper_blur: get("wallpaperBlur")
+                    .as_u64()
+                    .filter(|value| *value <= 24)
+                    .map_or(defaults.wallpaper_blur, |value| value as u8),
                 composer: ComposerTransparency {
                     normal: percent(get("composerTransparency"))
                         .unwrap_or(defaults.composer.normal),
@@ -359,6 +367,7 @@ impl Effects {
         json!({
             "panelTransparency": self.transparency,
             "wallpaperReveal": self.wallpaper_reveal,
+            "wallpaperBlur": self.wallpaper_blur,
             "composerTransparency": self.composer.normal,
             "composerOccludedTransparency": self.composer.occluded,
             "fullUi": self.full_ui,
@@ -555,6 +564,7 @@ impl ThemeService {
                 .clone(),
             transparency: library.effects.transparency,
             wallpaper_reveal: library.effects.wallpaper_reveal,
+            wallpaper_blur: library.effects.wallpaper_blur,
             composer: library.effects.composer,
             selected: library.selected.clone(),
             full_ui: library.full_ui()?,
@@ -620,6 +630,7 @@ impl ThemeService {
         self.set_theme_effects(value, wallpaper_reveal, None, full_ui)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_theme_effects(
         &self,
         value: u8,
@@ -627,9 +638,21 @@ impl ThemeService {
         composer: Option<ComposerTransparency>,
         full_ui: bool,
     ) -> Result<String> {
+        self.set_theme_effects_with_blur(value, wallpaper_reveal, composer, None, full_ui)
+    }
+
+    pub(crate) fn set_theme_effects_with_blur(
+        &self,
+        value: u8,
+        wallpaper_reveal: u8,
+        composer: Option<ComposerTransparency>,
+        wallpaper_blur: Option<u8>,
+        full_ui: bool,
+    ) -> Result<String> {
         ensure!(
             value <= 100
                 && wallpaper_reveal <= 100
+                && wallpaper_blur.is_none_or(|b| b <= 24)
                 && composer.is_none_or(ComposerTransparency::is_valid),
             crate::tr!("themes.transparency_must_be_between_0_and_100")
         );
@@ -650,6 +673,7 @@ impl ThemeService {
         let effects = Effects {
             transparency: value,
             wallpaper_reveal,
+            wallpaper_blur: wallpaper_blur.unwrap_or(library.effects.wallpaper_blur),
             composer: composer.unwrap_or(library.effects.composer),
             full_ui: if media_key.is_some() {
                 library.effects.full_ui

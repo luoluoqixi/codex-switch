@@ -2777,6 +2777,7 @@ fn editor_effects_share_main_preferences_and_reject_a_stale_wallpaper() {
     let adjusted = EditorEffects {
         panel: 55,
         wallpaper: 70,
+        blur: 10,
         composer: ComposerTransparency {
             normal: 92,
             occluded: 18,
@@ -2789,6 +2790,7 @@ fn editor_effects_share_main_preferences_and_reject_a_stale_wallpaper() {
     assert!(EditorEffects::from(&service.snapshot("").unwrap()) == adjusted);
     let script = scripts.lock().unwrap().last().unwrap().clone();
     assert!(script.contains(r#""userTransparency":55"#));
+    assert!(script.contains(r#""wallpaperBlur":10"#));
     assert!(script.contains(r#""composerTransparency":92"#));
     assert!(script.contains(r#""composerOccludedTransparency":18"#));
     assert!(script.contains(r#""volume":0.41"#));

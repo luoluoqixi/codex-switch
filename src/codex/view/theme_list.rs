@@ -3,15 +3,18 @@ use crate::media_library::{
     library_order::LibraryOrder as ThemeOrder,
     theme_catalog::{ThemeEntry, sort_entries},
     theme_items::{self, ThemeItemState},
+    ui::{
+        capabilities::{TargetCapabilities, ThemeTarget},
+        chrome::{self, EffectSliders},
+        view_prefs::{PreferenceWriter, ThemeLayout, ThemeView},
+    },
 };
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
-use preferences::{PreferenceWriter, ThemeLayout, ThemeView};
 mod grid;
-mod preferences;
 pub(super) struct ThemePanel {
     pub(super) media: super::media_panel::MediaPanel,
     pub(super) playback: super::video_playback::PlaybackControls,
@@ -24,12 +27,15 @@ pub(super) struct ThemePanel {
     list_size_slider: Entity<SliderState>,
     grid_size_slider: Entity<SliderState>,
     grid_columns: usize,
+    last_viewport_width_rem: f32,
     inline_effects: bool,
+    catalog_version: u64,
     scroll: UniformListScrollHandle,
     panel_slider: Entity<SliderState>,
     wallpaper_slider: Entity<SliderState>,
     composer_slider: Entity<SliderState>,
     composer_occluded_slider: Entity<SliderState>,
+    blur_slider: Entity<SliderState>,
     video_volume_slider: Entity<SliderState>,
     video_volume_focus: FocusHandle,
     video_volume_dirty: bool,
@@ -60,6 +66,13 @@ impl ThemePanel {
         let composer = ComposerTransparency::default();
         let composer_slider = cx.new(|_| slider(f32::from(composer.normal)));
         let composer_occluded_slider = cx.new(|_| slider(f32::from(composer.occluded)));
+        let blur_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(24.)
+                .step(1.)
+                .default_value(0.)
+        });
         let video_volume_slider = cx.new(|_| slider(100.));
         let list_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::List))));
         let grid_size_slider = cx.new(|_| slider(f32::from(view.size(ThemeLayout::Grid))));
@@ -68,6 +81,7 @@ impl ThemePanel {
             &wallpaper_slider,
             &composer_slider,
             &composer_occluded_slider,
+            &blur_slider,
         ]
         .into_iter()
         .map(|state| {
@@ -108,6 +122,15 @@ impl ThemePanel {
                     move |this, _, event: &SliderEvent, cx| match event {
                         SliderEvent::Change(value) => {
                             if this.theme_ui.view.set_size(layout, value.start()) {
+                                if layout == ThemeLayout::Grid
+                                    && this.theme_ui.last_viewport_width_rem > 0.
+                                {
+                                    this.theme_ui.grid_columns =
+                                        crate::media_library::ui::view_prefs::grid_columns(
+                                            this.theme_ui.last_viewport_width_rem,
+                                            this.theme_ui.view.grid_width(),
+                                        );
+                                }
                                 this.theme_ui.scroll = UniformListScrollHandle::new();
                                 this.scroll_to_selected_theme();
                                 cx.notify();
@@ -138,12 +161,15 @@ impl ThemePanel {
             list_size_slider,
             grid_size_slider,
             grid_columns: 1,
+            last_viewport_width_rem: 0.,
             inline_effects: false,
+            catalog_version: 0,
             scroll: UniformListScrollHandle::new(),
             panel_slider,
             wallpaper_slider,
             composer_slider,
             composer_occluded_slider,
+            blur_slider,
             video_volume_slider,
             video_volume_focus: cx.focus_handle().tab_stop(true),
             video_volume_dirty: false,
@@ -171,6 +197,10 @@ impl Switcher {
             self.theme_ui.view.size(self.theme_ui.view.layout()),
         )
     }
+    pub(crate) fn theme_catalog_version(&self) -> u64 {
+        self.theme_ui.catalog_version
+    }
+
     pub(super) fn accept_theme_snapshot(
         &mut self,
         mut snapshot: ThemeSnapshot,
@@ -178,6 +208,10 @@ impl Switcher {
         cx: &mut Context<Self>,
     ) {
         sort_entries(self.theme_ui.order, &mut snapshot.themes);
+        let themes_changed = self.themes.themes != snapshot.themes;
+        if themes_changed {
+            self.theme_ui.catalog_version = self.theme_ui.catalog_version.wrapping_add(1);
+        }
         let unchanged = self.themes.selected == snapshot.selected
             && self.themes.image == snapshot.image
             && self.themes.video == snapshot.video
@@ -253,6 +287,9 @@ impl Switcher {
                                     cx,
                                 )
                             });
+                        this.theme_ui.blur_slider.update(cx, |slider, cx| {
+                            slider.set_value(f32::from(this.themes.wallpaper_blur), window, cx)
+                        });
                         this.theme_ui.full_ui = this.themes.full_ui;
                     }
                     if !this.theme_ui.video_volume_dirty && !this.theme_ui.video_volume_adjusting {
@@ -276,14 +313,14 @@ impl Switcher {
         if self.operation_pending() || !self.loaded {
             return;
         }
-        let Some((panel, wallpaper, composer, full_ui)) = self.take_pending_theme_effects(cx)
+        let Some((panel, wallpaper, composer, blur, full_ui)) = self.take_pending_theme_effects(cx)
         else {
             self.flush_video_volume(cx);
             self.flush_video_speed(cx);
             return;
         };
         self.run_with_origin(
-            Operation::ThemeEffects(panel, wallpaper, composer, full_ui),
+            Operation::ThemeEffects(panel, wallpaper, composer, blur, full_ui),
             None,
             cx,
         );
@@ -480,7 +517,7 @@ impl Switcher {
     pub(super) fn take_pending_theme_effects(
         &mut self,
         cx: &App,
-    ) -> Option<(u8, u8, ComposerTransparency, bool)> {
+    ) -> Option<(u8, u8, ComposerTransparency, u8, bool)> {
         if !self.theme_ui.dirty || self.theme_ui.adjusting {
             return None;
         }
@@ -500,7 +537,8 @@ impl Switcher {
             normal: percent(&self.theme_ui.composer_slider),
             occluded: percent(&self.theme_ui.composer_occluded_slider),
         };
-        Some((panel, wallpaper, composer, self.theme_ui.full_ui))
+        let blur = percent(&self.theme_ui.blur_slider).min(24);
+        Some((panel, wallpaper, composer, blur, self.theme_ui.full_ui))
     }
 
     fn theme_targets(&self) -> Vec<String> {
@@ -973,79 +1011,57 @@ impl Switcher {
         cx: &App,
     ) -> impl IntoElement {
         let panel = &self.theme_ui;
-        let controls = [
-            (
-                &panel.panel_slider,
-                "theme_controls.panel_transparency",
-                "theme_controls.compact_panel",
-                "theme_editor.panel_transparency",
-            ),
-            (
-                &panel.wallpaper_slider,
-                "theme_controls.theme_transparency",
-                "theme_controls.compact_theme",
-                "theme_editor.wallpaper_transparency",
-            ),
-            (
-                &panel.composer_slider,
-                "theme_controls.composer_transparency",
-                "theme_controls.compact_composer",
-                "theme_editor.composer_transparency",
-            ),
-            (
-                &panel.composer_occluded_slider,
-                "theme_controls.composer_occluded_transparency",
-                "theme_controls.compact_composer_scrolled",
-                "theme_editor.composer_occluded_transparency",
-            ),
-        ];
-        div().flex().gap_4().children(controls.into_iter().map(
-            |(state, label, short_label, title)| {
-                let value = state.read(cx).value().start().round() as u8;
-                let title = crate::app::i18n::text(title);
-                let slider = Slider::new(state)
-                    .w_full()
-                    .disabled(disabled)
-                    .accessibility_label(title);
-                if !inline {
-                    return effect_slider_column(label, value, slider);
-                }
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id(short_label)
-                            .flex()
-                            .items_center()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .text_xs()
-                            .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
-                            .child(crate::app::i18n::text(short_label))
-                            .child(div().w_8().text_right().child(format!("{value}%"))),
-                    )
-                    .child(div().flex_1().min_w_0().child(slider))
+        chrome::render_effects_bar(
+            "codex-eff",
+            inline,
+            disabled,
+            EffectSliders {
+                panel: &panel.panel_slider,
+                wallpaper: &panel.wallpaper_slider,
+                composer: &panel.composer_slider,
+                composer_occluded: &panel.composer_occluded_slider,
+                blur: &panel.blur_slider,
             },
-        ))
+            cx,
+        )
     }
 }
 
-pub(super) fn effect_slider_column(label: &str, value: u8, control: impl IntoElement) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(div().text_xs().truncate().child(crate::app::i18n::format(
-            label,
-            &[("arg0", value.to_string())],
-        )))
-        .child(control)
+impl ThemeTarget for Switcher {
+    fn theme_capabilities(&self) -> TargetCapabilities {
+        TargetCapabilities {
+            live_wallpapers: true,
+            theme_editor: true,
+            video_transport: true,
+            unsupported_media_badge: None,
+            unsupported_media_hint: None,
+        }
+    }
+
+    fn active_theme_name(&self) -> String {
+        self.themes
+            .selected
+            .as_deref()
+            .and_then(|id| {
+                self.themes
+                    .themes
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.name.clone())
+            })
+            .unwrap_or_else(|| crate::tr!("shell.theme_off").to_owned())
+    }
+
+    fn active_theme_status(&self) -> String {
+        self.themes.status.message()
+    }
+
+    fn has_active_theme(&self) -> bool {
+        self.themes.selected.is_some()
+    }
 }
+
+pub(super) use chrome::{effect_px_slider_column, effect_slider_column};
 
 fn theme_context_menu(
     key: String,

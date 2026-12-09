@@ -11,6 +11,7 @@ pub(crate) mod theme_items;
 pub(crate) mod theme_package;
 pub(crate) mod thumbnail_cache;
 pub(crate) mod thumbnail_view;
+pub(crate) mod ui;
 mod video_metadata;
 pub(crate) mod wallpaper_app;
 use anyhow::{Context, Result, ensure};

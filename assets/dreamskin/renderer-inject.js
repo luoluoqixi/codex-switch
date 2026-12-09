@@ -35,7 +35,7 @@
     "data-dream-skin", SHELL_ATTR, "data-dream-ui", "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
-    "data-dream-art-ready", "data-dream-wallpaper-flip",
+    "data-dream-art-ready", "data-dream-wallpaper-flip", "data-dream-wallpaper-blur",
   ];
   const initialRoute = new URLSearchParams(String(location.search || ""))
     .get("initialRoute") || "";
@@ -663,11 +663,25 @@
     setStyleProperty(root, "--ds-theme-image-focus-y", String(Number(focusY.toFixed(4))));
     const framing = THEME.wallpaperFraming;
     const flip = framing?.flipHorizontal === true;
+    const blurPx = Number.isFinite(THEME.wallpaperBlur)
+      ? Math.max(0, Math.min(24, Math.round(THEME.wallpaperBlur)))
+      : 0;
     if (flip) {
       setAttribute(root, "data-dream-wallpaper-flip", videoActive || webFrames ? "video" : "image");
     } else if (root.getAttribute("data-dream-wallpaper-flip") !== null) {
       root.removeAttribute("data-dream-wallpaper-flip");
       root.style.removeProperty("--dream-wallpaper-flip-shift");
+    }
+    if (blurPx > 0) {
+      setAttribute(root, "data-dream-wallpaper-blur", videoActive || webFrames ? "video" : "image");
+      setStyleProperty(root, "--dream-wallpaper-blur", `${blurPx}px`);
+      setStyleProperty(root, "--dream-wallpaper-blur-scale", "1.04");
+    } else {
+      if (root.getAttribute("data-dream-wallpaper-blur") !== null) {
+        root.removeAttribute("data-dream-wallpaper-blur");
+      }
+      root.style.removeProperty("--dream-wallpaper-blur");
+      root.style.removeProperty("--dream-wallpaper-blur-scale");
     }
     if (framing) {
       const { mode = "cover", zoom = 1, x = focusX, y = focusY } = framing;
@@ -906,7 +920,9 @@
     // video element has been reclaimed.
     const effectiveArtUrl = posterArtUrl || artUrl;
     const art = effectiveArtUrl ? `url("${effectiveArtUrl}")` : "none";
-    const mirrorFullArt = UI_MODE === "full" && THEME.wallpaperFraming?.flipHorizontal === true
+    const blurActive = Number.isFinite(THEME.wallpaperBlur) && THEME.wallpaperBlur > 0;
+    const mirrorFullArt = UI_MODE === "full"
+      && (THEME.wallpaperFraming?.flipHorizontal === true || blurActive)
       && videoConfig.mediaType !== "video" && !webFrames;
     setStyleProperty(root, "--dream-skin-art", mirrorFullArt ? "none" : art);
     setStyleProperty(root, "--dream-wallpaper-mirror-art", mirrorFullArt ? art : "none");
@@ -968,10 +984,12 @@
         !validPercent(effects.userTransparency) ||
         (effects.composerTransparency !== undefined && !validPercent(effects.composerTransparency)) ||
         (effects.composerOccludedTransparency !== undefined && !validPercent(effects.composerOccludedTransparency)) ||
+        (effects.wallpaperBlur !== undefined && (!Number.isFinite(effects.wallpaperBlur) || effects.wallpaperBlur < 0 || effects.wallpaperBlur > 24)) ||
         !Number.isFinite(effects.opacity) || effects.opacity < 0 || effects.opacity > 1) return false;
     THEME.userTransparency = effects.userTransparency;
     THEME.composerTransparency = effects.composerTransparency ?? THEME.composerTransparency;
     THEME.composerOccludedTransparency = effects.composerOccludedTransparency ?? THEME.composerOccludedTransparency;
+    THEME.wallpaperBlur = effects.wallpaperBlur ?? THEME.wallpaperBlur;
     videoConfig.wallpaperReveal = effects.opacity;
     state.config.wallpaperReveal = effects.opacity;
     ensure({ root: true });

@@ -1,5 +1,7 @@
 use super::*;
-use crate::media_library::{MediaEntry, MediaLibrary, MediaMode, MediaSnapshot};
+use crate::media_library::{
+    MediaEntry, MediaLibrary, MediaMode, MediaSnapshot, ui::media_items::display_path,
+};
 use gpui_kit::base::Link;
 use gpui_kit::component::{
     WindowExt, dialog::DialogButtonProps, menu::PopupMenu, scroll::ScrollableElement,
@@ -9,13 +11,6 @@ use std::path::Path;
 pub(super) mod drop_tests;
 mod selection;
 mod sources;
-
-fn display_path(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    path.strip_prefix(r"\\?\UNC\")
-        .map(|path| format!(r"\\{path}"))
-        .unwrap_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned())
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum WorkshopFilter {
@@ -248,17 +243,7 @@ impl Switcher {
     }
 
     pub(super) fn render_drop_hint(&self, mode: MediaMode, cx: &App) -> Div {
-        div()
-            .px_3()
-            .pb_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(match mode {
-                MediaMode::Themes => crate::tr!("media.drop_themes"),
-                MediaMode::Images => crate::tr!("media.drop_images"),
-                MediaMode::Videos => crate::tr!("media.drop_videos"),
-                MediaMode::WallpaperEngine => "",
-            })
+        crate::media_library::ui::chrome::render_drop_hint(mode, cx)
     }
 
     pub(super) fn clear_workshop_preview_hover(&mut self) {
@@ -712,7 +697,11 @@ impl Switcher {
             .on_click(cx.listener(|this, _, window, cx| this.open_wallpaper_engine(window, cx)))
     }
 
-    fn open_wallpaper_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn media_sources_map(&self) -> std::collections::BTreeMap<String, Vec<PathBuf>> {
+        self.theme_ui.media.snapshot.sources.clone()
+    }
+
+    pub(crate) fn open_wallpaper_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_pending() || self.prompt_open || window.has_active_dialog(cx) {
             return;
         }
@@ -971,236 +960,142 @@ impl Switcher {
         let owner = cx.entity().downgrade();
         #[cfg(any(windows, target_os = "macos"))]
         let preview_entry = entry.clone();
-        let group = SharedString::from(format!("media-preview:{}", path.display()));
-        let card = Button::new(SharedString::from(format!("media:{}", path.display())))
-            .ghost()
-            .group(group.clone())
-            .selected(selected)
-            .w_full()
-            .h(rems(height))
-            .min_w_0()
-            .p_0()
-            .border_2()
-            .when(active || selected, |b| b.border_4())
-            .border_color(if active {
-                cx.theme().success
-            } else if selected {
-                cx.theme().primary
-            } else {
-                cx.theme().border
-            })
-            .disabled(self.operation_pending())
-            .accessibility_label(entry.name.clone())
-            .tooltip(format!(
-                "{} · {}{}\n{}",
-                entry.name,
-                entry.kind,
-                video_details(entry),
-                display_path(&path)
-            ))
-            .child(if grid {
-                div()
-                    .relative()
-                    .size_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(crate::media_library::thumbnail_view::render_media(
-                        entry.preview.as_ref(),
-                        None,
-                        animate_gif,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .p_2()
-                            .bg(cx.theme().background.opacity(0.9))
-                            .invisible()
-                            .group_hover(group, |s| s.visible())
-                            .child(
-                                div()
-                                    .truncate()
-                                    .when(active, |s| s.text_color(cx.theme().success))
-                                    .child(entry.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(render_media_subtitle(entry, cx)),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_2()
-                    .size_full()
-                    .min_w_0()
-                    .child(crate::media_library::thumbnail_view::render_media(
-                        entry.preview.as_ref(),
-                        Some(rems(height - 0.75)),
-                        animate_gif,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .when(active, |s| s.text_color(cx.theme().success))
-                                    .child(entry.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(render_media_subtitle(entry, cx)),
-                            ),
-                    )
-                    .child(
-                        div().text_xs().child(
-                            if active {
-                                crate::tr!("history_window.in_use")
-                            } else {
-                                entry.kind.as_str()
-                            }
-                            .to_owned(),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if multi_select {
-                    this.toggle_media_checked(path.to_string_lossy().into_owned(), cx);
-                    window.focus(&this.theme_focus, cx);
-                    return;
-                }
-                this.theme_ui.media.selected.insert(
-                    this.theme_ui.media.mode as u8,
-                    path.to_string_lossy().into_owned(),
-                );
+        let card = crate::media_library::ui::media_items::item_button(
+            "media",
+            entry,
+            crate::media_library::ui::media_items::MediaItemState {
+                grid,
+                height,
+                active,
+                selected,
+                disabled: self.operation_pending(),
+                supported: true,
+                animate_gif,
+                unsupported_badge: None,
+                unsupported_hint: None,
+            },
+            cx,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if multi_select {
+                this.toggle_media_checked(path.to_string_lossy().into_owned(), cx);
                 window.focus(&this.theme_focus, cx);
-                if event.click_count() == 2 {
-                    this.activate_media(window, cx);
-                }
-                cx.notify();
-            }))
-            .context_menu(move |mut menu: PopupMenu, _, _| {
-                #[cfg(any(windows, target_os = "macos"))]
-                if super::preview_window::media_source(&preview_entry, mode).is_some() {
-                    let owner = owner.clone();
-                    let entry = preview_entry.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(crate::tr!("media.preview"))
-                            .icon(IconName::Eye)
-                            .on_click(move |_, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    if let Some(source) =
-                                        super::preview_window::media_source(&entry, mode)
-                                    {
-                                        this.open_media_preview(&entry.name, source, cx);
-                                    }
-                                });
-                            }),
-                    );
-                }
-                if can_apply || mode == MediaMode::WallpaperEngine {
-                    let apply_owner = owner.clone();
-                    let apply_path = context_path.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(if !can_adjust || is_live {
-                            crate::tr!("media.apply_wallpaper")
-                        } else if mode != MediaMode::Images {
-                            crate::tr!("media.apply_video")
-                        } else {
-                            crate::tr!("media.apply_image")
-                        })
-                        .icon(IconName::ArrowLeftRight)
-                        .disabled(multi_select)
+                return;
+            }
+            this.theme_ui.media.selected.insert(
+                this.theme_ui.media.mode as u8,
+                path.to_string_lossy().into_owned(),
+            );
+            window.focus(&this.theme_focus, cx);
+            if event.click_count() == 2 {
+                this.activate_media(window, cx);
+            }
+            cx.notify();
+        }))
+        .context_menu(move |mut menu: PopupMenu, _, _| {
+            #[cfg(any(windows, target_os = "macos"))]
+            if super::preview_window::media_source(&preview_entry, mode).is_some() {
+                let owner = owner.clone();
+                let entry = preview_entry.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(crate::tr!("media.preview"))
+                        .icon(IconName::Eye)
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                if let Some(source) =
+                                    super::preview_window::media_source(&entry, mode)
+                                {
+                                    this.open_media_preview(&entry.name, source, cx);
+                                }
+                            });
+                        }),
+                );
+            }
+            if can_apply || mode == MediaMode::WallpaperEngine {
+                let apply_owner = owner.clone();
+                let apply_path = context_path.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(if !can_adjust || is_live {
+                        crate::tr!("media.apply_wallpaper")
+                    } else if mode != MediaMode::Images {
+                        crate::tr!("media.apply_video")
+                    } else {
+                        crate::tr!("media.apply_image")
+                    })
+                    .icon(IconName::ArrowLeftRight)
+                    .disabled(multi_select)
+                    .on_click(move |_, window, cx| {
+                        let _ = apply_owner.update(cx, |this, cx| {
+                            this.theme_ui
+                                .media
+                                .selected
+                                .insert(mode as u8, apply_path.to_string_lossy().into_owned());
+                            this.activate_media(window, cx);
+                        });
+                    }),
+                );
+            }
+            // Every applicable wallpaper, including Wallpaper Engine web
+            // and scene projects, can carry its own full style.
+            if let Some(style_id) = style_id.clone() {
+                let style_owner = owner.clone();
+                let style_path = context_path.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(crate::tr!("media.adjust"))
+                        .icon(IconName::SlidersHorizontal)
                         .on_click(move |_, window, cx| {
-                            let _ = apply_owner.update(cx, |this, cx| {
+                            let _ = style_owner.update(cx, |this, cx| {
                                 this.theme_ui
                                     .media
                                     .selected
-                                    .insert(mode as u8, apply_path.to_string_lossy().into_owned());
-                                this.activate_media(window, cx);
-                            });
-                        }),
-                    );
-                }
-                // Every applicable wallpaper, including Wallpaper Engine web
-                // and scene projects, can carry its own full style.
-                if let Some(style_id) = style_id.clone() {
-                    let style_owner = owner.clone();
-                    let style_path = context_path.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(crate::tr!("media.adjust"))
-                            .icon(IconName::SlidersHorizontal)
-                            .on_click(move |_, window, cx| {
-                                let _ = style_owner.update(cx, |this, cx| {
-                                    this.theme_ui.media.selected.insert(
-                                        mode as u8,
-                                        style_path.to_string_lossy().into_owned(),
-                                    );
-                                    this.edit_theme(style_id.clone(), window, cx);
-                                });
-                            }),
-                    );
-                }
-                let path = context_path.clone();
-                let folder_owner = owner.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(crate::tr!("media.open_folder"))
-                        .icon(IconName::FolderOpen)
-                        .on_click(move |_, _, cx| {
-                            let _ = folder_owner.update(cx, |this, cx| {
-                                let path = if mode == MediaMode::WallpaperEngine {
-                                    path.clone()
-                                } else {
-                                    path.parent().unwrap_or(&path).to_owned()
-                                };
-                                this.open_media_folder(path, cx);
+                                    .insert(mode as u8, style_path.to_string_lossy().into_owned());
+                                this.edit_theme(style_id.clone(), window, cx);
                             });
                         }),
                 );
-                if matches!(mode, MediaMode::Images | MediaMode::Videos) {
-                    let owner = owner.clone();
-                    let path = context_path.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new(crate::tr!("view.delete_2"))
-                            .icon(IconName::Trash)
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    let paths = if this.theme_ui.media.multi_select
-                                        && this
-                                            .theme_ui
-                                            .media
-                                            .checked
-                                            .contains(&path.to_string_lossy().into_owned())
-                                    {
-                                        this.media_targets()
-                                    } else {
-                                        vec![path.clone()]
-                                    };
-                                    this.confirm_delete_media(paths, window, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
+            }
+            let path = context_path.clone();
+            let folder_owner = owner.clone();
+            menu = menu.item(
+                PopupMenuItem::new(crate::tr!("media.open_folder"))
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_, _, cx| {
+                        let _ = folder_owner.update(cx, |this, cx| {
+                            let path = if mode == MediaMode::WallpaperEngine {
+                                path.clone()
+                            } else {
+                                path.parent().unwrap_or(&path).to_owned()
+                            };
+                            this.open_media_folder(path, cx);
+                        });
+                    }),
+            );
+            if matches!(mode, MediaMode::Images | MediaMode::Videos) {
+                let owner = owner.clone();
+                let path = context_path.clone();
+                menu = menu.separator().item(
+                    PopupMenuItem::new(crate::tr!("view.delete_2"))
+                        .icon(IconName::Trash)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                let paths = if this.theme_ui.media.multi_select
+                                    && this
+                                        .theme_ui
+                                        .media
+                                        .checked
+                                        .contains(&path.to_string_lossy().into_owned())
+                                {
+                                    this.media_targets()
+                                } else {
+                                    vec![path.clone()]
+                                };
+                                this.confirm_delete_media(paths, window, cx);
+                            });
+                        }),
+                );
+            }
+            menu
+        });
         div()
             .id(row_id)
             .relative()
@@ -1761,19 +1656,6 @@ impl Switcher {
             )
     }
 }
-fn media_subtitle(entry: &MediaEntry) -> String {
-    format!(
-        "{} · {}",
-        entry
-            .path
-            .parent()
-            .and_then(Path::file_name)
-            .unwrap_or_default()
-            .to_string_lossy(),
-        entry.kind
-    )
-}
-
 fn media_operation(
     entry: &MediaEntry,
     mode: MediaMode,
@@ -1813,49 +1695,13 @@ fn media_style_id(entry: &MediaEntry, mode: MediaMode) -> Option<String> {
     })
 }
 
-fn render_media_subtitle(entry: &MediaEntry, _: &App) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(media_subtitle(entry)),
-        )
-        .children(
-            entry
-                .dimensions
-                .map(|(width, height)| div().flex_shrink_0().child(format!("{width} × {height}"))),
-        )
-        .children(entry.bytes.map(|bytes| {
-            div()
-                .flex_shrink_0()
-                .child(format!("{:.1} MB", bytes as f64 / (1024. * 1024.)))
-        }))
-}
-
-fn video_details(entry: &MediaEntry) -> String {
-    let dimensions = entry
-        .dimensions
-        .map(|(w, h)| format!(" · {w} × {h}"))
-        .unwrap_or_default();
-    let size = entry
-        .bytes
-        .map(|bytes| format!(" · {:.1} MB", bytes as f64 / (1024. * 1024.)))
-        .unwrap_or_default();
-    format!("{dimensions}{size}")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{display_path, media_operation};
+    use super::media_operation;
     use crate::codex::view::Operation;
-    use crate::media_library::{Framing, MediaEntry, MediaMode, MediaSnapshot};
+    use crate::media_library::{
+        Framing, MediaEntry, MediaMode, MediaSnapshot, ui::media_items::display_path,
+    };
     use std::path::{Path, PathBuf};
 
     fn entry(path: PathBuf, kind: &str) -> MediaEntry {

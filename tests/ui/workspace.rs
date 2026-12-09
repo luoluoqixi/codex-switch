@@ -337,7 +337,132 @@ fn workspace_opens_directly_on_antigravity_startup_page(cx: &mut TestAppContext)
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("antigravity-panel").visible());
+        assert!(window.find("antigravity-themes-tab").visible());
         assert!(window.try_find("antigravity-language-tab").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let themes_dir = fixture.path().join("Themes");
+    let ocean_dir = themes_dir.join("Ocean");
+    std::fs::create_dir_all(&ocean_dir).unwrap();
+    std::fs::write(ocean_dir.join("bg.png"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    std::fs::write(
+        ocean_dir.join("theme.json"),
+        r#"{"name": "Ocean Breeze", "image": "bg.png"}"#,
+    )
+    .unwrap();
+    let images_dir = fixture.path().join("Images");
+    std::fs::create_dir_all(&images_dir).unwrap();
+    std::fs::write(images_dir.join("sky.png"), b"\x89PNG\r\n\x1a\nsky").unwrap();
+
+    let (handle, workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(options(window_state::default_size()), cx, |window, cx| {
+            let codex = cx.new(|cx| {
+                let mut codex = Switcher::with_theme_state(
+                    Store::new(fixture.path().to_path_buf()),
+                    MainPanel::Profiles,
+                    fixture.path().join("theme-view.json"),
+                    ThemeService::new(fixture.path().join("theme-state.json")),
+                    window,
+                    cx,
+                );
+                codex.loaded = true;
+                codex.snapshot.settings.theme_directory = themes_dir.to_string_lossy().into_owned();
+                codex.snapshot.settings.theme_image_directory =
+                    images_dir.to_string_lossy().into_owned();
+                codex
+            });
+            cx.new(|cx| Workspace::new(codex, StartupPage::AntigravityThemes, cx))
+        })
+        .unwrap()
+    });
+
+    // Wait for background library scan to finish.
+    let row_label = crate::tr!(
+        "theme_panel.row_label";
+        name = "Ocean Breeze",
+        status = crate::tr!("view.ready_to_switch")
+    );
+    let ocean_id = std::path::absolute(&ocean_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let ready = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find_by_label(&row_label).is_some()
+            })
+            .unwrap();
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for Antigravity fixture theme library to load"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.find("antigravity-themes-tab").visible());
+        assert!(window.find("antigravity-current-theme").visible());
+        assert!(window.find("antigravity-theme-status").visible());
+        assert!(window.find_by_label(crate::tr!("media.themes")).visible());
+        assert!(window.find_by_label(crate::tr!("media.images")).visible());
+        assert!(window.find_by_label(crate::tr!("media.videos")).visible());
+        assert!(window.find_by_label("Wallpaper Engine").visible());
+
+        // Select and apply the fixture theme package (default layout is Grid).
+        window.click(
+            gpui_kit::SharedString::from(format!("theme-card:{ocean_id}")),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("antigravity-theme-apply", cx);
+        window.render_frame(cx);
+
+        let state_path = fixture.path().join("antigravity-theme-state.json");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved["selected"]["kind"], "themePackage");
+        assert_eq!(saved["selected"]["name"], "Ocean Breeze");
+
+        // Restore default clears selection cleanly.
+        window.click("antigravity-theme-restore", cx);
+        window.render_frame(cx);
+        let cleared: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert!(cleared["selected"].is_null());
+
+        // Toggling workspace global mute propagates into Antigravity's theme state.
+        Workspace::toggle_global_mute(&workspace, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Let the background ThemeService mute operation settle and observe propagation.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let state_path = fixture.path().join("antigravity-theme-state.json");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        if saved["effects"]["globalMuted"] == true {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for workspace global mute to sync to Antigravity; state: {saved}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }

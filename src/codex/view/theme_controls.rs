@@ -148,6 +148,18 @@ impl Switcher {
         cx.open_url("https://dreamskin.cc/gallery");
     }
 
+    pub(crate) fn import_theme_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_pending() || !self.loaded || paths.is_empty() {
+            return;
+        }
+        self.run(Operation::ImportThemes(paths), window, cx);
+    }
+
     pub(crate) fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_pending() || !self.loaded {
             return;

@@ -19,6 +19,7 @@ pub(crate) const DEFAULT_MEDIA_JSON: &str = "{}";
 pub(crate) struct EditorEffects {
     pub panel: u8,
     pub wallpaper: u8,
+    pub blur: u8,
     pub composer: ComposerTransparency,
     pub volume: u8,
     pub muted: bool,
@@ -30,6 +31,7 @@ impl From<&ThemeSnapshot> for EditorEffects {
         Self {
             panel: snapshot.transparency,
             wallpaper: snapshot.wallpaper_reveal,
+            blur: snapshot.wallpaper_blur,
             composer: snapshot.composer,
             volume: snapshot.video_volume,
             muted: snapshot.video_muted,
@@ -221,6 +223,7 @@ impl ThemeService {
         ensure!(
             draft.panel <= 100
                 && draft.wallpaper <= 100
+                && draft.blur <= 24
                 && draft.volume <= 100
                 && draft.composer.is_valid()
         );
@@ -231,6 +234,9 @@ impl ThemeService {
         }
         if draft.wallpaper != before.wallpaper {
             next.wallpaper_reveal = draft.wallpaper;
+        }
+        if draft.blur != before.blur {
+            next.wallpaper_blur = draft.blur;
         }
         if draft.composer.normal != before.composer.normal {
             next.composer.normal = draft.composer.normal;

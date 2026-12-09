@@ -1,8 +1,8 @@
 //! Single background CDP session coordinator for Antigravity.
 //!
 //! Owns all CDP target connections for Antigravity so localization (Phase 3)
-//! and future themes (Phase 4) share target discovery, reconnects, and event
-//! draining without fighting over ports or duplicate WebSocket sessions.
+//! and themes (Phase 4) share target discovery, reconnects, and event draining
+//! without fighting over ports or opening duplicate WebSocket sessions.
 use super::{
     app,
     localization::{
@@ -10,9 +10,15 @@ use super::{
         parse_restore_outcome, probe_state_expression, restore_expression,
     },
     target::{self, ClassifiedTarget, TargetKind},
+    themes::{
+        AntigravityThemeState, DIRECT_FILE_INPUT_JS, DIRECT_FILE_OBJECT_GROUP,
+        DIRECT_FILE_STAGE_JS, DirectVideoSpec, PreparedThemePayload, ThemeProbeState,
+        ThemeRestoreOutcome, parse_theme_restore_outcome, prepare_payload, probe_theme_expression,
+        restore_theme_expression,
+    },
 };
 use crate::cdp::{CdpConnection, CdpEndpoint, PageTarget, list_targets};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -30,10 +36,11 @@ const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const EVENT_DRAIN_WAIT: Duration = Duration::from_millis(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SessionConfig {
     pub(crate) localization_enabled: bool,
     pub(crate) localization: LocalizationConfig,
+    pub(crate) theme: AntigravityThemeState,
     pub(crate) custom_app_path: String,
 }
 
@@ -64,15 +71,39 @@ pub(crate) enum LocalizationState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThemeRuntimeState {
+    #[default]
+    Off,
+    /// No theme is active in Codex Switch, but a live probe found an already
+    /// injected Antigravity theme (e.g. from a prior session).
+    DetectedExternal {
+        port: u16,
+        windows: usize,
+    },
+    WaitingForConnection,
+    WaitingForWindow {
+        port: u16,
+    },
+    Applied {
+        port: u16,
+        windows: usize,
+    },
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionSnapshot {
     pub(crate) state: LocalizationState,
+    pub(crate) theme_state: ThemeRuntimeState,
     pub(crate) last_restore_notice: Option<String>,
+    pub(crate) last_theme_notice: Option<String>,
 }
 
 enum SessionCommand {
     Configure(SessionConfig),
     ProbeNow,
     RestoreNow,
+    RestoreThemeNow,
     Shutdown,
 }
 
@@ -206,6 +237,10 @@ impl AntigravitySession {
     pub(crate) fn restore_now(&self) {
         let _ = self.tx.send(SessionCommand::RestoreNow);
     }
+
+    pub(crate) fn restore_theme_now(&self) {
+        let _ = self.tx.send(SessionCommand::RestoreThemeNow);
+    }
 }
 
 impl Drop for AntigravitySession {
@@ -222,6 +257,7 @@ struct AttachedTarget {
     kind: TargetKind,
     conn: CdpConnection,
     applied_fingerprint: Option<String>,
+    applied_theme_fingerprint: Option<String>,
 }
 
 struct WorkerState<B: SessionBackend> {
@@ -229,6 +265,12 @@ struct WorkerState<B: SessionBackend> {
     backend: B,
     attached: HashMap<String, AttachedTarget>,
     attached_port: Option<u16>,
+    cached_theme: Option<(
+        AntigravityThemeState,
+        Result<Option<PreparedThemePayload>, String>,
+    )>,
+    last_restore_notice: Option<String>,
+    last_theme_notice: Option<String>,
     snapshot: Arc<Mutex<SessionSnapshot>>,
     notify: async_channel::Sender<()>,
 }
@@ -245,16 +287,20 @@ fn run_worker<B: SessionBackend>(
         backend,
         attached: HashMap::new(),
         attached_port: None,
+        cached_theme: None,
+        last_restore_notice: None,
+        last_theme_notice: None,
         snapshot,
         notify,
     };
 
     // Perform an immediate initial sync/probe so reopening Codex Switch detects
-    // already-translated Antigravity instances right away.
+    // already-translated or themed Antigravity instances right away.
     worker.sync_once(false);
 
     loop {
-        let timeout = if worker.config.localization_enabled {
+        let active = worker.config.localization_enabled || worker.config.theme.selected.is_some();
+        let timeout = if active {
             ACTIVE_POLL_INTERVAL
         } else {
             IDLE_POLL_INTERVAL
@@ -262,20 +308,42 @@ fn run_worker<B: SessionBackend>(
         match rx.recv_timeout(timeout) {
             Ok(SessionCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(SessionCommand::Configure(next)) => {
-                let was_enabled = worker.config.localization_enabled;
-                worker.config = next;
-                if was_enabled && !worker.config.localization_enabled {
-                    worker.restore_all_targets();
-                } else {
-                    worker.sync_once(false);
+                let loc_turned_off =
+                    worker.config.localization_enabled && !next.localization_enabled;
+                let theme_turned_off =
+                    worker.config.theme.selected.is_some() && next.theme.selected.is_none();
+                if next.localization_enabled {
+                    worker.last_restore_notice = None;
                 }
+                if next.theme.selected.is_some() {
+                    worker.last_theme_notice = None;
+                }
+                if worker.config.theme != next.theme {
+                    worker.cached_theme = None;
+                }
+                worker.config = next;
+                if loc_turned_off {
+                    worker.restore_localization_targets();
+                }
+                if theme_turned_off {
+                    worker.restore_theme_targets();
+                }
+                worker.sync_once(false);
             }
             Ok(SessionCommand::ProbeNow) => {
+                worker.cached_theme = None;
                 worker.sync_once(false);
             }
             Ok(SessionCommand::RestoreNow) => {
                 worker.config.localization_enabled = false;
-                worker.restore_all_targets();
+                worker.restore_localization_targets();
+                worker.sync_once(false);
+            }
+            Ok(SessionCommand::RestoreThemeNow) => {
+                worker.config.theme.selected = None;
+                worker.cached_theme = None;
+                worker.restore_theme_targets();
+                worker.sync_once(false);
             }
             Err(RecvTimeoutError::Timeout) => {
                 worker.sync_once(true);
@@ -285,10 +353,12 @@ fn run_worker<B: SessionBackend>(
 }
 
 impl<B: SessionBackend> WorkerState<B> {
-    fn publish(&self, state: LocalizationState, restore_notice: Option<String>) {
+    fn publish(&self, state: LocalizationState, theme_state: ThemeRuntimeState) {
         let next = SessionSnapshot {
             state,
-            last_restore_notice: restore_notice,
+            theme_state,
+            last_restore_notice: self.last_restore_notice.clone(),
+            last_theme_notice: self.last_theme_notice.clone(),
         };
         let changed = match self.snapshot.lock() {
             Ok(mut guard) => {
@@ -311,25 +381,62 @@ impl<B: SessionBackend> WorkerState<B> {
         self.attached_port = None;
     }
 
+    fn resolved_theme_payload(&mut self) -> Result<Option<PreparedThemePayload>, String> {
+        if let Some((cached_state, cached_result)) = &self.cached_theme
+            && *cached_state == self.config.theme
+        {
+            return cached_result.clone();
+        }
+        let result = prepare_payload(&self.config.theme).map_err(|error| format!("{error:#}"));
+        self.cached_theme = Some((self.config.theme.clone(), result.clone()));
+        result
+    }
+
     fn sync_once(&mut self, periodic: bool) {
+        let loc_enabled = self.config.localization_enabled;
+        let theme_selected = self.config.theme.selected.is_some();
+
+        // Prepare theme payload up front so invalid files report a clear error
+        // even before an Antigravity window attaches.
+        let theme_payload_result = if theme_selected {
+            Some(self.resolved_theme_payload())
+        } else {
+            None
+        };
+
         let discovery = self.backend.discover_endpoint(&self.config.custom_app_path);
         let (endpoint, app_path) = match discovery {
             Ok(Some(found)) => found,
             Ok(None) => {
                 self.clear_attachments();
-                if self.config.localization_enabled {
-                    self.publish(LocalizationState::WaitingForConnection, None);
+                let loc_state = if loc_enabled {
+                    LocalizationState::WaitingForConnection
                 } else {
-                    self.publish(LocalizationState::Off, None);
-                }
+                    LocalizationState::Off
+                };
+                let theme_state = match &theme_payload_result {
+                    Some(Err(err)) => ThemeRuntimeState::Failed(err.clone()),
+                    Some(Ok(Some(_))) => ThemeRuntimeState::WaitingForConnection,
+                    _ => ThemeRuntimeState::Off,
+                };
+                self.publish(loc_state, theme_state);
                 return;
             }
             Err(error) => {
                 self.clear_attachments();
-                if self.config.localization_enabled {
-                    self.publish(LocalizationState::Failed(format!("{error:#}")), None);
-                } else if !periodic {
-                    self.publish(LocalizationState::Off, None);
+                let msg = format!("{error:#}");
+                let loc_state = if loc_enabled {
+                    LocalizationState::Failed(msg.clone())
+                } else {
+                    LocalizationState::Off
+                };
+                let theme_state = match &theme_payload_result {
+                    Some(Err(err)) => ThemeRuntimeState::Failed(err.clone()),
+                    Some(Ok(Some(_))) => ThemeRuntimeState::Failed(msg),
+                    _ => ThemeRuntimeState::Off,
+                };
+                if loc_enabled || theme_selected || !periodic {
+                    self.publish(loc_state, theme_state);
                 }
                 return;
             }
@@ -348,69 +455,185 @@ impl<B: SessionBackend> WorkerState<B> {
             Ok(targets) => targets,
             Err(error) => {
                 self.clear_attachments();
-                if self.config.localization_enabled {
-                    self.publish(LocalizationState::Failed(format!("{error:#}")), None);
+                let msg = format!("{error:#}");
+                let loc_state = if loc_enabled {
+                    LocalizationState::Failed(msg.clone())
                 } else {
-                    self.publish(LocalizationState::Off, None);
-                }
+                    LocalizationState::Off
+                };
+                let theme_state = match &theme_payload_result {
+                    Some(Err(err)) => ThemeRuntimeState::Failed(err.clone()),
+                    Some(Ok(Some(_))) => ThemeRuntimeState::Failed(msg),
+                    _ => ThemeRuntimeState::Off,
+                };
+                self.publish(loc_state, theme_state);
                 return;
             }
         };
 
-        if !self.config.localization_enabled {
+        let theme_payload = match theme_payload_result {
+            Some(Ok(Some(payload))) => Some(Ok(payload)),
+            Some(Err(err)) => Some(Err(err)),
+            _ => None,
+        };
+        let theme_wants_attach = matches!(theme_payload, Some(Ok(_)));
+
+        if !loc_enabled && !theme_wants_attach {
             self.clear_attachments();
-            self.probe_external_state(port, app_path.as_ref(), &classified);
+            let (loc_state, probed_theme) =
+                self.probe_external_state(port, app_path.as_ref(), &classified);
+            let theme_state = match theme_payload {
+                Some(Err(err)) => ThemeRuntimeState::Failed(err),
+                _ => probed_theme,
+            };
+            self.publish(loc_state, theme_state);
             return;
         }
 
         if classified.is_empty() {
             self.attached.clear();
-            self.publish(LocalizationState::WaitingForWindow { port }, None);
+            let loc_state = if loc_enabled {
+                LocalizationState::WaitingForWindow { port }
+            } else {
+                LocalizationState::Off
+            };
+            let theme_state = match theme_payload {
+                Some(Ok(_)) => ThemeRuntimeState::WaitingForWindow { port },
+                Some(Err(err)) => ThemeRuntimeState::Failed(err),
+                None => ThemeRuntimeState::Off,
+            };
+            self.publish(loc_state, theme_state);
             return;
         }
 
         let live_ids: HashSet<String> = classified.iter().map(|c| c.target.id.clone()).collect();
         self.attached.retain(|id, _| live_ids.contains(id));
 
-        let mut applied_windows = 0usize;
-        let mut failures = Vec::new();
+        let mut loc_applied = 0usize;
+        let mut loc_external = 0usize;
+        let mut loc_failures = Vec::new();
+
+        let mut theme_applied = 0usize;
+        let mut theme_external = 0usize;
+        let mut theme_failures = Vec::new();
 
         for item in classified {
-            match self.ensure_target_localized(port, app_path.as_ref(), item) {
-                Ok(true) => applied_windows += 1,
-                Ok(false) => {}
-                Err(error) => failures.push(format!("{error:#}")),
+            let is_main = matches!(item.kind, TargetKind::MainPage { .. });
+            let needs_attach = loc_enabled || (theme_wants_attach && is_main);
+            if !needs_attach {
+                continue;
+            }
+
+            let id = match self.ensure_attached(port, app_path.as_ref(), item) {
+                Ok(id) => id,
+                Err(error) => {
+                    let msg = format!("{error:#}");
+                    if loc_enabled {
+                        loc_failures.push(msg.clone());
+                    }
+                    if theme_wants_attach && is_main {
+                        theme_failures.push(msg);
+                    }
+                    continue;
+                }
+            };
+
+            if loc_enabled {
+                match self.sync_localization_on_attached(&id) {
+                    Ok(true) => loc_applied += 1,
+                    Ok(false) => {}
+                    Err(error) => loc_failures.push(format!("{error:#}")),
+                }
+            } else if let Some(entry) = self.attached.get_mut(&id) {
+                let expected_fp = self.config.localization.fingerprint_for(&entry.kind);
+                if let Ok(value) = entry.conn.evaluate(&probe_state_expression(&expected_fp))
+                    && TargetProbeState::from_cdp_value(&value).installed
+                {
+                    loc_external += 1;
+                }
+            }
+
+            if is_main {
+                if let Some(Ok(payload)) = &theme_payload {
+                    match self.sync_theme_on_attached(&id, payload) {
+                        Ok(true) => theme_applied += 1,
+                        Ok(false) => {}
+                        Err(error) => theme_failures.push(format!("{error:#}")),
+                    }
+                } else if let Some(entry) = self.attached.get_mut(&id)
+                    && let Ok(value) = entry.conn.evaluate(&probe_theme_expression(None, None))
+                    && ThemeProbeState::from_cdp_value(&value).installed
+                {
+                    theme_external += 1;
+                }
             }
         }
 
-        let state = if !failures.is_empty() && applied_windows > 0 {
+        let loc_state = if !loc_enabled {
+            if loc_external > 0 {
+                LocalizationState::DetectedExternal {
+                    port,
+                    windows: loc_external,
+                }
+            } else {
+                LocalizationState::Off
+            }
+        } else if !loc_failures.is_empty() && loc_applied > 0 {
             LocalizationState::PartiallyApplied {
                 port,
-                windows: applied_windows,
-                failed: failures,
+                windows: loc_applied,
+                failed: loc_failures,
             }
-        } else if !failures.is_empty() {
-            LocalizationState::Failed(failures.join("; "))
-        } else if applied_windows > 0 {
+        } else if !loc_failures.is_empty() {
+            LocalizationState::Failed(loc_failures.join("; "))
+        } else if loc_applied > 0 {
             LocalizationState::Applied {
                 port,
-                windows: applied_windows,
+                windows: loc_applied,
             }
         } else {
             LocalizationState::WaitingForWindow { port }
         };
-        self.publish(state, None);
+
+        let theme_state = match theme_payload {
+            Some(Err(err)) => ThemeRuntimeState::Failed(err),
+            Some(Ok(_)) => {
+                if !theme_failures.is_empty() && theme_applied == 0 {
+                    ThemeRuntimeState::Failed(theme_failures.join("; "))
+                } else if theme_applied > 0 {
+                    ThemeRuntimeState::Applied {
+                        port,
+                        windows: theme_applied,
+                    }
+                } else {
+                    ThemeRuntimeState::WaitingForWindow { port }
+                }
+            }
+            None => {
+                if theme_external > 0 {
+                    ThemeRuntimeState::DetectedExternal {
+                        port,
+                        windows: theme_external,
+                    }
+                } else {
+                    ThemeRuntimeState::Off
+                }
+            }
+        };
+
+        self.publish(loc_state, theme_state);
     }
 
-    /// Read-only live probe when localization is disabled in settings, so
-    /// restarting Codex Switch accurately detects already-translated windows.
+    /// Read-only live probe when neither localization nor themes are active, so
+    /// restarting Codex Switch detects externally applied overlays cleanly.
     fn probe_external_state(
         &self,
         port: u16,
         app_path: Option<&PathBuf>,
         classified: &[ClassifiedTarget],
-    ) {
+    ) -> (LocalizationState, ThemeRuntimeState) {
         let mut translated = 0usize;
+        let mut themed = 0usize;
         for item in classified {
             let expected_fp = self.config.localization.fingerprint_for(&item.kind);
             let Ok(mut conn) = CdpConnection::connect(&item.target.ws_url, port, "page", |p| {
@@ -418,38 +641,45 @@ impl<B: SessionBackend> WorkerState<B> {
             }) else {
                 continue;
             };
-            if let Ok(value) = conn.evaluate(&probe_state_expression(&expected_fp)) {
-                let probe = TargetProbeState::from_cdp_value(&value);
-                if probe.installed {
-                    translated += 1;
-                }
+            if let Ok(value) = conn.evaluate(&probe_state_expression(&expected_fp))
+                && TargetProbeState::from_cdp_value(&value).installed
+            {
+                translated += 1;
+            }
+            if matches!(item.kind, TargetKind::MainPage { .. })
+                && let Ok(value) = conn.evaluate(&probe_theme_expression(None, None))
+                && ThemeProbeState::from_cdp_value(&value).installed
+            {
+                themed += 1;
             }
         }
-        if translated > 0 {
-            self.publish(
-                LocalizationState::DetectedExternal {
-                    port,
-                    windows: translated,
-                },
-                None,
-            );
+        let loc_state = if translated > 0 {
+            LocalizationState::DetectedExternal {
+                port,
+                windows: translated,
+            }
         } else {
-            self.publish(LocalizationState::Off, None);
-        }
+            LocalizationState::Off
+        };
+        let theme_state = if themed > 0 {
+            ThemeRuntimeState::DetectedExternal {
+                port,
+                windows: themed,
+            }
+        } else {
+            ThemeRuntimeState::Off
+        };
+        (loc_state, theme_state)
     }
 
-    fn ensure_target_localized(
+    fn ensure_attached(
         &mut self,
         port: u16,
         app_path: Option<&PathBuf>,
         item: ClassifiedTarget,
-    ) -> Result<bool> {
+    ) -> Result<String> {
         let id = item.target.id.clone();
-        let expected_fp = self.config.localization.fingerprint_for(&item.kind);
-        let mut needs_probe = true;
 
-        // Reuse existing connection when URL and kind are unchanged, draining
-        // navigation / context-clear events to detect reloads immediately.
         if let Some(existing) = self.attached.get_mut(&id) {
             if existing.target.url != item.target.url || existing.kind != item.kind {
                 self.attached.remove(&id);
@@ -466,10 +696,7 @@ impl<B: SessionBackend> WorkerState<B> {
                         });
                         if reloaded {
                             existing.applied_fingerprint = None;
-                        }
-                        if existing.applied_fingerprint.as_deref() == Some(expected_fp.as_str()) {
-                            // Verify lightweight probe on existing connection to catch silent reloads.
-                            needs_probe = true;
+                            existing.applied_theme_fingerprint = None;
                         }
                     }
                     Err(_) => {
@@ -493,32 +720,36 @@ impl<B: SessionBackend> WorkerState<B> {
                     kind: item.kind,
                     conn,
                     applied_fingerprint: None,
+                    applied_theme_fingerprint: None,
                 },
             );
         }
 
-        let Some(entry) = self.attached.get_mut(&id) else {
+        Ok(id)
+    }
+
+    fn sync_localization_on_attached(&mut self, id: &str) -> Result<bool> {
+        let Some(entry) = self.attached.get_mut(id) else {
             return Ok(false);
         };
+        let expected_fp = self.config.localization.fingerprint_for(&entry.kind);
 
-        if needs_probe {
-            let probe_val = match entry.conn.evaluate(&probe_state_expression(&expected_fp)) {
-                Ok(val) => val,
-                Err(error) => {
-                    self.attached.remove(&id);
-                    return Err(error);
-                }
-            };
-            let probe = TargetProbeState::from_cdp_value(&probe_val);
-            if probe.matches_fingerprint {
-                entry.applied_fingerprint = Some(expected_fp);
-                return Ok(true);
+        let probe_val = match entry.conn.evaluate(&probe_state_expression(&expected_fp)) {
+            Ok(val) => val,
+            Err(error) => {
+                self.attached.remove(id);
+                return Err(error);
             }
-            if probe.installed && !probe.has_cleanup {
-                bail!(
-                    "Antigravity target is running a legacy localization script without cleanup; reload the window."
-                );
-            }
+        };
+        let probe = TargetProbeState::from_cdp_value(&probe_val);
+        if probe.matches_fingerprint {
+            entry.applied_fingerprint = Some(expected_fp);
+            return Ok(true);
+        }
+        if probe.installed && !probe.has_cleanup {
+            bail!(
+                "Antigravity target is running a legacy localization script without cleanup; reload the window."
+            );
         }
 
         let script = build_injection_script(&entry.kind, &self.config.localization);
@@ -537,22 +768,20 @@ impl<B: SessionBackend> WorkerState<B> {
                         .as_str()
                         .or_else(|| exception["text"].as_str())
                         .unwrap_or("Overlay injection threw a JavaScript exception");
-                    self.attached.remove(&id);
+                    self.attached.remove(id);
                     bail!("{msg}");
                 }
             }
             Err(error) => {
-                self.attached.remove(&id);
+                self.attached.remove(id);
                 return Err(error);
             }
         }
 
-        // Verify installation took effect (Swarm frames may still be waiting for
-        // SPA markers on slow mounts; treat non-installed swarm frame softly).
         let verified_val = match entry.conn.evaluate(&probe_state_expression(&expected_fp)) {
             Ok(val) => val,
             Err(error) => {
-                self.attached.remove(&id);
+                self.attached.remove(id);
                 return Err(error);
             }
         };
@@ -567,74 +796,243 @@ impl<B: SessionBackend> WorkerState<B> {
         }
     }
 
-    fn restore_all_targets(&mut self) {
-        self.clear_attachments();
+    fn sync_theme_on_attached(&mut self, id: &str, payload: &PreparedThemePayload) -> Result<bool> {
+        let Some(entry) = self.attached.get_mut(id) else {
+            return Ok(false);
+        };
+        let video_id = payload
+            .direct_video
+            .as_ref()
+            .map(|spec| spec.identity.as_str());
+
+        let probe_val = match entry.conn.evaluate(&probe_theme_expression(
+            Some(&payload.fingerprint),
+            video_id,
+        )) {
+            Ok(val) => val,
+            Err(error) => {
+                self.attached.remove(id);
+                return Err(error);
+            }
+        };
+        let probe = ThemeProbeState::from_cdp_value(&probe_val);
+        if probe.matches_fingerprint {
+            entry.applied_theme_fingerprint = Some(payload.fingerprint.clone());
+            return Ok(true);
+        }
+
+        if let Some(spec) = payload.direct_video.as_ref()
+            && !probe.has_video_blob
+            && let Err(error) = stage_direct_video(&mut entry.conn, spec)
+        {
+            self.attached.remove(id);
+            return Err(error);
+        }
+
+        let eval_result = entry.conn.call_with_timeout(
+            "Runtime.evaluate",
+            json!({
+                "expression": payload.install_script,
+                "awaitPromise": false,
+                "returnByValue": true,
+            }),
+            COMMAND_TIMEOUT,
+        );
+        match eval_result {
+            Ok(result) => {
+                if let Some(exception) = result.get("exceptionDetails") {
+                    let msg = exception["exception"]["description"]
+                        .as_str()
+                        .or_else(|| exception["text"].as_str())
+                        .unwrap_or("Theme injection threw a JavaScript exception");
+                    self.attached.remove(id);
+                    bail!("{msg}");
+                }
+            }
+            Err(error) => {
+                self.attached.remove(id);
+                return Err(error);
+            }
+        }
+
+        let verified_val = match entry.conn.evaluate(&probe_theme_expression(
+            Some(&payload.fingerprint),
+            video_id,
+        )) {
+            Ok(val) => val,
+            Err(error) => {
+                self.attached.remove(id);
+                return Err(error);
+            }
+        };
+        let verified = ThemeProbeState::from_cdp_value(&verified_val);
+        if verified.matches_fingerprint {
+            entry.applied_theme_fingerprint = Some(payload.fingerprint.clone());
+            Ok(true)
+        } else {
+            bail!("Theme script ran, but Antigravity did not confirm theme installation");
+        }
+    }
+
+    fn restore_localization_targets(&mut self) {
+        for entry in self.attached.values_mut() {
+            entry.applied_fingerprint = None;
+        }
         let Ok(Some((endpoint, app_path))) =
             self.backend.discover_endpoint(&self.config.custom_app_path)
         else {
-            self.publish(LocalizationState::Off, None);
+            self.last_restore_notice = None;
             return;
         };
         let port = endpoint.port;
-        let targets = match self
+        let Ok(targets) = self
             .backend
             .list_classified_targets(port, app_path.as_ref())
-        {
-            Ok(targets) => targets,
-            Err(error) => {
-                self.publish(LocalizationState::Failed(format!("{error:#}")), None);
-                return;
-            }
+        else {
+            return;
         };
 
         let restore_js = restore_expression();
         let mut restored_count = 0usize;
-        let mut dirty_count = 0usize;
-        let mut failed_count = 0usize;
 
         for item in &targets {
-            let Ok(mut conn) = CdpConnection::connect(&item.target.ws_url, port, "page", |p| {
-                self.backend.verify_port(p, app_path.as_ref())
-            }) else {
-                failed_count += 1;
-                continue;
+            let result = if let Some(entry) = self.attached.get_mut(&item.target.id) {
+                entry.conn.evaluate(&restore_js)
+            } else {
+                match CdpConnection::connect(&item.target.ws_url, port, "page", |p| {
+                    self.backend.verify_port(p, app_path.as_ref())
+                }) {
+                    Ok(mut conn) => conn.evaluate(&restore_js),
+                    Err(err) => Err(err),
+                }
             };
-            match conn.evaluate(&restore_js) {
-                Ok(val) => match parse_restore_outcome(&val) {
-                    RestoreOutcome::Restored => restored_count += 1,
-                    RestoreOutcome::AlreadyClean => {}
-                    RestoreOutcome::DirtyNoCleanup => dirty_count += 1,
-                },
-                Err(_) => failed_count += 1,
+            if let Ok(val) = result
+                && matches!(parse_restore_outcome(&val), RestoreOutcome::Restored)
+            {
+                restored_count += 1;
             }
         }
 
-        let notice = if restored_count > 0 {
+        self.last_restore_notice = if restored_count > 0 {
             Some(crate::tr!("antigravity.restored_windows"; count = restored_count))
         } else {
             None
         };
-
-        if dirty_count > 0 || failed_count > 0 {
-            self.publish(
-                LocalizationState::DetectedExternal {
-                    port,
-                    windows: dirty_count + failed_count,
-                },
-                notice,
-            );
-        } else {
-            self.publish(LocalizationState::Off, notice);
-        }
     }
+
+    fn restore_theme_targets(&mut self) {
+        for entry in self.attached.values_mut() {
+            entry.applied_theme_fingerprint = None;
+        }
+        let Ok(Some((endpoint, app_path))) =
+            self.backend.discover_endpoint(&self.config.custom_app_path)
+        else {
+            self.last_theme_notice = None;
+            return;
+        };
+        let port = endpoint.port;
+        let Ok(targets) = self
+            .backend
+            .list_classified_targets(port, app_path.as_ref())
+        else {
+            return;
+        };
+
+        let restore_js = restore_theme_expression();
+        let mut restored_count = 0usize;
+
+        for item in &targets {
+            if !matches!(item.kind, TargetKind::MainPage { .. }) {
+                continue;
+            }
+            let result = if let Some(entry) = self.attached.get_mut(&item.target.id) {
+                entry.conn.evaluate(restore_js)
+            } else {
+                match CdpConnection::connect(&item.target.ws_url, port, "page", |p| {
+                    self.backend.verify_port(p, app_path.as_ref())
+                }) {
+                    Ok(mut conn) => conn.evaluate(restore_js),
+                    Err(err) => Err(err),
+                }
+            };
+            if let Ok(val) = result
+                && matches!(
+                    parse_theme_restore_outcome(&val),
+                    ThemeRestoreOutcome::Restored
+                )
+            {
+                restored_count += 1;
+            }
+        }
+
+        self.last_theme_notice = if restored_count > 0 {
+            Some(crate::tr!("antigravity.theme_restored_windows"; count = restored_count))
+        } else {
+            None
+        };
+    }
+}
+
+/// Stages a local video file directly into the page as a page-owned Blob URL
+/// via CDP `DOM.setFileInputFiles`, avoiding any local HTTP server or CSP bypass.
+fn stage_direct_video(conn: &mut CdpConnection, spec: &DirectVideoSpec) -> Result<()> {
+    let result = (|| {
+        let remote = conn.call_with_timeout(
+            "Runtime.evaluate",
+            json!({
+                "expression": DIRECT_FILE_INPUT_JS,
+                "objectGroup": DIRECT_FILE_OBJECT_GROUP,
+            }),
+            COMMAND_TIMEOUT,
+        )?;
+        let object_id = remote["result"]["objectId"]
+            .as_str()
+            .context("Antigravity did not return a file input object for video transfer")?;
+        conn.call_with_timeout(
+            "DOM.setFileInputFiles",
+            json!({
+                "objectId": object_id,
+                "files": [spec.path],
+            }),
+            COMMAND_TIMEOUT,
+        )?;
+        let staged = conn.call_with_timeout(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": DIRECT_FILE_STAGE_JS,
+                "arguments": [
+                    { "value": spec.size },
+                    { "value": spec.identity },
+                ],
+                "returnByValue": true,
+            }),
+            COMMAND_TIMEOUT,
+        )?;
+        ensure!(
+            staged["result"]["value"] == true,
+            "Antigravity could not stage the selected video file"
+        );
+        Ok(())
+    })();
+    let _ = conn.call_with_timeout(
+        "Runtime.releaseObjectGroup",
+        json!({ "objectGroup": DIRECT_FILE_OBJECT_GROUP }),
+        COMMAND_TIMEOUT,
+    );
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::antigravity::localization::CustomTranslation;
+    use crate::antigravity::{
+        localization::CustomTranslation,
+        themes::{AntigravityThemeEffects, AntigravityThemeSource},
+    };
     use serde_json::Value;
     use std::{
+        fs,
         net::TcpListener,
         sync::atomic::{AtomicBool, Ordering},
         time::Instant,
@@ -647,6 +1045,13 @@ mod tests {
         fingerprint: Arc<Mutex<String>>,
         inject_count: Arc<Mutex<usize>>,
         restore_count: Arc<Mutex<usize>>,
+        theme_installed: Arc<Mutex<bool>>,
+        theme_fingerprint: Arc<Mutex<String>>,
+        theme_video_id: Arc<Mutex<String>>,
+        theme_inject_count: Arc<Mutex<usize>>,
+        theme_restore_count: Arc<Mutex<usize>>,
+        video_stage_count: Arc<Mutex<usize>>,
+        staged_video_path: Arc<Mutex<String>>,
         emit_context_cleared: Arc<AtomicBool>,
     }
 
@@ -657,6 +1062,13 @@ mod tests {
                 fingerprint: Arc::new(Mutex::new(fp.to_owned())),
                 inject_count: Arc::new(Mutex::new(0)),
                 restore_count: Arc::new(Mutex::new(0)),
+                theme_installed: Arc::new(Mutex::new(false)),
+                theme_fingerprint: Arc::new(Mutex::new(String::new())),
+                theme_video_id: Arc::new(Mutex::new(String::new())),
+                theme_inject_count: Arc::new(Mutex::new(0)),
+                theme_restore_count: Arc::new(Mutex::new(0)),
+                video_stage_count: Arc::new(Mutex::new(0)),
+                staged_video_path: Arc::new(Mutex::new(String::new())),
                 emit_context_cleared: Arc::new(AtomicBool::new(false)),
             }
         }
@@ -730,6 +1142,9 @@ mod tests {
                                 if st.emit_context_cleared.swap(false, Ordering::SeqCst) {
                                     *st.installed.lock().unwrap() = false;
                                     st.fingerprint.lock().unwrap().clear();
+                                    *st.theme_installed.lock().unwrap() = false;
+                                    st.theme_fingerprint.lock().unwrap().clear();
+                                    st.theme_video_id.lock().unwrap().clear();
                                     let _ = ws.send(Message::Text(
                                         json!({
                                             "method": "Runtime.executionContextsCleared",
@@ -744,14 +1159,44 @@ mod tests {
                                         let req: Value = serde_json::from_str(&text).unwrap();
                                         let id = req["id"].as_u64().unwrap();
                                         let method = req["method"].as_str().unwrap_or_default();
-                                        let reply = if method == "Runtime.evaluate" {
-                                            let expr = req["params"]["expression"]
-                                                .as_str()
-                                                .unwrap_or_default();
-                                            let val = handle_mock_eval(expr, &st);
-                                            json!({ "id": id, "result": { "result": { "value": val } } })
-                                        } else {
-                                            json!({ "id": id, "result": {} })
+                                        let reply = match method {
+                                            "Runtime.evaluate" => {
+                                                let expr = req["params"]["expression"]
+                                                    .as_str()
+                                                    .unwrap_or_default();
+                                                if expr == DIRECT_FILE_INPUT_JS {
+                                                    json!({
+                                                        "id": id,
+                                                        "result": { "result": { "objectId": "ag-input-1" } }
+                                                    })
+                                                } else {
+                                                    let val = handle_mock_eval(expr, &st);
+                                                    json!({ "id": id, "result": { "result": { "value": val } } })
+                                                }
+                                            }
+                                            "DOM.setFileInputFiles" => {
+                                                if let Some(first) =
+                                                    req["params"]["files"][0].as_str()
+                                                {
+                                                    *st.staged_video_path.lock().unwrap() =
+                                                        first.to_owned();
+                                                }
+                                                json!({ "id": id, "result": {} })
+                                            }
+                                            "Runtime.callFunctionOn" => {
+                                                if let Some(vid) =
+                                                    req["params"]["arguments"][1]["value"].as_str()
+                                                {
+                                                    *st.theme_video_id.lock().unwrap() =
+                                                        vid.to_owned();
+                                                }
+                                                *st.video_stage_count.lock().unwrap() += 1;
+                                                json!({
+                                                    "id": id,
+                                                    "result": { "result": { "value": true } }
+                                                })
+                                            }
+                                            _ => json!({ "id": id, "result": {} }),
                                         };
                                         if ws.send(Message::Text(reply.to_string().into())).is_err()
                                         {
@@ -782,6 +1227,44 @@ mod tests {
     }
 
     fn handle_mock_eval(expr: &str, state: &MockPageState) -> Value {
+        if expr.contains("__CODEX_SWITCH_AG_THEME_FP__") && expr.contains("hasVideoBlob") {
+            let installed = *state.theme_installed.lock().unwrap();
+            let fp = state.theme_fingerprint.lock().unwrap().clone();
+            let vid = state.theme_video_id.lock().unwrap().clone();
+            let matches = installed && !fp.is_empty() && expr.contains(&format!("\"{fp}\""));
+            let has_video_blob = !vid.is_empty() && expr.contains(&format!("\"{vid}\""));
+            return json!({
+                "installed": installed,
+                "matches": matches,
+                "hasVideoBlob": has_video_blob,
+                "hasCleanup": installed,
+            });
+        }
+        if expr.contains("__CODEX_SWITCH_AG_THEME_CLEANUP__")
+            && expr.contains("return wasInstalled ? 'restored' : 'clean'")
+        {
+            let was = *state.theme_installed.lock().unwrap();
+            *state.theme_installed.lock().unwrap() = false;
+            state.theme_fingerprint.lock().unwrap().clear();
+            state.theme_video_id.lock().unwrap().clear();
+            if was {
+                *state.theme_restore_count.lock().unwrap() += 1;
+                return json!("restored");
+            }
+            return json!("clean");
+        }
+        if expr.contains("codex-switch-ag-theme-style")
+            && expr.contains("window.__CODEX_SWITCH_AG_THEME_FP__ = fp")
+        {
+            if let Some(rest) = expr.split("const fp = \"").nth(1)
+                && let Some(fp) = rest.split('"').next()
+            {
+                *state.theme_installed.lock().unwrap() = true;
+                *state.theme_fingerprint.lock().unwrap() = fp.to_owned();
+                *state.theme_inject_count.lock().unwrap() += 1;
+            }
+            return json!(true);
+        }
         if expr.contains("hasCleanup:") {
             let installed = *state.installed.lock().unwrap();
             let fp = state.fingerprint.lock().unwrap().clone();
@@ -843,6 +1326,7 @@ mod tests {
             SessionConfig {
                 localization_enabled: true,
                 localization: LocalizationConfig::default(),
+                theme: AntigravityThemeState::default(),
                 custom_app_path: String::new(),
             },
             MockBackend {
@@ -852,13 +1336,11 @@ mod tests {
             },
         );
 
-        // 1. Initial injection succeeds.
         wait_for(&session, |s| {
             matches!(s.state, LocalizationState::Applied { windows: 1, .. })
         });
         assert_eq!(*state.inject_count.lock().unwrap(), 1);
 
-        // 2. Toggling keep_english_labels + custom rules triggers hot re-injection.
         session.configure(SessionConfig {
             localization_enabled: true,
             localization: LocalizationConfig {
@@ -868,6 +1350,7 @@ mod tests {
                     target: "设置".into(),
                 }],
             },
+            theme: AntigravityThemeState::default(),
             custom_app_path: String::new(),
         });
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -876,7 +1359,6 @@ mod tests {
         }
         assert_eq!(*state.inject_count.lock().unwrap(), 2);
 
-        // 3. Simulated page reload (executionContextsCleared) re-injects automatically.
         state.emit_context_cleared.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(5);
         while *state.inject_count.lock().unwrap() < 3 && Instant::now() < deadline {
@@ -884,10 +1366,10 @@ mod tests {
         }
         assert_eq!(*state.inject_count.lock().unwrap(), 3);
 
-        // 4. Disabling localization restores originals cleanly and transitions to Off.
         session.configure(SessionConfig {
             localization_enabled: false,
             localization: LocalizationConfig::default(),
+            theme: AntigravityThemeState::default(),
             custom_app_path: String::new(),
         });
         let after_off = wait_for(&session, |s| matches!(s.state, LocalizationState::Off));
@@ -908,6 +1390,7 @@ mod tests {
             SessionConfig {
                 localization_enabled: false,
                 localization: LocalizationConfig::default(),
+                theme: AntigravityThemeState::default(),
                 custom_app_path: String::new(),
             },
             MockBackend {
@@ -917,7 +1400,6 @@ mod tests {
             },
         );
 
-        // Reopened Codex Switch with switch=OFF immediately detects translated window.
         wait_for(&session, |s| {
             matches!(
                 s.state,
@@ -926,11 +1408,95 @@ mod tests {
         });
         assert_eq!(*state.inject_count.lock().unwrap(), 0);
 
-        // One-click restore clears it cleanly.
         session.restore_now();
         wait_for(&session, |s| matches!(s.state, LocalizationState::Off));
         assert_eq!(*state.restore_count.lock().unwrap(), 1);
         assert!(!*state.installed.lock().unwrap());
+
+        drop(session);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn theme_and_localization_coexist_on_single_session_including_direct_video_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let video = temp.path().join("loop.mp4");
+        fs::write(&video, b"fake-mp4-bytes").unwrap();
+
+        let state = MockPageState::new(false, "");
+        let (port, stop, handle) = spawn_mock_ws_server(state.clone());
+        let initial_theme = AntigravityThemeState {
+            selected: Some(AntigravityThemeSource::Video {
+                path: video.clone(),
+                name: "Loop".into(),
+            }),
+            effects: AntigravityThemeEffects::default(),
+        };
+
+        let session = AntigravitySession::with_backend(
+            SessionConfig {
+                localization_enabled: true,
+                localization: LocalizationConfig::default(),
+                theme: initial_theme.clone(),
+                custom_app_path: String::new(),
+            },
+            MockBackend {
+                port,
+                target_id: "win-coexist".into(),
+                target_url: "https://127.0.0.1:10150/c/conv".into(),
+            },
+        );
+
+        // Both localization and video theme apply on the same target connection.
+        wait_for(&session, |s| {
+            matches!(s.state, LocalizationState::Applied { windows: 1, .. })
+                && matches!(s.theme_state, ThemeRuntimeState::Applied { windows: 1, .. })
+        });
+        assert_eq!(*state.inject_count.lock().unwrap(), 1);
+        assert_eq!(*state.theme_inject_count.lock().unwrap(), 1);
+        assert_eq!(*state.video_stage_count.lock().unwrap(), 1);
+        assert_eq!(
+            *state.staged_video_path.lock().unwrap(),
+            video.to_string_lossy()
+        );
+
+        // Updating transparency hot-reapplies CSS WITHOUT re-staging the video file.
+        let mut updated_theme = initial_theme.clone();
+        updated_theme.effects.transparency = 60;
+        session.configure(SessionConfig {
+            localization_enabled: true,
+            localization: LocalizationConfig::default(),
+            theme: updated_theme.clone(),
+            custom_app_path: String::new(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *state.theme_inject_count.lock().unwrap() < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(*state.theme_inject_count.lock().unwrap(), 2);
+        assert_eq!(
+            *state.video_stage_count.lock().unwrap(),
+            1,
+            "Effect-only update should reuse the page's existing video Blob"
+        );
+
+        // Disabling ONLY the theme restores theme cleanly while keeping localization active!
+        session.configure(SessionConfig {
+            localization_enabled: true,
+            localization: LocalizationConfig::default(),
+            theme: AntigravityThemeState::default(),
+            custom_app_path: String::new(),
+        });
+        let snap = wait_for(&session, |s| {
+            matches!(s.theme_state, ThemeRuntimeState::Off)
+                && matches!(s.state, LocalizationState::Applied { windows: 1, .. })
+        });
+        assert!(snap.last_theme_notice.is_some());
+        assert_eq!(*state.theme_restore_count.lock().unwrap(), 1);
+        assert_eq!(*state.restore_count.lock().unwrap(), 0);
+        assert!(*state.installed.lock().unwrap());
+        assert!(!*state.theme_installed.lock().unwrap());
 
         drop(session);
         stop.store(true, Ordering::Relaxed);

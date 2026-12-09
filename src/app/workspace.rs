@@ -246,14 +246,21 @@ impl Workspace {
         )
     }
 
-    fn antigravity_sync_state(codex: &Switcher) -> (bool, String, bool, bool) {
+    fn antigravity_sync_state(codex: &Switcher) -> AntigravitySyncState {
         let settings = codex.current_settings();
-        (
-            codex.is_loaded(),
-            settings.antigravity_app_path,
-            settings.antigravity_localization_enabled,
-            settings.antigravity_keep_english_labels,
-        )
+        AntigravitySyncState {
+            loaded: codex.is_loaded(),
+            antigravity_app_path: settings.antigravity_app_path,
+            antigravity_localization_enabled: settings.antigravity_localization_enabled,
+            antigravity_keep_english_labels: settings.antigravity_keep_english_labels,
+            global_muted: codex.theme_snapshot().global_muted,
+            theme_directory: settings.theme_directory,
+            theme_image_directory: settings.theme_image_directory,
+            theme_video_directory: settings.theme_video_directory,
+            wallpaper_engine_directory: settings.wallpaper_engine_directory,
+            media_sources: codex.media_sources_map(),
+            catalog_version: codex.theme_catalog_version(),
+        }
     }
 
     fn sidebar_actions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -376,6 +383,21 @@ impl Render for Workspace {
                     .child(div().v_flex().min_w_0().min_h_0().flex_1().child(panel)),
             )
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct AntigravitySyncState {
+    loaded: bool,
+    antigravity_app_path: String,
+    antigravity_localization_enabled: bool,
+    antigravity_keep_english_labels: bool,
+    global_muted: bool,
+    theme_directory: String,
+    theme_image_directory: String,
+    theme_video_directory: String,
+    wallpaper_engine_directory: String,
+    media_sources: std::collections::BTreeMap<String, Vec<std::path::PathBuf>>,
+    catalog_version: u64,
 }
 
 fn sidebar_action(id: &'static str, icon: IconName, label: &'static str) -> Button {

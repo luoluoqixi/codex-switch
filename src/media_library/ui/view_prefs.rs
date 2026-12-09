@@ -1,17 +1,23 @@
+//! Shared grid/list layout geometry, responsive column calculation, and
+//! persisted view preferences (`layout`, `listSize`, `gridSize`, `sort`).
 use crate::media_library::library_order::LibraryOrder;
-use gpui_kit::{AppContext, Context, Task};
+use gpui_kit::{App, AppContext, Task};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+/// Minimum viewport width (in rem) for rendering the 5 effect sliders inline
+/// on a single row instead of stacked columns.
+pub(crate) const INLINE_EFFECTS_MIN_REM: f32 = 48.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ThemeLayout {
+pub(crate) enum ThemeLayout {
     List,
     #[default]
     Grid,
 }
 
 impl ThemeLayout {
-    pub(super) fn list_id(self) -> &'static str {
+    pub(crate) fn list_id(self) -> &'static str {
         match self {
             Self::List => "theme-list",
             Self::Grid => "theme-grid",
@@ -20,7 +26,7 @@ impl ThemeLayout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ThemeView {
+pub(crate) struct ThemeView {
     layout: ThemeLayout,
     list_size: u8,
     grid_size: u8,
@@ -39,30 +45,30 @@ impl Default for ThemeView {
 }
 
 impl ThemeView {
-    pub(super) fn order(self) -> LibraryOrder {
+    pub(crate) fn order(self) -> LibraryOrder {
         self.order
     }
 
-    pub(super) fn set_order(&mut self, order: LibraryOrder) {
+    pub(crate) fn set_order(&mut self, order: LibraryOrder) {
         self.order = order;
     }
 
-    pub(super) fn layout(self) -> ThemeLayout {
+    pub(crate) fn layout(self) -> ThemeLayout {
         self.layout
     }
 
-    pub(super) fn set_layout(&mut self, layout: ThemeLayout) {
+    pub(crate) fn set_layout(&mut self, layout: ThemeLayout) {
         self.layout = layout;
     }
 
-    pub(super) fn size(self, layout: ThemeLayout) -> u8 {
+    pub(crate) fn size(self, layout: ThemeLayout) -> u8 {
         match layout {
             ThemeLayout::List => self.list_size,
             ThemeLayout::Grid => self.grid_size,
         }
     }
 
-    pub(super) fn set_size(&mut self, layout: ThemeLayout, value: f32) -> bool {
+    pub(crate) fn set_size(&mut self, layout: ThemeLayout, value: f32) -> bool {
         if !value.is_finite() {
             return false;
         }
@@ -77,19 +83,25 @@ impl ThemeView {
     }
 
     // The minimum keeps both text lines and the thumbnail readable.
-    pub(super) fn list_height(self) -> f32 {
+    pub(crate) fn list_height(self) -> f32 {
         3. + f32::from(self.list_size) * 0.04
     }
 
-    pub(super) fn grid_width(self) -> f32 {
+    pub(crate) fn grid_width(self) -> f32 {
         8. + f32::from(self.grid_size) * 0.16
     }
 
-    pub(super) fn grid_height(self) -> f32 {
+    /// Total height of one virtualized grid row (including `py_1()` = 0.5rem vertical spacing).
+    pub(crate) fn grid_height(self) -> f32 {
         self.grid_width() * (2. / 3.) + 1.
     }
 
-    fn from_json(value: &Value) -> Self {
+    /// Inner card height inside a grid row, preserving exact `0.5rem` row breathing room.
+    pub(crate) fn grid_card_height(self) -> f32 {
+        self.grid_height() - 0.5
+    }
+
+    pub(crate) fn from_json(value: &Value) -> Self {
         let mut view = Self {
             order: LibraryOrder::from_key(value["sort"].as_str().unwrap_or_default()),
             ..Self::default()
@@ -108,14 +120,14 @@ impl ThemeView {
         view
     }
 
-    fn load(path: &Path) -> Self {
+    pub(crate) fn load(path: &Path) -> Self {
         std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .map_or_else(Self::default, |value| Self::from_json(&value))
     }
 
-    fn save(self, path: &Path) -> anyhow::Result<()> {
+    pub(crate) fn save(self, path: &Path) -> anyhow::Result<()> {
         let mut value = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -138,19 +150,27 @@ impl ThemeView {
     }
 }
 
+// Match the row's px_3 inset (1.5rem) and gap_2 (0.5rem). Work in rem so window
+// zoom also changes the number of columns, keeping previews usable at narrow widths.
+pub(crate) fn grid_columns(width_rem: f32, card_width: f32) -> usize {
+    const INSET: f32 = 1.5;
+    const GAP: f32 = 0.5;
+    (((width_rem - INSET + GAP) / (card_width + GAP)).floor() as usize).clamp(1, u16::MAX as usize)
+}
+
 type SaveResult = Result<(), String>;
 struct SaveRequest {
     view: ThemeView,
     reply: async_channel::Sender<SaveResult>,
 }
 
-pub(super) struct PreferenceWriter {
+pub(crate) struct PreferenceWriter {
     sender: async_channel::Sender<SaveRequest>,
     _task: Task<()>,
 }
 
 impl PreferenceWriter {
-    pub(super) fn new(path: PathBuf, cx: &Context<super::Switcher>) -> (ThemeView, Self) {
+    pub(crate) fn new(path: PathBuf, cx: &App) -> (ThemeView, Self) {
         let initial = ThemeView::load(&path);
         let (sender, receiver) = async_channel::unbounded::<SaveRequest>();
         // Serialize writes so fast layout changes cannot restore an older value.
@@ -180,7 +200,7 @@ impl PreferenceWriter {
         )
     }
 
-    pub(super) fn save(&self, view: ThemeView) -> async_channel::Receiver<SaveResult> {
+    pub(crate) fn save(&self, view: ThemeView) -> async_channel::Receiver<SaveResult> {
         let (reply, receiver) = async_channel::bounded(1);
         let _ = self.sender.try_send(SaveRequest { view, reply });
         receiver
@@ -189,7 +209,7 @@ impl PreferenceWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{ThemeLayout, ThemeView};
+    use super::{ThemeLayout, ThemeView, grid_columns};
     use serde_json::{Value, json};
 
     #[test]
@@ -254,5 +274,42 @@ mod tests {
         ThemeView::default().save(&path).unwrap();
         let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(value["future"], json!({"keep":true}));
+    }
+
+    #[test]
+    fn grid_columns_fit_the_viewport_including_insets_and_gaps() {
+        assert_eq!(grid_columns(0., 12.), 1);
+        assert_eq!(grid_columns(12., 12.), 1);
+        assert_eq!(grid_columns(25.99, 12.), 1);
+        assert_eq!(grid_columns(26., 12.), 2);
+        assert_eq!(grid_columns(40., 12.), 3);
+        assert_eq!(grid_columns(60., 12.), 4);
+        for width in [26., 40., 60., 90.] {
+            let columns = grid_columns(width, 12.) as f32;
+            let occupied = columns * 12. + (columns - 1.) * 0.5 + 1.5;
+            assert!(occupied <= width);
+            assert!(occupied + 12.5 > width);
+        }
+    }
+
+    #[test]
+    fn resizing_cards_reflows_columns_and_preserves_card_inset() {
+        let mut view = ThemeView::default();
+        assert_eq!(view.grid_width(), 12.);
+        assert_eq!(view.grid_height(), 9.);
+        assert_eq!(view.grid_card_height(), 8.5);
+        let list_height = view.list_height();
+        view.set_size(ThemeLayout::Grid, 0.);
+        let small_columns = grid_columns(48., view.grid_width());
+        let small_height = view.grid_height();
+        view.set_size(ThemeLayout::Grid, 100.);
+        assert!(grid_columns(48., view.grid_width()) < small_columns);
+        assert!(view.grid_height() > small_height);
+        assert_eq!(view.list_height(), list_height);
+        assert_eq!(grid_columns(2., view.grid_width()), 1);
+        let grid_width = view.grid_width();
+        view.set_size(ThemeLayout::List, 100.);
+        assert!(view.list_height() > list_height);
+        assert_eq!(view.grid_width(), grid_width);
     }
 }

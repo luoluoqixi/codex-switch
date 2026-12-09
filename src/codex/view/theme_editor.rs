@@ -27,7 +27,7 @@ struct ThemeEditor {
     saved_full_ui: bool,
     effects: EditorEffects,
     saved_effects: EditorEffects,
-    effect_sliders: [Entity<SliderState>; 5],
+    effect_sliders: [Entity<SliderState>; 6],
     history: History<EditorForm>,
     name: Entity<InputState>,
     image: Entity<InputState>,
@@ -142,7 +142,7 @@ fn apply_colors(raw: &mut Value, values: &[Option<Hsla>]) {
 }
 
 impl Switcher {
-    pub(super) fn edit_theme(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit_theme(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.loaded
             || self.operation_pending()
             || self.theme_ui.editor_closed.is_some()
@@ -298,17 +298,18 @@ impl ThemeEditor {
         });
         let effects = EditorEffects::from(owner.read(cx).theme_snapshot());
         let effect_sliders = [
-            effects.panel,
-            effects.wallpaper,
-            effects.volume,
-            effects.composer.normal,
-            effects.composer.occluded,
+            (effects.panel, 100.),
+            (effects.wallpaper, 100.),
+            (effects.volume, 100.),
+            (effects.composer.normal, 100.),
+            (effects.composer.occluded, 100.),
+            (effects.blur, 24.),
         ]
-        .map(|value| {
+        .map(|(value, max)| {
             cx.new(|_| {
                 SliderState::new()
                     .min(0.)
-                    .max(100.)
+                    .max(max)
                     .step(1.)
                     .default_value(f32::from(value))
             })
@@ -394,7 +395,8 @@ impl ThemeEditor {
                         1 => &mut this.effects.wallpaper,
                         2 => &mut this.effects.volume,
                         3 => &mut this.effects.composer.normal,
-                        _ => &mut this.effects.composer.occluded,
+                        4 => &mut this.effects.composer.occluded,
+                        _ => &mut this.effects.blur,
                     };
                     *target = value.start().round() as u8;
                     this.changed(false, window, cx);
@@ -506,6 +508,7 @@ impl ThemeEditor {
             self.effects.volume,
             self.effects.composer.normal,
             self.effects.composer.occluded,
+            self.effects.blur,
         ]) {
             state.update(cx, |state, cx| {
                 state.set_value(f32::from(value), window, cx)
@@ -1008,46 +1011,63 @@ impl ThemeEditor {
                         .flex_col()
                         .gap_4()
                         .child(
-                            div().flex().gap_4().children(
-                                [
-                                    (
-                                        0,
-                                        "theme_controls.panel_transparency",
-                                        "theme_controls.panel_transparency_0_to_100",
+                            div()
+                                .flex()
+                                .gap_4()
+                                .children(
+                                    [
+                                        (
+                                            0,
+                                            "theme_controls.panel_transparency",
+                                            "theme_controls.panel_transparency_0_to_100",
+                                        ),
+                                        (
+                                            1,
+                                            "theme_controls.theme_transparency",
+                                            "theme_controls.wallpaper_reveal_0_to_100",
+                                        ),
+                                        (
+                                            3,
+                                            "theme_controls.composer_transparency",
+                                            "theme_editor.composer_transparency",
+                                        ),
+                                        (
+                                            4,
+                                            "theme_controls.composer_occluded_transparency",
+                                            "theme_editor.composer_occluded_transparency",
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .map(
+                                        |(index, label, accessibility)| {
+                                            let state = &self.effect_sliders[index];
+                                            super::theme_list::effect_slider_column(
+                                                label,
+                                                state.read(cx).value().start().round() as u8,
+                                                self.render_percent_slider_track(
+                                                    state,
+                                                    crate::app::i18n::text(accessibility),
+                                                    effects_disabled,
+                                                    cx,
+                                                ),
+                                            )
+                                        },
                                     ),
-                                    (
-                                        1,
-                                        "theme_controls.theme_transparency",
-                                        "theme_controls.wallpaper_reveal_0_to_100",
-                                    ),
-                                    (
-                                        3,
-                                        "theme_controls.composer_transparency",
-                                        "theme_editor.composer_transparency",
-                                    ),
-                                    (
-                                        4,
-                                        "theme_controls.composer_occluded_transparency",
-                                        "theme_editor.composer_occluded_transparency",
-                                    ),
-                                ]
-                                .into_iter()
-                                .map(
-                                    |(index, label, accessibility)| {
-                                        let state = &self.effect_sliders[index];
-                                        super::theme_list::effect_slider_column(
-                                            label,
-                                            state.read(cx).value().start().round() as u8,
-                                            self.render_percent_slider_track(
-                                                state,
-                                                crate::app::i18n::text(accessibility),
-                                                effects_disabled,
-                                                cx,
-                                            ),
-                                        )
-                                    },
-                                ),
-                            ),
+                                )
+                                .child({
+                                    let state = &self.effect_sliders[5];
+                                    let title = crate::tr!("antigravity.theme_blur");
+                                    super::theme_list::effect_px_slider_column(
+                                        title,
+                                        state.read(cx).value().start().round() as u8,
+                                        self.render_percent_slider_track(
+                                            state,
+                                            title,
+                                            effects_disabled,
+                                            cx,
+                                        ),
+                                    )
+                                }),
                         )
                         .children(supports_audio.then(|| {
                             form_field(
