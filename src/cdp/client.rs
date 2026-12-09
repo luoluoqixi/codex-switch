@@ -80,7 +80,6 @@ pub(crate) fn discover_endpoint(
 }
 
 /// Fetch inspectable targets from a verified CDP debugging port.
-#[allow(dead_code)]
 pub(crate) fn list_targets(
     port: u16,
     verify_port: impl Fn(u16) -> Result<()>,
@@ -93,14 +92,18 @@ pub(crate) fn list_targets(
         .context("CDP /json/list did not return a JSON array")?;
     let mut targets = Vec::new();
     for item in list {
+        let id = item["id"].as_str().unwrap_or_default();
         let Some(ws_url) = item["webSocketDebuggerUrl"].as_str() else {
             continue;
         };
-        if !valid_ws_url(ws_url, port, "page") {
+        if id.is_empty()
+            || !valid_ws_url(ws_url, port, "page")
+            || !ws_url.ends_with(&format!("/devtools/page/{id}"))
+        {
             continue;
         }
         targets.push(PageTarget {
-            id: item["id"].as_str().unwrap_or_default().to_owned(),
+            id: id.to_owned(),
             target_type: item["type"].as_str().unwrap_or_default().to_owned(),
             title: item["title"].as_str().unwrap_or_default().to_owned(),
             url: item["url"].as_str().unwrap_or_default().to_owned(),
@@ -177,25 +180,29 @@ impl CdpConnection {
                 .socket
                 .read()
                 .with_context(|| format!("Could not read CDP response for {method}"))?;
-            if let Message::Text(text) = message {
-                let response: Value = serde_json::from_str(&text)?;
-                if let Some(event_method) = response["method"].as_str() {
-                    self.pending_events.push_back(CdpEvent {
-                        method: event_method.to_owned(),
-                        params: response["params"].clone(),
-                    });
-                    continue;
+            match message {
+                Message::Text(text) => {
+                    let response: Value = serde_json::from_str(&text)?;
+                    if let Some(event_method) = response["method"].as_str() {
+                        self.pending_events.push_back(CdpEvent {
+                            method: event_method.to_owned(),
+                            params: response["params"].clone(),
+                        });
+                        continue;
+                    }
+                    if response["id"].as_u64() != Some(id) {
+                        continue;
+                    }
+                    if let Some(error) = response.get("error") {
+                        bail!(
+                            "CDP request {method} failed: {}",
+                            error["message"].as_str().unwrap_or("unknown error")
+                        );
+                    }
+                    return Ok(response["result"].clone());
                 }
-                if response["id"].as_u64() != Some(id) {
-                    continue;
-                }
-                if let Some(error) = response.get("error") {
-                    bail!(
-                        "CDP request {method} failed: {}",
-                        error["message"].as_str().unwrap_or("unknown error")
-                    );
-                }
-                return Ok(response["result"].clone());
+                Message::Close(_) => bail!("CDP connection closed while waiting for {method}"),
+                _ => {}
             }
         }
     }
@@ -240,6 +247,7 @@ impl CdpConnection {
                         });
                     }
                 }
+                Ok(Message::Close(_)) => bail!("CDP target closed WebSocket connection"),
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
                     if matches!(

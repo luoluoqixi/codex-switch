@@ -10,22 +10,48 @@ use std::{path::Path, time::Duration};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum StartupPage {
     #[default]
-    Profiles,
-    Themes,
+    CodexProfiles,
+    CodexThemes,
+    AntigravityLanguage,
+    AntigravityThemes,
 }
 
 impl StartupPage {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::CodexProfiles,
+        Self::CodexThemes,
+        Self::AntigravityLanguage,
+        Self::AntigravityThemes,
+    ];
+
     pub(crate) fn from_code(code: &str) -> Self {
         match code {
-            "themes" => Self::Themes,
-            _ => Self::Profiles,
+            "themes" | "codex.themes" => Self::CodexThemes,
+            "antigravity.language" => Self::AntigravityLanguage,
+            "antigravity.themes" => Self::AntigravityThemes,
+            _ => Self::CodexProfiles,
         }
     }
 
     pub(crate) fn code(self) -> &'static str {
         match self {
-            Self::Profiles => "profiles",
-            Self::Themes => "themes",
+            Self::CodexProfiles => "profiles",
+            Self::CodexThemes => "themes",
+            Self::AntigravityLanguage => "antigravity.language",
+            Self::AntigravityThemes => "antigravity.themes",
+        }
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::CodexProfiles => format!("Codex · {}", crate::tr!("view.profiles_tab")),
+            Self::CodexThemes => format!("Codex · {}", crate::tr!("view.themes_tab")),
+            Self::AntigravityLanguage => {
+                format!("Antigravity · {}", crate::tr!("antigravity.tab_language"))
+            }
+            Self::AntigravityThemes => {
+                format!("Antigravity · {}", crate::tr!("antigravity.tab_themes"))
+            }
         }
     }
 }
@@ -43,6 +69,8 @@ pub(crate) struct Settings {
     pub chatgpt_app_path: String,
     pub antigravity_app_path: String,
     pub antigravity_use_proxy: bool,
+    pub antigravity_localization_enabled: bool,
+    pub antigravity_keep_english_labels: bool,
     pub theme_directory: String,
     pub theme_image_directory: String,
     pub theme_video_directory: String,
@@ -69,6 +97,8 @@ impl Default for Settings {
             chatgpt_app_path: String::new(),
             antigravity_app_path: String::new(),
             antigravity_use_proxy: false,
+            antigravity_localization_enabled: false,
+            antigravity_keep_english_labels: false,
             theme_directory: String::new(),
             theme_image_directory: String::new(),
             theme_video_directory: String::new(),
@@ -134,6 +164,12 @@ impl Settings {
                 .unwrap_or_default()
                 .into(),
             antigravity_use_proxy: value["antigravityUseProxy"].as_bool().unwrap_or(false),
+            antigravity_localization_enabled: value["antigravityLocalizationEnabled"]
+                .as_bool()
+                .unwrap_or(false),
+            antigravity_keep_english_labels: value["antigravityKeepEnglishLabels"]
+                .as_bool()
+                .unwrap_or(false),
             theme_directory: value["themeDirectory"].as_str().unwrap_or_default().into(),
             theme_image_directory: value["themeImageDirectory"]
                 .as_str()
@@ -199,6 +235,14 @@ impl Settings {
         object.insert(
             "antigravityUseProxy".into(),
             json!(self.antigravity_use_proxy),
+        );
+        object.insert(
+            "antigravityLocalizationEnabled".into(),
+            json!(self.antigravity_localization_enabled),
+        );
+        object.insert(
+            "antigravityKeepEnglishLabels".into(),
+            json!(self.antigravity_keep_english_labels),
         );
         object.insert("themeDirectory".into(), json!(self.theme_directory));
         object.insert(
@@ -280,6 +324,31 @@ pub(crate) fn save_startup_page(path: &Path, page: StartupPage) -> Result<()> {
         .as_object_mut()
         .context(crate::tr!("store.invalid_global_settings_format"))?;
     object.insert("startupPage".into(), json!(page.code()));
+    replace_all(
+        vec![(path.to_path_buf(), serde_json::to_vec_pretty(&value)?)],
+        |_| Ok(()),
+    )
+}
+
+pub(crate) fn save_antigravity_localization(
+    path: &Path,
+    enabled: bool,
+    keep_english_labels: bool,
+) -> Result<()> {
+    let mut value = read_optional(path)?
+        .map(|bytes| serde_json::from_slice::<Value>(&bytes))
+        .transpose()
+        .context(crate::tr!("store.invalid_global_settings_format"))?
+        .unwrap_or_else(|| json!({"maxVersions": 10}));
+    let object = value
+        .as_object_mut()
+        .context(crate::tr!("store.invalid_global_settings_format"))?;
+    object.entry("maxVersions").or_insert_with(|| json!(10));
+    object.insert("antigravityLocalizationEnabled".into(), json!(enabled));
+    object.insert(
+        "antigravityKeepEnglishLabels".into(),
+        json!(keep_english_labels),
+    );
     replace_all(
         vec![(path.to_path_buf(), serde_json::to_vec_pretty(&value)?)],
         |_| Ok(()),

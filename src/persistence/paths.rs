@@ -9,3 +9,7 @@ pub(crate) fn application_directory() -> Result<PathBuf> {
         ))
         .map(|home| home.join(".codex-switch"))
 }
+
+pub(crate) fn antigravity_custom_translations_path() -> Result<PathBuf> {
+    Ok(application_directory()?.join("antigravity-custom-translations.txt"))
+}

@@ -3,7 +3,7 @@ use super::{MainPanel, Switcher, ThemeService};
 use crate::app::{settings_window::SettingsWindow, window::window_state, workspace::Workspace};
 use crate::codex::profile_store::Store;
 use crate::media_library::{MediaEntry, MediaMode, theme_catalog};
-use crate::persistence::settings::Settings;
+use crate::persistence::settings::{Settings, StartupPage};
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Bounds, Entity, Pixels, Size, TestAppContext, WindowBounds, WindowOptions, px, size,
@@ -51,7 +51,7 @@ fn open_workspace(
                 });
                 codex
             });
-            cx.new(|cx| Workspace::new(codex, cx))
+            cx.new(|cx| Workspace::new(codex, StartupPage::CodexThemes, cx))
         })
         .unwrap()
     })
@@ -294,6 +294,50 @@ fn antigravity_pending_operation_locks_workspace_controls_and_receives_shell_err
         assert_ne!(window.find("Codex").disabled(), Some(true));
         assert_ne!(window.find("workspace-settings").disabled(), Some(true));
         assert_ne!(window.find("wallpaper-mute").disabled(), Some(true));
+
+        assert!(window.find("antigravity-language-tab").visible());
+        assert!(window.find("antigravity-localization-status").visible());
+        assert!(window.find("antigravity-hans-repository").visible());
+        assert!(window.find("antigravity-edit-custom-rules").visible());
+        assert!(window.find("antigravity-open-custom-rules-dir").visible());
+        window.click("antigravity-localization-enabled", cx);
+        window.click("antigravity-keep-english-labels", cx);
+        window.render_frame(cx);
+        let settings_bytes = std::fs::read(fixture.path().join("backups/settings.json")).unwrap();
+        let settings_json: serde_json::Value = serde_json::from_slice(&settings_bytes).unwrap();
+        assert_eq!(settings_json["antigravityLocalizationEnabled"], true);
+        assert_eq!(settings_json["antigravityKeepEnglishLabels"], true);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn workspace_opens_directly_on_antigravity_startup_page(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, _workspace) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(options(window_state::default_size()), cx, |window, cx| {
+            let codex = cx.new(|cx| {
+                let mut codex = Switcher::with_theme_state(
+                    Store::new(fixture.path().to_path_buf()),
+                    MainPanel::Profiles,
+                    fixture.path().join("theme-view.json"),
+                    ThemeService::new(fixture.path().join("theme-state.json")),
+                    window,
+                    cx,
+                );
+                codex.loaded = true;
+                codex
+            });
+            cx.new(|cx| Workspace::new(codex, StartupPage::AntigravityThemes, cx))
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("antigravity-panel").visible());
+        assert!(window.try_find("antigravity-language-tab").is_none());
     })
     .unwrap();
 }

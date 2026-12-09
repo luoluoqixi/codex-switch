@@ -115,6 +115,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         app_assets::set_macos_application_icon();
         crate::app::settings_window::bind_keys(cx);
+        antigravity::custom_rules_window::bind_keys(cx);
         codex::view::bind_keys(cx);
         shell::start(store, options.launched_at_login, startup_page, cx);
         cx.spawn(async move |cx| {

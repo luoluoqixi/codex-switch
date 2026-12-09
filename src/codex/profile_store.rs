@@ -375,6 +375,19 @@ impl Store {
         settings_persistence::save_startup_page(&self.settings_path(), page)
     }
 
+    pub(crate) fn save_antigravity_localization(
+        &self,
+        enabled: bool,
+        keep_english_labels: bool,
+    ) -> Result<()> {
+        let _lock = self.repo.lock()?;
+        settings_persistence::save_antigravity_localization(
+            &self.settings_path(),
+            enabled,
+            keep_english_labels,
+        )
+    }
+
     pub fn save_settings(&self, settings: &Settings) -> Result<String> {
         anyhow::ensure!(
             (1..=1000).contains(&settings.max_versions),
@@ -774,18 +787,18 @@ mod tests {
     #[test]
     fn startup_page_defaults_to_profiles_for_legacy_and_invalid_settings() {
         let (_directory, store) = fixture();
-        assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+        assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         fs::write(&path, br#"{"maxVersions":10}"#).unwrap();
-        assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+        assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
         for invalid in [Value::Null, json!(false), json!(42), json!("unknown")] {
             fs::write(
                 &path,
                 serde_json::to_vec(&json!({"maxVersions":10,"startupPage":invalid})).unwrap(),
             )
             .unwrap();
-            assert_eq!(store.startup_page().unwrap(), StartupPage::Profiles);
+            assert_eq!(store.startup_page().unwrap(), StartupPage::CodexProfiles);
         }
     }
 
@@ -794,7 +807,7 @@ mod tests {
         let (_directory, store) = fixture();
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
-        for page in [StartupPage::Themes, StartupPage::Profiles] {
+        for page in StartupPage::ALL {
             let settings = Settings {
                 startup_page: page,
                 launch_hidden_to_tray: true,
@@ -826,13 +839,15 @@ mod tests {
         let path = store.backups().join("settings.json");
         let mut settings = json!({"maxVersions": 12, "unknown": {"preserve": true}});
         fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
-        store.save_startup_page(StartupPage::Themes).unwrap();
-        assert_eq!(store.startup_page().unwrap(), StartupPage::Themes);
-        settings["startupPage"] = json!(StartupPage::Themes.code());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
-            settings
-        );
+        for page in [StartupPage::CodexThemes, StartupPage::AntigravityLanguage] {
+            store.save_startup_page(page).unwrap();
+            assert_eq!(store.startup_page().unwrap(), page);
+            settings["startupPage"] = json!(page.code());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+                settings
+            );
+        }
     }
 
     #[test]
@@ -1013,12 +1028,14 @@ mod tests {
                 video_progress_interval: Duration::from_millis(1250),
                 background_playback: false,
                 wallpaper_performance: Default::default(),
-                startup_page: StartupPage::Themes,
+                startup_page: StartupPage::CodexThemes,
                 max_versions: 25,
                 language: crate::app::i18n::Language::English,
                 chatgpt_app_path: "C:/Apps/ChatGPT.exe".into(),
                 antigravity_app_path: "C:/Apps/Antigravity.exe".into(),
                 antigravity_use_proxy: true,
+                antigravity_localization_enabled: false,
+                antigravity_keep_english_labels: false,
                 theme_directory: "D:/Themes".into(),
                 theme_image_directory: "D:/Pictures".into(),
                 theme_video_directory: "D:/Videos".into(),

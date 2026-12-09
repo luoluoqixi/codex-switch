@@ -59,7 +59,7 @@ pub(crate) fn start(
     let options = main_options(cx, !launch_hidden, window_state.read(cx));
     let (main_window, workspace) = open_window(options, cx, |window, cx| {
         let codex = cx.new(|cx| Switcher::new(store, startup_page, window, cx));
-        cx.new(|cx| Workspace::new(codex, cx))
+        cx.new(|cx| Workspace::new(codex, startup_page, cx))
     })
     .expect(crate::tr!("shell.could_not_open_the_codex_switch_window"));
     attach_main_close(main_window, &workspace, cx);

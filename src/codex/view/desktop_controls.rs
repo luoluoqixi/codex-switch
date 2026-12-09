@@ -1,6 +1,5 @@
 use super::*;
-use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::prelude::FluentBuilder;
 
 impl Switcher {
@@ -161,44 +160,26 @@ impl Switcher {
     fn render_main_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |page, id, label| {
             let owner = cx.entity().downgrade();
+            let feedback_owner = owner.clone();
             let disabled = self.prompt_open || !self.loaded || self.operation_pending();
-            Tab::new()
-                .label(label)
-                .disabled(self.prompt_open)
-                .children((!disabled).then(|| {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(div().id(id).size_full().context_menu(move |menu, _, cx| {
-                            let selected = owner.upgrade().is_some_and(|owner| {
-                                owner.read(cx).snapshot.settings.startup_page == page
-                            });
-                            let owner = owner.clone();
-                            menu.item(
-                                PopupMenuItem::new(crate::tr!("view.set_startup_page"))
-                                    .checked(selected)
-                                    .disabled(selected)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            if this.operation_pending() || this.prompt_open {
-                                                return;
-                                            }
-                                            match this.store.save_startup_page(page) {
-                                                Ok(()) => {
-                                                    this.snapshot.settings.startup_page = page;
-                                                    this.message =
-                                                        crate::tr!("store.settings_saved").into();
-                                                    this.is_error = false;
-                                                    cx.notify();
-                                                }
-                                                Err(error) => this
-                                                    .report_shell_error(format!("{error:#}"), cx),
-                                            }
-                                        });
-                                    }),
-                            )
-                        }))
-                }))
+            crate::app::workspace::startup_page_tab(
+                page,
+                id,
+                label,
+                owner,
+                disabled,
+                self.prompt_open,
+                move |result, cx| {
+                    let _ = feedback_owner.update(cx, |this, cx| match result {
+                        Ok(()) => {
+                            this.message = crate::tr!("store.settings_saved").into();
+                            this.is_error = false;
+                            cx.notify();
+                        }
+                        Err(error) => this.report_shell_error(format!("{error:#}"), cx),
+                    });
+                },
+            )
         };
         TabBar::new("main-panels")
             .pill()
@@ -209,12 +190,12 @@ impl Switcher {
                 MainPanel::Themes => 1,
             })
             .child(tab(
-                MainPanel::Profiles,
+                StartupPage::CodexProfiles,
                 "profiles-startup-menu",
                 crate::tr!("view.profiles_tab"),
             ))
             .child(tab(
-                MainPanel::Themes,
+                StartupPage::CodexThemes,
                 "themes-startup-menu",
                 crate::tr!("view.themes_tab"),
             ))

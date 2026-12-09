@@ -7,14 +7,18 @@ import { parseArgs } from 'node:util';
 
 const repository = 'yuexps/Antigravity-Hans';
 const overlay = 'resources/antigravity-hans-overlay.js';
+const swarmOverlay = 'resources/swarm-overlay.js';
 const files = [
   'VERSION',
   overlay,
+  swarmOverlay,
   'resources/src/runtime/engine.js',
   'resources/src/runtime/rules.js',
+  'resources/src/runtime/swarm.js',
   ...['common', 'settings', 'chat-agent', 'marketplace', 'ide'].map(
     (name) => 'resources/src/dict/' + name + '.json',
   ),
+  'resources/src/plugins/swarm.json',
   'resources/src/ide-nls.json',
   'docs/licenses/MICROSOFT-VSCODE-LOC.txt',
 ];
@@ -62,13 +66,15 @@ async function sync() {
       await writeFile(target, bytes);
     }
     execFileSync(process.execPath, ['--check', join(staging, overlay)], { stdio: 'inherit' });
+    execFileSync(process.execPath, ['--check', join(staging, swarmOverlay)], { stdio: 'inherit' });
     const version = (await readFile(join(staging, 'VERSION'), 'utf8')).trim();
-    await writeFile(join(staging, 'upstream.json'), JSON.stringify({
+    const metadata = JSON.stringify({
       repository: 'https://github.com/' + repository,
       commit,
       version,
       sha256: hashes,
-    }, null, 2) + '\n');
+    }, null, 2) + '\n';
+    await writeFile(join(staging, 'upstream.json'), metadata);
 
     try {
       await rename(staging, destination);
@@ -82,7 +88,19 @@ async function sync() {
         }
       }
     }
-    console.log('Antigravity-Hans ' + version + ' (' + commit + ') → ' + destination);
+
+    // Publish the minimal runtime bundle embedded by Rust into assets/antigravity-hans/.
+    const embeddedDir = fileURLToPath(new URL('../assets/antigravity-hans/', import.meta.url));
+    await mkdir(embeddedDir, { recursive: true });
+    for (const [src, dst] of [
+      [overlay, 'antigravity-hans-overlay.js'],
+      [swarmOverlay, 'swarm-overlay.js'],
+      ['docs/licenses/MICROSOFT-VSCODE-LOC.txt', 'MICROSOFT-VSCODE-LOC.txt'],
+      ['upstream.json', 'upstream.json'],
+    ]) {
+      await writeFile(join(embeddedDir, dst), await readFile(join(destination, src)));
+    }
+    console.log('Antigravity-Hans ' + version + ' (' + commit + ') → ' + destination + ' + ' + embeddedDir);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }

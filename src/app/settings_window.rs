@@ -563,6 +563,16 @@ impl SettingsWindow {
                     chatgpt_app_path,
                     antigravity_app_path,
                     antigravity_use_proxy: self.antigravity_use_proxy,
+                    antigravity_localization_enabled: self
+                        .codex
+                        .read(cx)
+                        .current_settings()
+                        .antigravity_localization_enabled,
+                    antigravity_keep_english_labels: self
+                        .codex
+                        .read(cx)
+                        .current_settings()
+                        .antigravity_keep_english_labels,
                     theme_directory: self
                         .theme_directory
                         .read(cx)
@@ -690,17 +700,17 @@ impl SettingsWindow {
         let view = cx.entity().downgrade();
         Button::new("startup-page")
             .outline()
-            .w_40()
+            .w_56()
             .justify_between()
-            .label(startup_page_label(selected))
+            .label(selected.label())
             .icon(IconName::ChevronDown)
             .accessibility_label(crate::tr!("settings_window.startup_page"))
             .disabled(busy)
             .dropdown_menu(move |mut menu, _, _| {
-                for page in [StartupPage::Profiles, StartupPage::Themes] {
+                for page in StartupPage::ALL {
                     let view = view.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(startup_page_label(page))
+                        PopupMenuItem::new(page.label())
                             .checked(page == selected)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
@@ -1502,12 +1512,5 @@ fn settings_library_directory(
         crate::media_library::theme_catalog::directory(value)
     } else {
         crate::media_library::default_directory(mode, value)
-    }
-}
-
-fn startup_page_label(page: StartupPage) -> &'static str {
-    match page {
-        StartupPage::Profiles => crate::tr!("view.profiles_tab"),
-        StartupPage::Themes => crate::tr!("view.themes_tab"),
     }
 }

@@ -20,7 +20,23 @@ use crate::codex::desktop::{self, AppAction, AppStatus, DesktopApp};
 use crate::codex::profile_store::{Profile, Snapshot, Store};
 use crate::codex::themes::{ComposerTransparency, ThemeService, ThemeSnapshot};
 use crate::media_library::LiveWallpaperKind;
-use crate::persistence::settings::{Settings, StartupPage as MainPanel};
+use crate::persistence::settings::{Settings, StartupPage};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MainPanel {
+    #[default]
+    Profiles,
+    Themes,
+}
+
+impl MainPanel {
+    pub(crate) fn from_startup_page(page: StartupPage) -> Self {
+        match page {
+            StartupPage::CodexThemes => Self::Themes,
+            _ => Self::Profiles,
+        }
+    }
+}
 use auxiliary_window::WindowKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -272,6 +288,40 @@ impl Switcher {
         self.snapshot.settings.clone()
     }
 
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_root(&self) -> &std::path::Path {
+        self.store.root()
+    }
+
+    pub(crate) fn save_startup_page(
+        &mut self,
+        page: StartupPage,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.store.save_startup_page(page)?;
+        self.snapshot.settings.startup_page = page;
+        cx.notify();
+        Ok(())
+    }
+
+    pub(crate) fn save_antigravity_localization(
+        &mut self,
+        enabled: bool,
+        keep_english_labels: bool,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        self.store
+            .save_antigravity_localization(enabled, keep_english_labels)?;
+        self.snapshot.settings.antigravity_localization_enabled = enabled;
+        self.snapshot.settings.antigravity_keep_english_labels = keep_english_labels;
+        cx.notify();
+        Ok(())
+    }
+
     pub(crate) fn save_settings(
         &mut self,
         settings: Settings,
@@ -307,10 +357,11 @@ impl Switcher {
 
     pub fn new(
         store: Store,
-        main_panel: MainPanel,
+        startup_page: StartupPage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let main_panel = MainPanel::from_startup_page(startup_page);
         let theme_view_path = store.state_file("theme-view.json");
         let theme_service = ThemeService::with_legacy_profile(
             store.state_file("theme-state.json"),

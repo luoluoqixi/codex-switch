@@ -1,12 +1,61 @@
 use super::app_assets::{ANTIGRAVITY_ICON, CODEX_ICON};
 use crate::antigravity::AntigravityPanel;
 use crate::codex::view::Switcher;
+use crate::persistence::settings::StartupPage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, StyledExt, WindowExt,
     button::{Button, ButtonVariants},
+    menu::{ContextMenuExt, PopupMenuItem},
+    tab::Tab,
 };
 use gpui_kit::*;
+
+/// Reusable top-level tab builder that attaches a right-click "Set as startup page"
+/// context menu for any workspace target tab (Codex, Antigravity, or future apps).
+pub(crate) fn startup_page_tab(
+    page: StartupPage,
+    id: &'static str,
+    label: &'static str,
+    codex: WeakEntity<Switcher>,
+    disabled: bool,
+    prompt_open: bool,
+    on_saved: impl Fn(anyhow::Result<()>, &mut App) + 'static,
+) -> Tab {
+    let on_saved = std::rc::Rc::new(on_saved);
+    Tab::new()
+        .label(label)
+        .disabled(prompt_open)
+        .children((!disabled).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .child(div().id(id).size_full().context_menu(move |menu, _, cx| {
+                    let selected = codex.upgrade().is_some_and(|owner| {
+                        owner.read(cx).current_settings().startup_page == page
+                    });
+                    let codex = codex.clone();
+                    let on_saved = std::rc::Rc::clone(&on_saved);
+                    menu.item(
+                        PopupMenuItem::new(crate::tr!("view.set_startup_page"))
+                            .checked(selected)
+                            .disabled(selected)
+                            .on_click(move |_, _, cx| {
+                                let Some(owner) = codex.upgrade() else {
+                                    return;
+                                };
+                                let unavailable = owner.read(cx).operation_pending();
+                                if unavailable {
+                                    return;
+                                }
+                                let result =
+                                    owner.update(cx, |this, cx| this.save_startup_page(page, cx));
+                                on_saved(result, cx);
+                            }),
+                    )
+                }))
+        }))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -41,12 +90,33 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    pub(crate) fn new(codex: Entity<Switcher>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        codex: Entity<Switcher>,
+        startup_page: StartupPage,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let selected = match startup_page {
+            StartupPage::AntigravityLanguage | StartupPage::AntigravityThemes => {
+                Target::Antigravity
+            }
+            StartupPage::CodexProfiles | StartupPage::CodexThemes => Target::Codex,
+        };
         let codex_weak = codex.downgrade();
-        let antigravity = cx.new(|cx| AntigravityPanel::new(codex_weak, cx));
+        let antigravity = cx.new(|cx| AntigravityPanel::new(codex_weak, startup_page, cx));
+        if selected == Target::Antigravity {
+            antigravity.update(cx, |panel, cx| panel.refresh_status(cx));
+        }
         let mut codex_controls = Self::codex_control_state(codex.read(cx));
+        let mut antigravity_sync = Self::antigravity_sync_state(codex.read(cx));
+        let antigravity_for_sync = antigravity.clone();
         let codex_observer = cx.observe(&codex, move |_, codex, cx| {
-            let next = Self::codex_control_state(codex.read(cx));
+            let codex_ref = codex.read(cx);
+            let next = Self::codex_control_state(codex_ref);
+            let next_ag = Self::antigravity_sync_state(codex_ref);
+            if antigravity_sync != next_ag {
+                antigravity_sync = next_ag;
+                antigravity_for_sync.update(cx, |panel, cx| panel.sync_settings_from_codex(cx));
+            }
             if codex_controls != next {
                 codex_controls = next;
                 cx.notify();
@@ -61,7 +131,7 @@ impl Workspace {
             }
         });
         Self {
-            selected: Target::Codex,
+            selected,
             codex,
             antigravity,
             settings_window: None,
@@ -173,6 +243,16 @@ impl Workspace {
             codex.settings_available(),
             codex.can_toggle_global_mute(),
             codex.theme_snapshot().global_muted,
+        )
+    }
+
+    fn antigravity_sync_state(codex: &Switcher) -> (bool, String, bool, bool) {
+        let settings = codex.current_settings();
+        (
+            codex.is_loaded(),
+            settings.antigravity_app_path,
+            settings.antigravity_localization_enabled,
+            settings.antigravity_keep_english_labels,
         )
     }
 

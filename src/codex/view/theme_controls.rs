@@ -369,7 +369,13 @@ mod tests {
                                 pending_update_notice: None,
                             }
                         });
-                        cx.new(|cx| crate::app::workspace::Workspace::new(codex, cx))
+                        cx.new(|cx| {
+                            crate::app::workspace::Workspace::new(
+                                codex,
+                                crate::persistence::settings::StartupPage::default(),
+                                cx,
+                            )
+                        })
                     },
                 )
                 .unwrap();

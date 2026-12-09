@@ -11,6 +11,28 @@ use std::path::Path;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListenerBind {
+    LoopbackV4,
+    LoopbackV6,
+    WildcardV4,
+    WildcardV6,
+}
+
+/// Enumerate TCP listeners bound to loopback or wildcard addresses on `port`
+/// along with each owning process executable path (when readable).
+pub(crate) fn port_listeners(port: u16) -> Result<Vec<(ListenerBind, Option<PathBuf>)>> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        platform::port_listeners(port)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = port;
+        Ok(Vec::new())
+    }
+}
+
 /// Enumerate local loopback (`127.0.0.1` / `::1` / `::ffff:127.0.0.1`) TCP
 /// listener ports owned by processes matching `matcher`.
 pub(crate) fn loopback_listener_ports(
@@ -100,6 +122,53 @@ mod platform {
 
     const IPV6_LOOPBACK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     const IPV4_MAPPED_LOOPBACK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 127, 0, 0, 1];
+
+    pub(super) fn port_listeners(port: u16) -> Result<Vec<(ListenerBind, Option<PathBuf>)>> {
+        let mut raw = Vec::new();
+        let table = tcp_table(AF_INET.0.into())?;
+        for row in
+            table_rows::<MIB_TCPROW_OWNER_PID>(&table, offset_of!(MIB_TCPTABLE_OWNER_PID, table))?
+        {
+            if u16::from_be(row.dwLocalPort as u16) != port {
+                continue;
+            }
+            let bind = match row.dwLocalAddr.to_ne_bytes() {
+                [127, 0, 0, 1] => ListenerBind::LoopbackV4,
+                [0, 0, 0, 0] => ListenerBind::WildcardV4,
+                _ => continue,
+            };
+            raw.push((bind, row.dwOwningPid));
+        }
+        let table = tcp_table(AF_INET6.0.into())?;
+        for row in
+            table_rows::<MIB_TCP6ROW_OWNER_PID>(&table, offset_of!(MIB_TCP6TABLE_OWNER_PID, table))?
+        {
+            if u16::from_be(row.dwLocalPort as u16) != port {
+                continue;
+            }
+            let bind = if row.ucLocalAddr == IPV4_MAPPED_LOOPBACK {
+                ListenerBind::LoopbackV4
+            } else if row.ucLocalAddr == IPV6_LOOPBACK {
+                ListenerBind::LoopbackV6
+            } else if row.ucLocalAddr == [0; 16] {
+                ListenerBind::WildcardV6
+            } else {
+                continue;
+            };
+            raw.push((bind, row.dwOwningPid));
+        }
+        let mut cache = HashMap::new();
+        Ok(raw
+            .into_iter()
+            .map(|(bind, pid)| {
+                let exe = cache
+                    .entry(pid)
+                    .or_insert_with(|| executable(pid).ok())
+                    .clone();
+                (bind, exe)
+            })
+            .collect())
+    }
 
     pub(super) fn loopback_listener_ports(
         expected: Option<&Path>,
@@ -320,10 +389,34 @@ mod platform {
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum BindKind {
-        Loopback,
+        LoopbackV4,
+        LoopbackV6,
         WildcardV4,
         WildcardV6,
         Other,
+    }
+
+    pub(super) fn port_listeners(port: u16) -> Result<Vec<(ListenerBind, Option<PathBuf>)>> {
+        let mut cache = HashMap::new();
+        let mut result = Vec::new();
+        for (pid, bind, listen_port) in list_listeners(Some(port))? {
+            if listen_port != port {
+                continue;
+            }
+            let mapped = match bind {
+                BindKind::LoopbackV4 => ListenerBind::LoopbackV4,
+                BindKind::LoopbackV6 => ListenerBind::LoopbackV6,
+                BindKind::WildcardV4 => ListenerBind::WildcardV4,
+                BindKind::WildcardV6 => ListenerBind::WildcardV6,
+                BindKind::Other => continue,
+            };
+            let exe = cache
+                .entry(pid)
+                .or_insert_with(|| executable(pid).ok())
+                .clone();
+            result.push((mapped, exe));
+        }
+        Ok(result)
     }
 
     pub(super) fn loopback_listener_ports(
@@ -334,7 +427,7 @@ mod platform {
         let mut owners = HashMap::new();
         let mut ports = Vec::new();
         for (pid, bind, port) in listeners {
-            if bind != BindKind::Loopback {
+            if !matches!(bind, BindKind::LoopbackV4 | BindKind::LoopbackV6) {
                 continue;
             }
             let trusted = owners.entry(pid).or_insert_with(|| {
@@ -369,7 +462,7 @@ mod platform {
                 BindKind::WildcardV6 => bail!(
                     crate::tr!("identity.theme_debugging_port_is_bound_to_all_ipv6_network"; port = port)
                 ),
-                BindKind::Loopback => owners.push(pid),
+                BindKind::LoopbackV4 | BindKind::LoopbackV6 => owners.push(pid),
                 BindKind::Other => {}
             }
         }
@@ -460,7 +553,8 @@ mod platform {
         let (host, port_str) = endpoint.rsplit_once(':')?;
         let port = port_str.parse::<u16>().ok()?;
         let bind = match host {
-            "127.0.0.1" | "[::1]" | "[::ffff:127.0.0.1]" => BindKind::Loopback,
+            "127.0.0.1" | "[::ffff:127.0.0.1]" => BindKind::LoopbackV4,
+            "[::1]" => BindKind::LoopbackV6,
             "*" | "0.0.0.0" => BindKind::WildcardV4,
             "[::]" => BindKind::WildcardV6,
             _ => BindKind::Other,
@@ -493,6 +587,20 @@ mod tests {
             !loopback_listener_ports(None, |_| false)
                 .unwrap()
                 .contains(&port)
+        );
+
+        let local_owners = port_listeners(port).unwrap();
+        assert!(local_owners.iter().any(|(bind, exe)| {
+            *bind == ListenerBind::LoopbackV4
+                && exe
+                    .as_deref()
+                    .is_some_and(|path| same_executable(path, &current).unwrap_or(false))
+        }));
+        let wildcard_owners = port_listeners(wildcard_port).unwrap();
+        assert!(
+            wildcard_owners
+                .iter()
+                .any(|(bind, _)| *bind == ListenerBind::WildcardV4)
         );
     }
 }

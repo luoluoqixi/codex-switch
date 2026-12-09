@@ -8,7 +8,7 @@
 | --- | --- |
 | `src/app/` | 启动后的窗口与托盘（`shell.rs`）、工作区协调（`workspace.rs`）、独立应用设置窗口（`settings_window.rs` 与 `settings_window/`）、外观、语言、更新、日志和单实例。窗口布局与状态归 `app/window/`。 |
 | `src/codex/` | 现有配置与主题界面、Codex 配置薄适配层（`profile_store.rs`，声明 `config.toml` 必填、`auth.json` 可选）、ChatGPT 应用控制（`desktop/`）。DreamSkin、Codex 目标识别、主题应用与当前壁纸运行时暂归 `codex/themes`。 |
-| `src/antigravity/` | 独立页面实体（`AntigravityPanel`）、应用控制（`app.rs` 及 Windows／macOS 平台实现：默认路径＋Windows 注册表发现、排除 Antigravity IDE 误匹配、运行状态与已校验 CDP 端口探测（含 Hans 默认端口 `58321`）、清理 `ELECTRON_RUN_AS_NODE`、保留原用户数据目录的调试启动／关闭／重启）以及自动本地代理检测（`proxy.rs`，参考 Antigravity-Hans Issue #36，启动前检测 Windows 系统代理或环境变量并验证端口连通性，同时通过 `NO_PROXY` 绕过本地回环 CDP）。后续接入共享 CDP 会话协调、汉化与主题适配。 |
+| `src/antigravity/` | 独立页面实体（`AntigravityPanel`）、应用控制（`app.rs` 及 Windows／macOS 平台实现：默认路径＋Windows 注册表发现、排除 Antigravity IDE 误匹配、运行状态与已校验 CDP 端口探测（含 Hans 默认端口 `58321`）、清理 `ELECTRON_RUN_AS_NODE`、保留原用户数据目录的调试启动／关闭／重启）、自动本地代理检测（`proxy.rs`，参考 Antigravity-Hans Issue #36）、目标分类与端口进程归属核验（`target.rs`）、内嵌 `Antigravity-Hans` 汉化资源与自定义翻译规则（`localization.rs`，含隐藏应用内浮动按钮与逐窗口还原），以及单一后台 CDP 会话协调器（`session.rs`，负责实时状态探测、多窗口注入、刷新重注与关闭还原，并为 Phase 4 主题预留挂载点）。 |
 | `src/cdp/` | 无目标业务耦合的通用 CDP 回环传输层（`/json/version` 与 `/json/list` 探测、TOCTOU 双重端口归属校验、WebSocket JSON-RPC、异步事件缓冲）。 |
 | `src/media_library.rs` 与 `src/media_library/` | 素材资产层（只管发现、管理与预览，不负责注入目标）：图片／视频／Wallpaper Engine 扫描、导入、排序、页签、预览、缩略图、壁纸画质预设（`quality.rs`），以及主题包目录（`theme_catalog.rs`）、清单与 ZIP 导入（`theme_package.rs`）、列表行和网格卡片（`theme_items.rs`）。 |
 | `src/persistence/` | 纯存储底座，不反向依赖任何目标模块：应用数据路径（`paths.rs`）、支持写入与删除回滚的原子文件操作（`files.rs`）、通用命名配置备份与切换引擎（`profiles.rs`，支持按目标声明必填／可选文件列表）、JSON 状态文件（`state_file.rs`）和应用级设置持久化（`settings.rs`，继续沿用现有 `settings.json` 磁盘路径与格式）。 |
@@ -37,7 +37,7 @@ Codex 和 Antigravity 可以组合一套 Agent 主题页。四库共享素材来
 
 1. **Phase 1（已完成）**：将 `WallpaperPerformance` 迁入 `media_library::quality`，拆分 `persistence::settings`、通用配置备份切换引擎 `persistence::profiles`（支持必填／可选文件列表，Codex 的 `auth.json` 调整为可选）与 `codex::profile_store`，消除下层反向依赖；将 `AntigravityPanel` 升为 GPUI 实体，由 `Workspace` 统一协调跨目标忙碌拦截、退出与错误路由；将设置窗口独立迁至 `app/settings_window`；并将托盘右键菜单中的 Codex 专属项收拢至 `Codex` 子菜单。
 2. **Phase 2（已完成）**：落地跨平台端口进程归属校验（`platform/process_port.rs`，Windows + macOS）与通用 CDP 传输层（`cdp/client.rs`）；在 `antigravity/app.rs` 与 `antigravity/proxy.rs` 完成参考 `Antigravity-Hans` 的安装发现（含 Windows 注册表回退与 macOS 排除 `Antigravity IDE.app`）、运行状态、已校验 CDP 端口探测（覆盖 `58321` 等端口）、清理 `ELECTRON_RUN_AS_NODE` 并保留原用户数据目录的调试启动／关闭／重启，以及可选自动本地代理检测与启动前连通性校验；在设置窗口补充 `antigravityAppPath` 与 `antigravityUseProxy` 配置；并在 `AntigravityPanel` 完成顶部控制栏、状态指示与「界面语言／主题」子页签骨架。
-3. **Phase 3（Antigravity 动态汉化闭环）**：在 `antigravity/` 建立单一 CDP 会话协调器，挂载内嵌的 `Antigravity-Hans` 翻译资源（含桥接菜单裁剪、导航重注入、关闭逐窗口恢复与生命周期测试）。
+3. **Phase 3（已完成）**：扩展 `tools/sync-antigravity-hans.mjs` 同步主 overlay 与 `swarm-overlay.js` 并内嵌至 `assets/antigravity-hans/`；新增 `antigravity/target.rs`（主窗口／闪屏页／Swarm iframe 分类及进程树端口归属核验）、`antigravity/localization.rs`（指纹计算、隐藏应用内浮动入口、`选项名保留英文`、自定义翻译名单解析与逐窗口还原脚本）与 `antigravity/session.rs`（单一后台 CDP 协调器：无子进程纯原生探测、启动即检测已翻译实例、刷新重注、关闭逐窗口还原）；在「界面语言」页签落地开关、自定义翻译编辑器、一键恢复原文、关于汉化与 GitHub 链接，并补齐 mock CDP 全生命周期与 GPUI UI 测试。
 4. **Phase 4（Antigravity 主题验证与主题页复用）**：先实测 Antigravity 的主题注入能力边界，再将共享素材库上提为应用级实体、拆开 `MediaEntry` 能力判断与目标专属样式，并依据两个真实调用方抽出共享四库浏览容器与小型主题后端 trait（按需上提 `web_wallpaper` / `video_transfer`）。
 
 ## 同步 Hans 资源

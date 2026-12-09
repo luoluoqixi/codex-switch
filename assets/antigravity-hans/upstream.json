@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/yuexps/Antigravity-Hans",
+  "commit": "84e886c9eae664de6247572be41be333f42af7c8",
+  "version": "v0.5.7",
+  "sha256": {
+    "VERSION": "804764353829da1e01e07eee47a895b39ef86e370a6a2cead4db2b4ac278702b",
+    "resources/antigravity-hans-overlay.js": "c19a5627b1229ed251734f3b526020cfdafa11467a7b5cfdc0c44fe2aee2c4da",
+    "resources/swarm-overlay.js": "7410999e851b76cb247c99e2e4c561cf9224db2ff2b5466e51f1e3da73877e6c",
+    "resources/src/runtime/engine.js": "144be0b5024e87c228be2da0bee55767bda5fd8a63d7189948683796007e968e",
+    "resources/src/runtime/rules.js": "6b9d4f65850c5e78d957f9350993d57c92c2df4070c304705523d5da7c8147dd",
+    "resources/src/runtime/swarm.js": "c9cc813225e020b756f571d9419247a86cf7f83e81907930fd07883560883b03",
+    "resources/src/dict/common.json": "64f6d676fad89e3bf683beb7832ba3a92f8bb3597e252c123930982f081496f9",
+    "resources/src/dict/settings.json": "52cac6baa99b0af63eb2417d3044a295c8dddd28a154b4934ff57c5bc8fc89d6",
+    "resources/src/dict/chat-agent.json": "18d4917d55255c719f67acda93610d6803e5bc074e13e79b81bd867b1e04349f",
+    "resources/src/dict/marketplace.json": "98a158cac182029d2aef4506e2b1293649838eb787a4e0f96c8f0eab35888428",
+    "resources/src/dict/ide.json": "83e975af961f323b11b352655b0e12ecbce8705a07c69924f61329b1a37dca61",
+    "resources/src/plugins/swarm.json": "0b115535e1b4b0fa76a99dee8753a4ff93919eb4fb4b8e8503abb0820f4a4722",
+    "resources/src/ide-nls.json": "a6b3aee80bafccc0ae1f56f33531215f7fcf3f2d710c767cd5490e5a26bcd83d",
+    "docs/licenses/MICROSOFT-VSCODE-LOC.txt": "d8428ce0697ff754457dbebb25ff82da1a7f95b281f4fef4cc0cd2fa4586a144"
+  }
+}
