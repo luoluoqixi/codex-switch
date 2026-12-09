@@ -1339,14 +1339,8 @@ impl Switcher {
         };
         let current_detail = if self.snapshot.has_config {
             format!(
-                "{} · {}{}",
-                self.snapshot.current.provider,
-                self.snapshot.current.model,
-                if self.snapshot.has_auth {
-                    ""
-                } else {
-                    crate::tr!("view.missing_auth_json")
-                }
+                "{} · {}",
+                self.snapshot.current.provider, self.snapshot.current.model
             )
         } else {
             crate::tr!("view.create_a_configuration_in_codex_then_create_a_backup").into()

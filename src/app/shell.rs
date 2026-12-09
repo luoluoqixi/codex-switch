@@ -583,9 +583,8 @@ fn tray_menu(
     let images = media_menu(MediaMode::Images, &media[0])?;
     let videos = media_menu(MediaMode::Videos, &media[1])?;
     let wallpapers = media_menu(MediaMode::WallpaperEngine, &media[2])?;
-    menu.append_items(&[
-        &show,
-        &PredefinedMenuItem::separator(),
+    let codex_menu = Submenu::with_id("codex-menu", "Codex", true);
+    codex_menu.append_items(&[
         &MenuItem::with_id(
             "restart-chatgpt",
             crate::tr!("shell.restart_chatgpt"),
@@ -612,6 +611,12 @@ fn tray_menu(
         &images,
         &videos,
         &wallpapers,
+    ])?;
+    menu.append_items(&[
+        &show,
+        &PredefinedMenuItem::separator(),
+        &codex_menu,
+        &PredefinedMenuItem::separator(),
         &CheckMenuItem::with_id(
             "global-mute",
             crate::codex::themes::global_mute_label(audio.muted),
@@ -619,7 +624,6 @@ fn tray_menu(
             audio.muted,
             None,
         ),
-        &PredefinedMenuItem::separator(),
         &MenuItem::with_id("settings", crate::tr!("shell.settings"), true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("quit", crate::tr!("shell.quit_codex_switch"), true, None),
@@ -803,6 +807,18 @@ mod tests {
         }
     }
 
+    fn codex_submenu_items(menu: &tray_icon::menu::Menu) -> Vec<MenuItemKind> {
+        let items = menu.items();
+        let codex = items
+            .iter()
+            .find(|item| item.id().0 == "codex-menu")
+            .expect("Expected Codex submenu");
+        let MenuItemKind::Submenu(codex) = codex else {
+            panic!("Expected Codex to be a submenu");
+        };
+        codex.items()
+    }
+
     #[test]
     fn tray_commands_follow_the_requested_order_without_app_status() {
         let menu = tray_menu(&[], &[], &Default::default(), TrayAudio::default()).unwrap();
@@ -819,6 +835,25 @@ mod tests {
             [
                 "show",
                 "separator",
+                "codex-menu",
+                "separator",
+                "global-mute",
+                "settings",
+                "separator",
+                "quit",
+            ]
+        );
+        let codex_items = codex_submenu_items(&menu);
+        let codex_order: Vec<_> = codex_items
+            .iter()
+            .map(|item| match item {
+                MenuItemKind::Predefined(_) => "separator",
+                _ => item.id().0.as_str(),
+            })
+            .collect();
+        assert_eq!(
+            codex_order,
+            [
                 "restart-chatgpt",
                 "close-chatgpt",
                 "separator",
@@ -829,14 +864,9 @@ mod tests {
                 "switch-image",
                 "switch-video",
                 "switch-wallpaper-engine",
-                "global-mute",
-                "separator",
-                "settings",
-                "separator",
-                "quit",
             ]
         );
-        let close = items
+        let close = codex_items
             .iter()
             .find(|item| item.id().0 == "close-chatgpt")
             .unwrap();
@@ -884,10 +914,10 @@ mod tests {
             };
             let choices = media_choices(&snapshot, &active, true, None);
             let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            let codex_items = codex_submenu_items(&menu);
             for mode in TRAY_MEDIA_MODES {
                 let prefix = media_menu_prefix(mode);
-                let items = menu.items();
-                let submenu = items
+                let submenu = codex_items
                     .iter()
                     .find(|item| item.id().0 == prefix.trim_end_matches(':'))
                     .unwrap();
@@ -925,9 +955,9 @@ mod tests {
         ] {
             let choices = media_choices(&MediaSnapshot::default(), &active, false, message);
             let menu = tray_menu(&[], &[], &choices, TrayAudio::default()).unwrap();
+            let codex_items = codex_submenu_items(&menu);
             for mode in TRAY_MEDIA_MODES {
-                let items = menu.items();
-                let submenu = items
+                let submenu = codex_items
                     .iter()
                     .find(|item| item.id().0 == media_menu_prefix(mode).trim_end_matches(':'))
                     .unwrap();

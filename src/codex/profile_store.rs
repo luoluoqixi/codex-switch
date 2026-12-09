@@ -1,22 +1,21 @@
-//! Named Codex configuration folders with timestamped, immutable backup versions.
+//! Codex profile store built on top of [`crate::persistence::profiles`].
+//!
+//! Manages `~/.codex/config.toml` (required) and `~/.codex/auth.json` (optional)
+//! alongside Codex-specific TOML/JSON validation, `config.toml` editing, and
+//! application settings compatibility.
 pub(crate) use crate::persistence::settings::{Settings, StartupPage};
 use crate::persistence::{
-    files::{read_optional, replace_all, stage},
+    files::{read_optional, replace_all},
     paths::application_directory,
+    profiles::{ManagedFile, ProfileRepository, ProfileSpec, SwitchOutcome, display_time},
     settings as settings_persistence,
 };
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, Utc};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io,
+    fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
-
-type ActiveFiles = [Option<Vec<u8>>; 2];
 
 #[derive(Clone, Default)]
 pub(crate) struct Summary {
@@ -58,35 +57,29 @@ pub(crate) struct Snapshot {
     pub settings: Settings,
 }
 
-struct Version {
-    id: String,
-    folder: PathBuf,
-    stamp: u128,
-}
-
-impl Version {
-    fn files(&self) -> Result<ActiveFiles> {
-        Ok([
-            read_optional(&self.folder.join("config.toml"))?,
-            read_optional(&self.folder.join("auth.json"))?,
-        ])
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
+    repo: ProfileRepository,
 }
 
 impl Store {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        let repo = ProfileRepository::new(ProfileSpec {
+            backups_dir: root.join("backups"),
+            lock_file_name: ".codex-switch.lock".into(),
+            files: vec![
+                ManagedFile::required(root.join("config.toml"), "config.toml"),
+                ManagedFile::optional(root.join("auth.json"), "auth.json"),
+            ],
+        });
+        Self { root, repo }
     }
     pub fn root(&self) -> &Path {
         &self.root
     }
     fn backups(&self) -> PathBuf {
-        self.root.join("backups")
+        self.repo.backups_dir().to_path_buf()
     }
 
     /// Theme and media state belongs to the application directory beside the
@@ -120,132 +113,17 @@ impl Store {
     }
 
     pub fn profile_directory(&self, name: &str) -> Result<PathBuf> {
-        validate_name(name)?;
-        let path = self.backups().join(name);
-        let metadata = fs::symlink_metadata(&path).context(crate::tr!(
-            "store.the_profile_directory_no_longer_exists_refresh_the_list"
-        ))?;
-        if !metadata.is_dir() || metadata.is_symlink() {
-            bail!(crate::tr!(
-                "store.invalid_profile_directory_refresh_the_list"
-            ));
-        }
-        Ok(path)
+        self.repo.profile_directory(name)
     }
 
     pub fn version_directory(&self, name: &str, id: &str) -> Result<PathBuf> {
-        anyhow::ensure!(
-            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()),
-            crate::tr!("store.invalid_backup_version_id")
-        );
-        let folder = self.profile_directory(name)?;
-        let path = folder.join(id);
-        let metadata = fs::symlink_metadata(&path).context(crate::tr!(
-            "store.the_backup_version_no_longer_exists_refresh_and_try"
-        ))?;
-        anyhow::ensure!(
-            metadata.is_dir() && !metadata.is_symlink(),
-            crate::tr!("store.invalid_backup_version_directory")
-        );
-        let parent = fs::canonicalize(&folder)
-            .context(crate::tr!("store.could_not_verify_the_profile_directory"))?;
-        let resolved = fs::canonicalize(&path)
-            .context(crate::tr!("store.could_not_verify_the_version_directory"))?;
-        anyhow::ensure!(
-            resolved.parent() == Some(parent.as_path()),
-            crate::tr!("store.the_backup_version_directory_is_outside_the_expected_location")
-        );
-        Ok(path)
-    }
-
-    fn groups(&self) -> Result<BTreeMap<String, Vec<Version>>> {
-        let mut groups = BTreeMap::new();
-        let entries = match fs::read_dir(self.backups()) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(groups),
-            Err(error) => {
-                return Err(error).context(crate::tr!("store.could_not_read_the_backup_directory"));
-            }
-        };
-        for entry in entries {
-            let entry = entry.context(crate::tr!("store.could_not_read_the_profile_directory"))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !entry.file_type()?.is_dir()
-                || name.starts_with('.')
-                || validate_name(&name).is_err()
-            {
-                continue;
-            }
-            let mut versions = Vec::new();
-            for version in fs::read_dir(entry.path()).context(crate::tr!(
-                "store.could_not_read_the_profile_s_backup_versions"
-            ))? {
-                let version = version?;
-                let id = version.file_name().to_string_lossy().into_owned();
-                if !version.file_type()?.is_dir()
-                    || id.is_empty()
-                    || !id.bytes().all(|b| b.is_ascii_digit())
-                {
-                    continue;
-                }
-                if let Ok(stamp) = id.parse::<u128>() {
-                    versions.push(Version {
-                        id,
-                        folder: version.path(),
-                        stamp,
-                    });
-                }
-            }
-            versions.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
-            groups.insert(name, versions);
-        }
-        Ok(groups)
-    }
-
-    // Only one folder owns the active configuration. Identical copies elsewhere
-    // never acquire a second active marker; content matching is only a fallback.
-    fn current_group(
-        &self,
-        groups: &BTreeMap<String, Vec<Version>>,
-        files: &ActiveFiles,
-    ) -> Result<Option<String>> {
-        if files.iter().all(Option::is_none) {
-            return Ok(None);
-        }
-        if self
-            .read_state()?
-            .as_ref()
-            .is_some_and(|s| s["profile"].as_str() == Some(""))
-        {
-            return Ok(None);
-        }
-        if let Some(name) = self
-            .read_state()?
-            .as_ref()
-            .and_then(|value| value["profile"].as_str())
-            && groups.contains_key(name)
-        {
-            return Ok(Some(name.into()));
-        }
-        let mut matches = Vec::new();
-        if files.iter().all(Option::is_some) {
-            for (name, versions) in groups {
-                if let Some(version) = versions
-                    .iter()
-                    .find(|version| version.files().is_ok_and(|saved| &saved == files))
-                {
-                    matches.push((version.stamp, name));
-                }
-            }
-        }
-        matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-        Ok(matches.first().map(|(_, name)| (*name).clone()))
+        self.repo.version_directory(name, id)
     }
 
     pub fn load(&self) -> Result<Snapshot> {
-        let files = self.active_files()?;
-        let groups = self.groups()?;
-        let active_group = self.current_group(&groups, &files)?;
+        let files = self.repo.active_files()?;
+        let groups = self.repo.groups()?;
+        let active_group = self.repo.current_group(&groups, &files)?;
         let mut snapshot = Snapshot {
             settings: self.settings()?,
             has_config: files[0].is_some(),
@@ -273,11 +151,12 @@ impl Store {
                 crate::tr!("store.the_current_auth_json_is_invalid_its_original_contents").into(),
             );
         }
+        let recorded = self.repo.read_state()?;
         for (name, versions) in &groups {
             let latest = versions.first();
             let saved = latest
-                .map(Version::files)
-                .unwrap_or_else(|| Ok([None, None]));
+                .map(|version| self.repo.version_files(version))
+                .unwrap_or_else(|| Ok(vec![None, None]));
             let summary = saved
                 .as_ref()
                 .ok()
@@ -290,25 +169,24 @@ impl Store {
                     Some(crate::tr!("store.missing_config_toml").into())
                 }
                 Ok(_) if summary.is_none() => Some(crate::tr!("store.invalid_config_toml").into()),
-                Ok(pair) if pair[1].is_none() => Some(crate::tr!("store.missing_auth_json").into()),
-                Ok(pair) if !valid_auth(pair[1].as_ref().unwrap()) => {
+                Ok(pair) if pair[1].as_deref().is_some_and(|bytes| !valid_auth(bytes)) => {
                     Some(crate::tr!("store.invalid_auth_json").into())
                 }
                 _ => None,
             };
             let is_current = active_group.as_ref() == Some(name);
-            let recorded = self.read_state()?;
             let current_version = if is_current {
                 let recorded_id = recorded.as_ref().and_then(|s| s["version"].as_str());
                 versions
                     .iter()
                     .find(|v| {
-                        Some(v.id.as_str()) == recorded_id && v.files().is_ok_and(|f| f == files)
+                        Some(v.id.as_str()) == recorded_id
+                            && self.repo.version_files(v).is_ok_and(|f| f == files)
                     })
                     .or_else(|| {
                         versions
                             .iter()
-                            .find(|v| v.files().is_ok_and(|f| f == files))
+                            .find(|v| self.repo.version_files(v).is_ok_and(|f| f == files))
                     })
             } else {
                 None
@@ -316,7 +194,7 @@ impl Store {
             let history = versions
                 .iter()
                 .map(|version| {
-                    let saved = version.files();
+                    let saved = self.repo.version_files(version);
                     let summary = saved
                         .as_ref()
                         .ok()
@@ -324,13 +202,13 @@ impl Store {
                         .and_then(|bytes| summarize(bytes).ok());
                     let problem = match &saved {
                         Err(_) => Some(crate::tr!("store.could_not_read_backup_files").into()),
-                        Ok(f) if f[0].is_none() || f[1].is_none() => {
+                        Ok(f) if f[0].is_none() => {
                             Some(crate::tr!("store.incomplete_backup_files").into())
                         }
                         Ok(_) if summary.is_none() => {
                             Some(crate::tr!("store.invalid_config_toml").into())
                         }
-                        Ok(f) if !valid_auth(f[1].as_ref().unwrap()) => {
+                        Ok(f) if f[1].as_deref().is_some_and(|bytes| !valid_auth(bytes)) => {
                             Some(crate::tr!("store.invalid_auth_json").into())
                         }
                         _ => None,
@@ -389,7 +267,7 @@ impl Store {
                 crate::tr!("store.invalid_toml_check_the_content_near_line_column"; line = line, column = column)
             );
         }
-        let _lock = self.lock()?;
+        let _lock = self.repo.lock()?;
         let path = self.root.join("config.toml");
         anyhow::ensure!(
             read_optional(&path)?.as_deref() == Some(original.as_bytes()),
@@ -408,44 +286,15 @@ impl Store {
 
     pub fn create_profile(&self, name: &str) -> Result<String> {
         let name = name.trim();
-        validate_name(name)?;
-        let _lock = self.lock()?;
-        let files = self.active_files()?;
-        ensure_backup_files(&files)?;
-        let folder = self.backups().join(name);
-        fs::create_dir(&folder).context(crate::tr!(
-            "store.could_not_create_the_profile_directory_the_name_may"
-        ))?;
-        self.save_current(name, &files)
+        let limit = self.settings()?.max_versions;
+        let files = self.repo.create_profile(name, limit)?;
+        Ok(backup_saved_message(name, &files))
     }
 
     pub fn backup(&self, name: &str) -> Result<String> {
-        let _lock = self.lock()?;
-        self.profile_directory(name)?;
-        let files = self.active_files()?;
-        ensure_backup_files(&files)?;
-        self.save_current(name, &files)
-    }
-
-    fn save_current(&self, name: &str, files: &ActiveFiles) -> Result<String> {
-        let version = self.save_version(name, files)?;
-        if self.active_files()? != *files {
-            bail!(crate::tr!(
-                "store.the_backup_was_saved_but_the_current_files_also"
-            ));
-        }
-        self.write_state(name, &version).context(crate::tr!(
-            "store.the_backup_was_saved_but_the_current_profile_record"
-        ))?;
-        Ok(
-            crate::tr!("store.saved_to"; name = name, arg0 = if files[0].is_none() {
-                crate::tr!("store.authentication_file_only")
-            } else if files[1].is_none() {
-                crate::tr!("store.authentication_file_missing")
-            } else {
-                ""
-            }),
-        )
+        let limit = self.settings()?.max_versions;
+        let files = self.repo.backup(name, limit)?;
+        Ok(backup_saved_message(name, &files))
     }
 
     pub fn switch(&self, name: &str) -> Result<String> {
@@ -457,86 +306,32 @@ impl Store {
     }
 
     fn switch_to(&self, name: &str, version: Option<&str>) -> Result<String> {
-        let _lock = self.lock()?;
-        self.profile_directory(name)?;
-        let groups = self.groups()?;
-        let selected = groups
-            .get(name)
-            .and_then(|versions| match version {
-                Some(id) => versions.iter().find(|v| v.id == id),
-                None => versions.first(),
-            })
-            .context(crate::tr!(
-                "store.the_backup_version_no_longer_exists_refresh_and_try"
+        let limit = self.settings()?.max_versions;
+        match self.repo.switch_to(name, version, limit, |target| {
+            let config = target[0].as_ref().context(crate::tr!(
+                "store.the_selected_backup_has_no_config_toml_the_profile"
             ))?;
-        let target = selected.files()?;
-        let config = target[0].as_ref().context(crate::tr!(
-            "store.the_selected_backup_has_no_config_toml_the_profile"
-        ))?;
-        let auth = target[1].as_ref().context(crate::tr!(
-            "store.the_selected_backup_has_no_auth_json_the_profile"
-        ))?;
-        summarize(config).map_err(|_| {
-            anyhow::anyhow!(crate::tr!(
-                "store.the_selected_backup_s_config_toml_is_invalid_the"
-            ))
-        })?;
-        if !valid_auth(auth) {
-            bail!(crate::tr!(
-                "store.the_selected_backup_s_auth_json_is_invalid_the"
-            ));
-        }
-        let old = self.active_files()?;
-        // Switching between identical copies still changes the owning folder.
-        if old == target {
-            self.write_state(name, &selected.id)?;
-            return Ok(
-                crate::tr!("store.the_current_configuration_is_now_assigned_to"; name = name),
-            );
-        }
-        let current_group = self.current_group(&groups, &old)?;
-        let auto_backup = if old.iter().any(Option::is_some) {
-            let mut previous = current_group
-                .unwrap_or_else(|| crate::tr!("store.automatic_backup_before_switching").into());
-            if previous == name {
-                previous = if name == crate::tr!("store.automatic_backup_before_switching") {
-                    crate::tr!("store.recovery_backup_before_switching")
-                } else {
-                    crate::tr!("store.automatic_backup_before_switching")
-                }
-                .into();
+            summarize(config).map_err(|_| {
+                anyhow::anyhow!(crate::tr!(
+                    "store.the_selected_backup_s_config_toml_is_invalid_the"
+                ))
+            })?;
+            if let Some(auth) = &target[1]
+                && !valid_auth(auth)
+            {
+                bail!(crate::tr!(
+                    "store.the_selected_backup_s_auth_json_is_invalid_the"
+                ));
             }
-            let folder = self.backups().join(&previous);
-            if !folder.try_exists()? {
-                fs::create_dir(&folder).context(crate::tr!(
-                    "store.could_not_create_the_automatic_backup_directory"
-                ))?;
+            Ok(())
+        })? {
+            SwitchOutcome::Reassigned => {
+                Ok(crate::tr!("store.the_current_configuration_is_now_assigned_to"; name = name))
             }
-            let version = self.save_version(&previous, &old)?;
-            Some(format!("{previous}/{version}"))
-        } else {
-            None
-        };
-        if self.active_files()? != old {
-            bail!(crate::tr!(
-                "store.the_current_configuration_changed_before_switching_refresh_and_try"
-            ));
-        }
-        let changes = vec![
-            (self.root.join("config.toml"), config.clone()),
-            (self.root.join("auth.json"), auth.clone()),
-            (
-                self.backups().join("current.json"),
-                self.state_bytes(name, &selected.id)?,
+            SwitchOutcome::Switched(selected) => Ok(
+                crate::tr!("store.switched_to_reopen_chatgpt_or_start_a_new_conversation"; name = name, arg0 = display_time(selected.stamp)),
             ),
-        ];
-        replace_all(changes, |_| Ok(())).with_context(|| match &auto_backup {
-            Some(path) => crate::tr!("store.switch_failed_the_previous_files_are_kept_in_backups"; path = path),
-            None => crate::tr!("store.switch_failed").into(),
-        })?;
-        Ok(
-            crate::tr!("store.switched_to_reopen_chatgpt_or_start_a_new_conversation"; name = name, arg0 = display_time(selected.stamp)),
-        )
+        }
     }
 
     fn settings_path(&self) -> PathBuf {
@@ -551,7 +346,7 @@ impl Store {
         &self,
         detected: crate::app::i18n::Language,
     ) -> Result<crate::app::i18n::Language> {
-        let _lock = self.lock()?;
+        let _lock = self.repo.lock()?;
         settings_persistence::initialize_language(&self.settings_path(), detected)
     }
 
@@ -576,7 +371,7 @@ impl Store {
     }
 
     pub(crate) fn save_startup_page(&self, page: StartupPage) -> Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.repo.lock()?;
         settings_persistence::save_startup_page(&self.settings_path(), page)
     }
 
@@ -587,214 +382,33 @@ impl Store {
         );
         crate::codex::desktop::validate_paths(&settings.app_paths())?;
         crate::media_library::wallpaper_app::validate_path(&settings.wallpaper_engine_app_path)?;
-        let _lock = self.lock()?;
+        let _lock = self.repo.lock()?;
         settings_persistence::save(&self.settings_path(), self.root(), settings)?;
-        for name in self.groups()?.keys() {
-            self.prune_versions(name, settings.max_versions)
-                .context(crate::tr!(
-                    "store.settings_were_saved_but_old_versions_could_not_be"
-                ))?;
-        }
+        self.repo.prune_all_versions_locked(settings.max_versions)?;
         Ok(crate::tr!("store.settings_saved").to_string())
     }
 
     pub fn delete_version(&self, name: &str, id: &str) -> Result<String> {
-        let _lock = self.lock()?;
-        let parent = self.profile_directory(name)?;
-        let groups = self.groups()?;
-        let version = groups
-            .get(name)
-            .and_then(|versions| versions.iter().find(|v| v.id == id))
-            .context(crate::tr!(
-                "store.the_backup_version_no_longer_exists_refresh_and_try"
-            ))?;
-        remove_managed_directory(&version.folder, &parent)?;
-        // The active files remain in place, even when their saved copy is deleted.
+        let version = self.repo.delete_version(name, id)?;
         Ok(
             crate::tr!("store.deleted_the_version_of_the_current_configuration_files_were"; name = name, arg0 = display_time(version.stamp)),
         )
     }
 
     pub fn delete_profiles(&self, names: &[String]) -> Result<String> {
-        let _lock = self.lock()?;
-        anyhow::ensure!(
-            !names.is_empty(),
-            crate::tr!("store.select_the_backup_directories_to_delete")
-        );
-        let names: std::collections::BTreeSet<_> = names.iter().collect();
-        // Resolve all targets before beginning a batch; each removal also checks
-        // the managed root and rejects links in remove_managed_directory.
-        for name in &names {
-            self.profile_directory(name)?;
-        }
-        let mut deleted = 0;
-        let mut failures = Vec::new();
-        for name in names {
-            match self.delete_profile_locked(name) {
-                Ok(()) => deleted += 1,
-                Err(error) => failures.push(format!("{name}：{error:#}")),
-            }
-        }
-        if !failures.is_empty() {
-            bail!(
-                crate::tr!("store.deleted_directories_these_could_not_be_deleted_refresh_and"; deleted = deleted, arg0 = failures.join("；"))
-            );
-        }
+        let deleted = self.repo.delete_profiles(names)?;
         Ok(
             crate::tr!("store.deleted_backup_directories_and_all_their_versions_the_current"; deleted = deleted),
         )
     }
-
-    fn delete_profile_locked(&self, name: &str) -> Result<()> {
-        let folder = self.profile_directory(name)?;
-        remove_managed_directory(&folder, &self.backups())?;
-        if self
-            .read_state()?
-            .as_ref()
-            .and_then(|s| s["profile"].as_str())
-            == Some(name)
-        {
-            // An explicit unassigned state prevents identical copies from taking ownership.
-            self.write_state("", "").context(crate::tr!(
-                "store.the_backup_directory_was_deleted_but_its_current_profile"
-            ))?;
-        }
-        Ok(())
-    }
-
-    fn prune_versions(&self, name: &str, limit: usize) -> Result<()> {
-        let folder = self.profile_directory(name)?;
-        if let Some(versions) = self.groups()?.get(name) {
-            for version in versions.iter().skip(limit) {
-                remove_managed_directory(&version.folder, &folder)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn state_bytes(&self, name: &str, version: &str) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec_pretty(&json!({
-            "schemaVersion": 2, "profile": name, "version": version,
-            "updatedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        }))?)
-    }
-
-    fn write_state(&self, name: &str, version: &str) -> Result<()> {
-        replace_all(
-            vec![(
-                self.backups().join("current.json"),
-                self.state_bytes(name, version)?,
-            )],
-            |_| Ok(()),
-        )
-    }
-
-    fn read_state(&self) -> Result<Option<Value>> {
-        Ok(read_optional(&self.backups().join("current.json"))?
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok()))
-    }
-
-    fn active_files(&self) -> Result<ActiveFiles> {
-        Ok([
-            read_optional(&self.root.join("config.toml"))?,
-            read_optional(&self.root.join("auth.json"))?,
-        ])
-    }
-
-    fn lock(&self) -> Result<File> {
-        fs::create_dir_all(self.backups())
-            .context(crate::tr!("store.could_not_create_the_backup_directory"))?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.backups().join(".codex-switch.lock"))
-            .context(crate::tr!("store.could_not_create_the_operation_lock"))?;
-        file.try_lock().context(crate::tr!(
-            "store.another_configuration_operation_is_in_progress_try_again_later"
-        ))?;
-        Ok(file)
-    }
-
-    fn save_version(&self, name: &str, files: &ActiveFiles) -> Result<String> {
-        ensure_backup_files(files)?;
-        let limit = self.settings()?.max_versions;
-        let folder = self.profile_directory(name)?;
-        let pending = tempfile::Builder::new()
-            .prefix(".pending-")
-            .tempdir_in(&folder)
-            .context(crate::tr!("store.could_not_prepare_the_backup_directory"))?;
-        for (filename, bytes) in [("config.toml", &files[0]), ("auth.json", &files[1])] {
-            if let Some(bytes) = bytes {
-                let path = pending.path().join(filename);
-                stage(&path, bytes)?
-                    .persist_noclobber(&path)
-                    .map_err(|error| error.error)
-                    .context(crate::tr!("store.could_not_save_backup_files"))?;
-            }
-        }
-        let newest = self
-            .groups()?
-            .get(name)
-            .and_then(|v| v.first())
-            .map_or(0, |v| v.stamp);
-        let mut stamp = millis(SystemTime::now()).max(newest.saturating_add(1));
-        loop {
-            let version = stamp.to_string();
-            let path = folder.join(&version);
-            if path.try_exists()? {
-                stamp += 1;
-                continue;
-            }
-            fs::rename(pending.path(), &path)
-                .context(crate::tr!("store.could_not_finalize_the_backup_version"))?;
-            self.prune_versions(name, limit).context(crate::tr!(
-                "store.the_backup_was_saved_but_old_versions_could_not"
-            ))?;
-            return Ok(version);
-        }
-    }
 }
 
-// Only remove a real, direct child of the expected managed directory. In
-// particular, never recurse into a junction or symbolic link outside backups.
-fn remove_managed_directory(path: &Path, parent: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)
-        .context(crate::tr!("store.the_backup_directory_no_longer_exists"))?;
-    anyhow::ensure!(
-        metadata.is_dir() && !metadata.is_symlink(),
-        crate::tr!("store.refusing_to_delete_a_link_or_invalid_directory")
-    );
-    let resolved_parent = fs::canonicalize(parent).context(crate::tr!(
-        "store.could_not_verify_the_backup_root_directory"
-    ))?;
-    let resolved = fs::canonicalize(path).context(crate::tr!(
-        "store.could_not_verify_the_backup_directory_to_delete"
-    ))?;
-    anyhow::ensure!(
-        resolved.parent() == Some(resolved_parent.as_path()),
-        crate::tr!("store.the_backup_directory_is_outside_the_expected_location_deletion")
-    );
-    fs::remove_dir_all(path).context(crate::tr!(
-        "store.could_not_delete_the_backup_check_directory_permissions"
-    ))
-}
-
-fn ensure_backup_files(files: &ActiveFiles) -> Result<()> {
-    if files.iter().all(Option::is_none) {
-        bail!(crate::tr!("store.no_config_toml_or_auth_json_was_found_to"));
-    }
-    Ok(())
-}
-
-fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.starts_with('.') || name != sanitize_name(name) {
-        bail!(crate::tr!(
-            "store.enter_a_name_of_up_to_80_characters_paths"
-        ));
-    }
-    Ok(())
+fn backup_saved_message(name: &str, files: &[Option<Vec<u8>>]) -> String {
+    crate::tr!("store.saved_to"; name = name, arg0 = if files[0].is_none() {
+        crate::tr!("store.authentication_file_only")
+    } else {
+        ""
+    })
 }
 
 fn summarize(bytes: &[u8]) -> Result<Summary> {
@@ -821,58 +435,10 @@ fn valid_auth(bytes: &[u8]) -> bool {
     serde_json::from_slice::<Value>(bytes).is_ok_and(|value| value.is_object())
 }
 
-fn sanitize_name(input: &str) -> String {
-    let replaced: String = input
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut name = replaced
-        .trim_end_matches(['.', ' '])
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if name.is_empty() {
-        name = "default".into();
-    }
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-    {
-        name.insert(stem.len(), '_');
-    }
-    name.chars().take(80).collect()
-}
-
-fn millis(time: SystemTime) -> u128 {
-    time.duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
-
-fn display_time(ms: u128) -> String {
-    i64::try_from(ms)
-        .ok()
-        .and_then(DateTime::from_timestamp_millis)
-        .map(|date| {
-            date.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S")
-                .to_string()
-        })
-        .unwrap_or_else(|| crate::tr!("store.unknown_time").into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::Duration;
 
     fn fixture() -> (tempfile::TempDir, Store) {
@@ -896,7 +462,7 @@ mod tests {
         assert_eq!(snapshot.profiles.len(), 1);
         assert_eq!(snapshot.profiles[0].version_count, 2);
         assert_eq!(snapshot.profiles[0].key, "工作");
-        let versions = store.groups().unwrap();
+        let versions = store.repo.groups().unwrap();
         for version in &versions["工作"] {
             assert!(version.folder.join("config.toml").is_file());
             assert!(version.folder.join("auth.json").is_file());
@@ -939,12 +505,15 @@ mod tests {
         )
         .unwrap();
         store.create_profile("工作").unwrap();
-        let before = store.active_files().unwrap();
+        let before = store.repo.active_files().unwrap();
         store.switch("官方").unwrap();
         assert_eq!(store.load().unwrap().current.model, "original");
-        let groups = store.groups().unwrap();
+        let groups = store.repo.groups().unwrap();
         assert_eq!(groups["工作"].len(), 2);
-        assert_eq!(groups["工作"][0].files().unwrap(), before);
+        assert_eq!(
+            store.repo.version_files(&groups["工作"][0]).unwrap(),
+            before
+        );
         fs::write(store.root.join("config.toml"), "model = 'modified'\n").unwrap();
         assert!(
             store
@@ -960,6 +529,7 @@ mod tests {
         assert_eq!(store.load().unwrap().current.model, "original");
         assert!(
             store
+                .repo
                 .groups()
                 .unwrap()
                 .contains_key(crate::tr!("store.automatic_backup_before_switching"))
@@ -967,18 +537,60 @@ mod tests {
     }
 
     #[test]
+    fn config_only_profile_without_auth_json_can_be_backed_up_and_switched_cleanly() {
+        let (_directory, store) = fixture();
+        store.create_profile("含认证").unwrap();
+
+        fs::remove_file(store.root.join("auth.json")).unwrap();
+        fs::write(store.root.join("config.toml"), "model = 'no-auth'\n").unwrap();
+        let saved = store.create_profile("仅配置").unwrap();
+        assert!(!saved.contains(crate::tr!("store.authentication_file_missing")));
+        let snapshot = store.load().unwrap();
+        let config_only = snapshot
+            .profiles
+            .iter()
+            .find(|p| p.name == "仅配置")
+            .unwrap();
+        assert!(config_only.problem.is_none());
+        assert!(config_only.versions[0].problem.is_none());
+        assert!(config_only.is_current);
+        assert!(!config_only.is_dirty);
+
+        // Switching to a profile with auth.json restores auth.json.
+        store.switch("含认证").unwrap();
+        assert!(store.root.join("auth.json").is_file());
+        assert_eq!(store.load().unwrap().current.model, "original");
+
+        // Switching back to the config-only profile removes stale auth.json cleanly.
+        store.switch("仅配置").unwrap();
+        assert!(!store.root.join("auth.json").exists());
+        let snapshot = store.load().unwrap();
+        assert_eq!(snapshot.current.model, "no-auth");
+        assert!(!snapshot.has_auth);
+        let config_only = snapshot
+            .profiles
+            .iter()
+            .find(|p| p.name == "仅配置")
+            .unwrap();
+        assert!(config_only.is_current);
+        assert!(!config_only.is_dirty);
+        assert!(config_only.problem.is_none());
+    }
+
+    #[test]
     fn invalid_latest_version_does_not_change_current_files_or_expose_content() {
         let (_directory, store) = fixture();
         store.create_profile("损坏").unwrap();
-        let original = store.active_files().unwrap();
-        let groups = store.groups().unwrap();
+        let original = store.repo.active_files().unwrap();
+        let groups = store.repo.groups().unwrap();
         let folder = &groups["损坏"][0].folder;
-        fs::remove_file(folder.join("auth.json")).unwrap();
+        fs::remove_file(folder.join("config.toml")).unwrap();
         assert!(store.switch("损坏").is_err());
-        assert_eq!(store.active_files().unwrap(), original);
+        assert_eq!(store.repo.active_files().unwrap(), original);
+        fs::write(folder.join("config.toml"), "model = 'ok'\n").unwrap();
         fs::write(folder.join("auth.json"), "private invalid json").unwrap();
         assert!(!format!("{:#}", store.switch("损坏").unwrap_err()).contains("private"));
-        assert_eq!(store.active_files().unwrap(), original);
+        assert_eq!(store.repo.active_files().unwrap(), original);
         assert!(store.load().unwrap().profiles[0].problem.is_some());
     }
 
@@ -990,7 +602,7 @@ mod tests {
         assert!(store.create_profile(" ").is_err());
         store.create_profile("官方").unwrap();
         assert!(store.create_profile("官方").is_err());
-        assert_eq!(store.groups().unwrap()["官方"].len(), 1);
+        assert_eq!(store.repo.groups().unwrap()["官方"].len(), 1);
         assert!(store.backup("不存在").is_err());
     }
 
@@ -1017,7 +629,7 @@ mod tests {
     fn failed_second_or_state_write_rolls_back_previous_replacements() {
         for failure_ix in [1, 2] {
             let (_directory, store) = fixture();
-            let before = store.active_files().unwrap();
+            let before = store.repo.active_files().unwrap();
             let state = store.root.join("current.json");
             let result = replace_all(
                 vec![
@@ -1040,7 +652,7 @@ mod tests {
                 },
             );
             assert!(result.is_err());
-            assert_eq!(store.active_files().unwrap(), before);
+            assert_eq!(store.repo.active_files().unwrap(), before);
             assert!(!state.exists());
         }
     }
@@ -1049,7 +661,7 @@ mod tests {
     fn operation_lock_prevents_concurrent_writes() {
         let (_directory, store) = fixture();
         store.create_profile("工作").unwrap();
-        let lock = store.lock().unwrap();
+        let lock = store.repo.lock().unwrap();
         assert!(store.backup("工作").is_err());
         drop(lock);
         assert!(store.backup("工作").is_ok());

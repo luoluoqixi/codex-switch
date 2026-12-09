@@ -7,10 +7,10 @@
 | 目录 | 职责 |
 | --- | --- |
 | `src/app/` | 启动后的窗口与托盘（`shell.rs`）、工作区协调（`workspace.rs`）、独立应用设置窗口（`settings_window.rs` 与 `settings_window/`）、外观、语言、更新、日志和单实例。窗口布局与状态归 `app/window/`。 |
-| `src/codex/` | 现有配置与主题界面、账号配置备份存储（`profile_store.rs`）、ChatGPT 应用控制（`desktop/`）。DreamSkin、Codex 目标识别、主题应用与当前壁纸运行时暂归 `codex/themes`。 |
+| `src/codex/` | 现有配置与主题界面、Codex 配置薄适配层（`profile_store.rs`，声明 `config.toml` 必填、`auth.json` 可选）、ChatGPT 应用控制（`desktop/`）。DreamSkin、Codex 目标识别、主题应用与当前壁纸运行时暂归 `codex/themes`。 |
 | `src/antigravity/` | 独立页面实体（`AntigravityPanel`）。安装发现、启动／退出、共享 CDP 会话协调、汉化与主题适配由此模块逐步接入。 |
 | `src/media_library.rs` 与 `src/media_library/` | 素材资产层（只管发现、管理与预览，不负责注入目标）：图片／视频／Wallpaper Engine 扫描、导入、排序、页签、预览、缩略图、壁纸画质预设（`quality.rs`），以及主题包目录（`theme_catalog.rs`）、清单与 ZIP 导入（`theme_package.rs`）、列表行和网格卡片（`theme_items.rs`）。 |
-| `src/persistence/` | 纯存储底座，不反向依赖任何目标模块：应用数据路径（`paths.rs`）、文件原子替换（`files.rs`）、JSON 状态文件（`state_file.rs`）和应用级设置持久化（`settings.rs`，继续沿用现有 `settings.json` 磁盘路径与格式）。 |
+| `src/persistence/` | 纯存储底座，不反向依赖任何目标模块：应用数据路径（`paths.rs`）、支持写入与删除回滚的原子文件操作（`files.rs`）、通用命名配置备份与切换引擎（`profiles.rs`，支持按目标声明必填／可选文件列表）、JSON 状态文件（`state_file.rs`）和应用级设置持久化（`settings.rs`，继续沿用现有 `settings.json` 磁盘路径与格式）。 |
 | `src/platform/` | 系统命令、原生模态窗口和提示；后续补充跨平台端口进程归属校验与进程退出原语。 |
 
 独立设置窗口已归属 `app/settings_window/`，后续接入 Antigravity 设置项时只需在对应页签追加配置段与校验。
@@ -34,7 +34,7 @@ Codex 和 Antigravity 可以组合一套 Agent 主题页。四库共享素材来
 
 工作区使用 `Target` 枚举显式组合内置目标。只在真正出现两个调用方时提炼小接口，避免过早抽象：
 
-1. **Phase 1（已完成）**：将 `WallpaperPerformance` 迁入 `media_library::quality`，拆分 `persistence::settings` 与 `codex::profile_store` 消除下层反向依赖，将 `AntigravityPanel` 升为 GPUI 实体，让 `Workspace` 接管 `AppShell` 的跨目标忙碌拦截、退出与错误路由，并将设置窗口从 `codex/view` 独立迁至 `app/settings_window`。
+1. **Phase 1（已完成）**：将 `WallpaperPerformance` 迁入 `media_library::quality`，拆分 `persistence::settings`、通用配置备份切换引擎 `persistence::profiles`（支持必填／可选文件列表，Codex 的 `auth.json` 调整为可选）与 `codex::profile_store`，消除下层反向依赖；将 `AntigravityPanel` 升为 GPUI 实体，由 `Workspace` 统一协调跨目标忙碌拦截、退出与错误路由；将设置窗口独立迁至 `app/settings_window`；并将托盘右键菜单中的 Codex 专属项收拢至 `Codex` 子菜单。
 2. **Phase 2（Antigravity 应用控制与底座）**：补齐跨平台端口进程归属校验（Windows + macOS）与通用 CDP 传输层，在 `antigravity/` 落地安装发现、运行状态、保留原用户数据目录的调试启动／退出／重启，以及 Antigravity 页面顶部控制栏。
 3. **Phase 3（Antigravity 动态汉化闭环）**：在 `antigravity/` 建立单一 CDP 会话协调器，挂载内嵌的 `Antigravity-Hans` 翻译资源（含桥接菜单裁剪、导航重注入、关闭逐窗口恢复与生命周期测试）。
 4. **Phase 4（Antigravity 主题验证与主题页复用）**：先实测 Antigravity 的主题注入能力边界，再将共享素材库上提为应用级实体、拆开 `MediaEntry` 能力判断与目标专属样式，并依据两个真实调用方抽出共享四库浏览容器与小型主题后端 trait（按需上提 `web_wallpaper` / `video_transfer`）。

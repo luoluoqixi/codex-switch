@@ -1329,13 +1329,17 @@ impl Switcher {
             .min_h_0()
             .child(
                 div()
-                    .id("media-toolbar")
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
                     .h_auto()
                     .max_h(relative(0.46))
                     .overflow_y_scrollbar()
+                    // Set the id on `Scrollable` (after `overflow_y_scrollbar()`),
+                    // matching `render_theme_panel`, so `Scrollable`'s default
+                    // `Location::caller()` id does not reset `media-modes` TabBar
+                    // animation state when switching to or from Themes.
+                    .id("theme-toolbar")
                     .child(self.render_library_header(cx))
                     .child(
                         div()

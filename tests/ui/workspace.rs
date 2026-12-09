@@ -130,6 +130,8 @@ fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContex
     cx.simulate_window_resize(handle, window_state::minimum_size());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        let media_header_path = window.find("locate-active-theme").path().to_vec();
+        let media_tab_path = window.find_by_label(MediaMode::Images.label()).path().to_vec();
         assert!(window.find("media-drop-target").bounds().size.height >= px(40.));
         assert!(window.find_by_label("Video wallpaper").visible());
         workspace.read(cx).codex().clone().update(cx, |codex, cx| {
@@ -138,6 +140,16 @@ fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContex
             cx.notify();
         });
         window.render_frame(cx);
+        assert_eq!(
+            window.find("locate-active-theme").path(),
+            media_header_path.as_slice(),
+            "library header must keep the exact same ElementId ancestry across modes"
+        );
+        assert_eq!(
+            window.find_by_label(MediaMode::Images.label()).path(),
+            media_tab_path.as_slice(),
+            "TabBar must keep the exact same ElementId ancestry across modes to preserve transition animations"
+        );
         assert!(window.find("theme-drop-target").bounds().size.height >= px(40.));
         window.click("theme-layout-list", cx);
         assert_eq!(window.find("switch-theme").disabled(), Some(true));

@@ -746,8 +746,12 @@ impl Switcher {
             usize::from(self.theme_ui.view.size(layout)),
         );
         div().id("themes-panel").flex().flex_col().flex_1().min_w_0().min_h_0()
-            .child(div().id("theme-toolbar").flex().flex_col().flex_shrink_0()
-                .h_auto().max_h(relative(0.46)).overflow_y_scrollbar()
+            // Set the id on `Scrollable` (after `overflow_y_scrollbar()`), not
+            // just the inner `div`, so `Scrollable`'s default `Location::caller()`
+            // id does not split `TabBar("media-modes")`'s element path between
+            // `render_theme_panel` and `render_media_panel`.
+            .child(div().flex().flex_col().flex_shrink_0()
+                .h_auto().max_h(relative(0.46)).overflow_y_scrollbar().id("theme-toolbar")
                 .child(self.render_library_header(cx))
                 .child(div().flex().items_center().flex_shrink_0().flex_wrap().gap_2().px_3().py_2()
                     .child(div().font_semibold().flex_1().child(crate::tr!("theme_panel.themes"; count = count)))
