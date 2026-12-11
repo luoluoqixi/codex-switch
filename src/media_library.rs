@@ -599,13 +599,12 @@ impl MediaLibrary {
                 snapshot.videos = entries;
             }
         }
-        let defaults: Vec<_> = library_paths(&steam)
-            .iter()
-            .map(|root| workshop_directory(root))
-            .filter(|root| root.is_dir())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let defaults = unique_paths(
+            library_paths(&steam)
+                .iter()
+                .map(|root| workshop_directory(root))
+                .filter(|root| root.is_dir()),
+        );
         snapshot
             .default_sources
             .insert(MediaMode::WallpaperEngine.key().into(), defaults);
@@ -653,6 +652,14 @@ fn path_key(path: &Path) -> String {
     } else {
         path
     }
+}
+
+fn unique_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path_key(path)))
+        .collect()
 }
 // Image preferences are keyed only by the absolute path, never by metadata or contents.
 pub(crate) fn framing_key(path: &Path) -> String {
@@ -819,7 +826,7 @@ fn steam_paths() -> Vec<PathBuf> {
             }));
         }
     }
-    paths
+    unique_paths(paths)
 }
 fn default_wallpaper_libraries() -> Vec<PathBuf> {
     #[allow(unused_mut)]
@@ -828,7 +835,7 @@ fn default_wallpaper_libraries() -> Vec<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         paths.insert(0, wallpaper_machine_library(Path::new(&home)));
     }
-    paths
+    unique_paths(paths)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -854,7 +861,7 @@ fn library_paths(source: &[PathBuf]) -> Vec<PathBuf> {
             }
         }
     }
-    paths
+    unique_paths(paths)
 }
 
 #[cfg(windows)]

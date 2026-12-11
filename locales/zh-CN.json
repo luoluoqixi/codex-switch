@@ -13,7 +13,7 @@
   "media.previous_wallpaper": "上一个壁纸",
   "media.next_wallpaper": "下一个壁纸",
   "settings_window.pause_wallpaper_in_background": "后台暂停播放",
-  "settings_window.pause_wallpaper_in_background_help": "Codex 窗口隐藏或切换到其他桌面时，暂停 video、scene 和 web 壁纸，返回后自动继续，以节省性能。默认关闭，允许后台继续播放声音。",
+  "settings_window.pause_wallpaper_in_background_help": "Codex 或 Antigravity 窗口隐藏或切换到其他桌面时，暂停 video、scene 和 web 壁纸，返回后自动继续，以节省性能。默认关闭，允许后台继续播放声音。",
   "settings_window.tab_performance": "性能",
   "settings_window.playback_performance": "播放与预览",
   "settings_window.wallpaper_rendering": "Scene 和 Web",

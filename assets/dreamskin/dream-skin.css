@@ -1565,15 +1565,14 @@ html[data-dream-skin="active"][data-dream-ui="full"] [data-local-conversation-fi
   border: 0;
   object-fit: var(--dream-wallpaper-fit, cover);
   object-position: var(--dream-wallpaper-position, center);
-  transform: scale(calc(var(--dream-wallpaper-zoom, 1) * var(--dream-wallpaper-blur-scale, 1)));
+  transform: scale(var(--dream-wallpaper-zoom, 1));
   transform-origin: var(--dream-wallpaper-position, center);
-  filter: blur(var(--dream-wallpaper-blur, 0px));
   opacity: var(--dream-wallpaper-reveal, 1);
   pointer-events: none;
 }
 
 html[data-dream-wallpaper-flip="video"] #codex-dream-skin-media {
-  transform: translateX(var(--dream-wallpaper-flip-shift, 0%)) scaleX(-1) scale(calc(var(--dream-wallpaper-zoom, 1) * var(--dream-wallpaper-blur-scale, 1)));
+  transform: translateX(var(--dream-wallpaper-flip-shift, 0%)) scaleX(-1) scale(var(--dream-wallpaper-zoom, 1));
 }
 
 html[data-dream-skin="active"]:has(#codex-dream-skin-media) body {
@@ -1586,7 +1585,7 @@ html[data-dream-skin="active"]:has(#codex-dream-skin-media) body {
    and the fixed media layer below carries the wallpaper instead. Only the
    surface-transparency rules above turn official paint clear; colors,
    borders, fonts and layout stay native. */
-html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]:is([data-dream-wallpaper-flip="image"], [data-dream-wallpaper-blur="image"]) body::before,
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before,
 html[data-dream-skin="active"][data-dream-ui="wallpaper-only"] body {
   background-image: var(--dream-wallpaper-veil), var(--dream-skin-art, none) !important;
   background-position: center, var(--dream-wallpaper-position, center) !important;
@@ -1595,17 +1594,17 @@ html[data-dream-skin="active"][data-dream-ui="wallpaper-only"] body {
   background-attachment: fixed !important;
 }
 
-/* Mirror or blur only the wallpaper painter, never the Codex window contents. */
-html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]:is([data-dream-wallpaper-flip="image"], [data-dream-wallpaper-blur="image"]) body {
+/* Mirror only the wallpaper painter, never the Codex window contents. */
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body {
   background-image: none !important;
   isolation: isolate;
 }
 
-html[data-dream-skin="active"][data-dream-ui="full"]:is([data-dream-wallpaper-flip="image"], [data-dream-wallpaper-blur="image"]) body {
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-wallpaper-flip="image"] body {
   isolation: isolate;
 }
 
-html[data-dream-skin="active"][data-dream-ui="full"]:is([data-dream-wallpaper-flip="image"], [data-dream-wallpaper-blur="image"]) body::before {
+html[data-dream-skin="active"][data-dream-ui="full"][data-dream-wallpaper-flip="image"] body::before {
   content: "";
   position: fixed;
   inset: 0;
@@ -1614,28 +1613,18 @@ html[data-dream-skin="active"][data-dream-ui="full"]:is([data-dream-wallpaper-fl
   background-position: center, var(--dream-wallpaper-position, center);
   background-repeat: no-repeat;
   background-size: 100% 100%, var(--dream-wallpaper-image-size, cover);
-  transform: scale(var(--dream-wallpaper-blur-scale, 1));
-  filter: blur(var(--dream-wallpaper-blur, 0px));
+  transform: scaleX(-1);
   pointer-events: none;
 }
 
-html[data-dream-skin="active"][data-dream-ui="full"][data-dream-wallpaper-flip="image"] body::before {
-  transform: scaleX(-1) scale(var(--dream-wallpaper-blur-scale, 1));
-}
-
-html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]:is([data-dream-wallpaper-flip="image"], [data-dream-wallpaper-blur="image"]) body::before {
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before {
   content: "";
   position: fixed;
   inset: 0;
   z-index: -1;
   background-attachment: scroll !important;
-  transform: scale(var(--dream-wallpaper-blur-scale, 1));
-  filter: blur(var(--dream-wallpaper-blur, 0px));
+  transform: scaleX(-1);
   pointer-events: none;
-}
-
-html[data-dream-skin="active"][data-dream-ui="wallpaper-only"][data-dream-wallpaper-flip="image"] body::before {
-  transform: scaleX(-1) scale(var(--dream-wallpaper-blur-scale, 1));
 }
 
 /* The embedded messaging page paints its own canvas, independently of the

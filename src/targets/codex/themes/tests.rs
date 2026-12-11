@@ -467,6 +467,12 @@ fn off_is_persisted_without_starting_a_worker() {
             .iter()
             .any(|arg| arg.to_string_lossy().starts_with("--user-data-dir="))
     );
+    #[cfg(target_os = "windows")]
+    assert!(
+        arguments
+            .iter()
+            .any(|arg| arg == "--disable-features=CalculateNativeWinOcclusion")
+    );
 }
 
 #[test]

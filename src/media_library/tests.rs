@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn wallpaper_library_paths_deduplicate_case_variants_on_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("Steam");
+    fs::create_dir_all(root.join("steamapps")).unwrap();
+    let roots = if cfg!(windows) {
+        vec![
+            root.clone(),
+            PathBuf::from(root.to_string_lossy().to_uppercase()),
+        ]
+    } else {
+        vec![root.clone(), root.clone()]
+    };
+
+    assert_eq!(library_paths(&roots), vec![root]);
+}
+
+#[test]
 fn deletion_checks_the_complete_batch_and_only_accepts_library_files() {
     let temp = tempfile::tempdir().unwrap();
     let images = temp.path().join("images");

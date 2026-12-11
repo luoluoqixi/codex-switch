@@ -13,7 +13,7 @@
   "media.previous_wallpaper": "Previous wallpaper",
   "media.next_wallpaper": "Next wallpaper",
   "settings_window.pause_wallpaper_in_background": "Pause wallpapers in the background",
-  "settings_window.pause_wallpaper_in_background_help": "Pause video, scene, and web wallpapers when the Codex window is hidden or on another desktop, and resume when visible. Off by default to keep background audio playing.",
+  "settings_window.pause_wallpaper_in_background_help": "Pause video, scene, and web wallpapers when a Codex or Antigravity window is hidden or on another desktop, and resume when visible. Off by default to keep background audio playing.",
   "settings_window.tab_performance": "Performance",
   "settings_window.playback_performance": "Playback and previews",
   "settings_window.wallpaper_rendering": "Scene and Web",

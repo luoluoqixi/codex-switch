@@ -132,11 +132,17 @@ fn current_profile() -> Option<PathBuf> {
 }
 
 fn debug_arguments(profile: &Path) -> Vec<OsString> {
-    vec![
+    let mut arguments = vec![
         "--remote-debugging-address=127.0.0.1".into(),
         format!("--remote-debugging-port={DEBUG_PORT}").into(),
         format!("--user-data-dir={}", profile.display()).into(),
-    ]
+    ];
+    #[cfg(target_os = "windows")]
+    // Windows may occlude a fully covered window without updating
+    // document.hidden. Chromium can then suppress the native video surface
+    // while audio keeps playing; Antigravity starts with this feature off.
+    arguments.push("--disable-features=CalculateNativeWinOcclusion".into());
+    arguments
 }
 
 pub(crate) fn verify_launch_endpoint() -> Result<()> {

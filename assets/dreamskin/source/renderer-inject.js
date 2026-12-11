@@ -979,8 +979,10 @@
   };
 
   let userPaused = false;
+  const documentIsBackgrounded = () => Boolean(document.hidden ||
+    (typeof document.hasFocus === "function" && !document.hasFocus()));
   const playbackBlocked = () => userPaused ||
-    (!videoConfig.backgroundPlayback && document.hidden) || videoConfig.wallpaperReveal <= 0;
+    (!videoConfig.backgroundPlayback && documentIsBackgrounded()) || videoConfig.wallpaperReveal <= 0;
 
   let confirmAudioPlayback = false;
   let waitingForAudioGesture = false;
@@ -1251,6 +1253,7 @@
     // pipeline, which syncStreamState performs on the revive request.
     const shouldPlay = Boolean(mediaUrl) && !playbackBlocked();
     let rebuildMedia = false;
+    const installState = window[STATE_KEY];
     if (media && shouldPlay) {
       const progressAt = Number(media.currentTime);
       const progressed = !Number.isFinite(progressAt) || progressAt !== mediaWatch.time;
@@ -2089,6 +2092,10 @@
     if (state?.visibilityHandler) {
       document.removeEventListener?.("visibilitychange", state.visibilityHandler);
     }
+    if (state?.activityHandler) {
+      window.removeEventListener?.("blur", state.activityHandler, true);
+      window.removeEventListener?.("focus", state.activityHandler, true);
+    }
     if (webFrames) {
       for (const type of WEB_POINTER_EVENTS) window.removeEventListener?.(type, webPointerEvent, true);
       window.removeEventListener?.("blur", leaveWebWallpaper, true);
@@ -2098,6 +2105,19 @@
     mediaUrl = null;
     state.localFileBlob = null;
     const media = document.getElementById(MEDIA_ID);
+    state.frozenFrame?.remove?.();
+    state.restoreFrozenVideoOpacity?.();
+    delete state.restoreFrozenVideoOpacity;
+    if (media?.style.getPropertyValue("opacity") === "0" &&
+        media.style.getPropertyPriority("opacity") === "important") {
+      media.style.removeProperty("opacity");
+    }
+    delete state.frozenVideoPosition;
+    if (state.frozenFrameCallback !== undefined) {
+      media?.cancelVideoFrameCallback?.(state.frozenFrameCallback);
+    }
+    if (state.frozenFrameTimer !== undefined) clearTimeout(state.frozenFrameTimer);
+    delete state.frozenFrameTimer;
     media?.pause?.();
     media?.removeAttribute?.("src");
     media?.load?.();
@@ -2377,14 +2397,147 @@
     window.addEventListener?.("blur", leaveWebWallpaper, true);
   }
   const visibilityHandler = () => {
-    if (webFrames && document.hidden) leaveWebWallpaper();
+    // A fully occluded renderer may stop advancing video time while playback
+    // is still allowed. Start a fresh stall window when visibility changes so
+    // the first visible frame does not trigger an unnecessary media rebuild.
+    mediaWatch.time = null;
+    mediaWatch.at = Date.now();
+    const state = window[STATE_KEY];
+    if (documentIsBackgrounded()) {
+      // Full-resolution synchronous capture can hitch audio and compositing.
+      // Capture on true page occlusion to mask Chromium's white first surface
+      // frame on restore. For ordinary blur, capture only when policy pauses.
+      if (document.hidden || playbackBlocked()) freezeVideoFrame();
+    } else {
+      syncMediaElement();
+      if (state?.frozenFrame) resumeVideoFrame();
+    }
+    if (webFrames && documentIsBackgrounded()) leaveWebWallpaper();
     syncMediaElement();
     syncStreamState();
+  };
+  const freezeVideoFrame = () => {
+    const media = document.getElementById(MEDIA_ID);
+    const state = window[STATE_KEY];
+    if (!media || media.tagName !== "VIDEO" || media.readyState < 2 ||
+        !media.videoWidth || !media.videoHeight || !state) return;
+    // Blur can race with focus recovery. If a recovery mask is still around,
+    // return to the normal background state instead of leaving both layers
+    // hidden (video opacity 0 + hidden canvas).
+    if (state.frozenFrame) {
+      state.frozenFrame.style.visibility = "hidden";
+      state.restoreFrozenVideoOpacity?.();
+      delete state.restoreFrozenVideoOpacity;
+      if (media.style.getPropertyValue("opacity") === "0" &&
+          media.style.getPropertyPriority("opacity") === "important") {
+        media.style.removeProperty("opacity");
+      }
+      return;
+    }
+    try {
+      const frame = document.createElement("canvas");
+      frame.id = `${MEDIA_ID}-frozen-frame`;
+      frame.width = media.videoWidth;
+      frame.height = media.videoHeight;
+      const context = frame.getContext("2d");
+      if (!context) return;
+      context.drawImage(media, 0, 0, frame.width, frame.height);
+      state.frozenVideoPosition = Number(media.currentTime);
+      const style = getComputedStyle(media);
+      Object.assign(frame.style, {
+        position: style.position, inset: style.inset, width: style.width, height: style.height,
+        border: style.border, objectFit: style.objectFit, objectPosition: style.objectPosition,
+        transform: style.transform, transformOrigin: style.transformOrigin, opacity: style.opacity,
+        zIndex: style.zIndex, pointerEvents: "none", visibility: "hidden",
+      });
+      document.body.appendChild(frame);
+      state.frozenFrame = frame;
+    } catch {}
+  };
+  const discardFrozenVideoFrame = (state = window[STATE_KEY]) => {
+    if (!state?.frozenFrame) return;
+    state.frozenFrame.remove();
+    state.restoreFrozenVideoOpacity?.();
+    delete state.restoreFrozenVideoOpacity;
+    delete state.frozenFrame;
+    delete state.frozenVideoPosition;
+    if (state.frozenFrameCallback !== undefined) {
+      document.getElementById(MEDIA_ID)?.cancelVideoFrameCallback?.(state.frozenFrameCallback);
+    }
+    delete state.frozenFrameCallback;
+    if (state.frozenFrameTimer !== undefined) clearTimeout(state.frozenFrameTimer);
+    delete state.frozenFrameTimer;
+    const media = document.getElementById(MEDIA_ID);
+    if (media?.style.getPropertyValue("opacity") === "0" &&
+        media.style.getPropertyPriority("opacity") === "important") {
+      media.style.removeProperty("opacity");
+    }
+  };
+  const resumeVideoFrame = () => {
+    const state = window[STATE_KEY];
+    const frame = state?.frozenFrame;
+    if (!frame) return;
+    const media = document.getElementById(MEDIA_ID);
+    const resumedAt = Date.now();
+    const MIN_MASK_DURATION_MS = 180;
+    frame.style.visibility = "visible";
+    // The frozen canvas is a later body child with the same stacking level, so
+    // it can mask a discarded surface without hiding the live video element.
+    // Keeping video opacity untouched avoids stranding the player at opacity 0
+    // when blur and visibility events race across a media-element replacement.
+    const release = () => {
+      if (state.frozenFrame !== frame) return;
+      const remaining = MIN_MASK_DURATION_MS - (Date.now() - resumedAt);
+      if (remaining > 0) {
+        if (state.frozenFrameTimer !== undefined) clearTimeout(state.frozenFrameTimer);
+        state.frozenFrameTimer = setTimeout(release, remaining);
+        return;
+      }
+      frame.remove();
+      state.restoreFrozenVideoOpacity?.();
+      delete state.restoreFrozenVideoOpacity;
+      delete state.frozenFrame;
+      delete state.frozenFrameCallback;
+      delete state.frozenVideoPosition;
+      if (state.frozenFrameTimer !== undefined) clearTimeout(state.frozenFrameTimer);
+      delete state.frozenFrameTimer;
+      media?.removeEventListener?.("seeked", release);
+    };
+    media?.removeEventListener?.("seeked", release);
+    media?.addEventListener?.("seeked", release, { once: true });
+    if (media?.requestVideoFrameCallback) {
+      if (state.frozenFrameCallback !== undefined) {
+        media.cancelVideoFrameCallback?.(state.frozenFrameCallback);
+      }
+      state.frozenFrameCallback = media.requestVideoFrameCallback(release);
+    }
+    // Some occluded Chromium renderers resume audio before dispatching a new
+    // video-frame callback. Bound the mask lifetime if decoding still fails.
+    if (state.frozenFrameTimer !== undefined) clearTimeout(state.frozenFrameTimer);
+    state.frozenFrameTimer = setTimeout(release, 1200);
+  };
+  const activityHandler = (event) => {
+    mediaWatch.time = null;
+    mediaWatch.at = Date.now();
+    if (event.type === "blur") {
+      const state = window[STATE_KEY];
+      if (playbackBlocked() || document.hidden) {
+        freezeVideoFrame();
+      }
+      syncMediaElement();
+    } else {
+      const state = window[STATE_KEY];
+      syncMediaElement();
+      if (state?.frozenFrame) resumeVideoFrame();
+    }
   };
   if (typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", visibilityHandler);
     window[STATE_KEY].visibilityHandler = visibilityHandler;
   }
+  window.addEventListener?.("blur", activityHandler, true);
+  window.addEventListener?.("focus", activityHandler, true);
+  window[STATE_KEY].activityHandler = activityHandler;
   if (mediaHandler && mediaQuery && typeof mediaQuery.addEventListener === "function") {
     mediaQuery.addEventListener("change", mediaHandler);
   }

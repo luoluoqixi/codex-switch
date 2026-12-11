@@ -6,7 +6,7 @@ import { makeFixture, fixture } from './renderer-runtime.test.mjs';
 export async function runIntegrationTests(assetRoot) {
   fixture.template = await fs.readFile(new URL('renderer-inject.js', assetRoot), 'utf8');
   const css = await fs.readFile(new URL('dream-skin.css', assetRoot), 'utf8');
-  const rust = await fs.readFile(new URL('../../src/codex/themes/payload.rs', import.meta.url), 'utf8');
+  const rust = await fs.readFile(new URL('../../src/targets/codex/themes/payload.rs', import.meta.url), 'utf8');
   const cleanup = rust.match(/const CLEANUP: &str = r#"(.*?)"#;/s)?.[1];
   assert.ok(cleanup, 'Exercise the actual Rust cleanup script');
   const videoApplyTemplate = rust.match(/script = format!\(\s*r#"(\(\{script\}\)\.then\(async result => .*?)"#\s*\);/s)?.[1];
@@ -15,7 +15,7 @@ export async function runIntegrationTests(assetRoot) {
     .replace("{playback_error}", JSON.stringify("Audible playback failed"))
     .replace("{script}", () => "Promise.resolve(" + payload + ")");
   const probe = await fs.readFile(new URL('../../assets/dreamskin/probe.js', import.meta.url), 'utf8');
-  const cancellationSource = await fs.readFile(new URL('../../src/codex/themes/video_apply.rs', import.meta.url), 'utf8');
+  const cancellationSource = await fs.readFile(new URL('../../src/targets/codex/themes/video_apply.rs', import.meta.url), 'utf8');
   const cancellation = Object.fromEntries([...cancellationSource.matchAll(/const (BEGIN|CANCEL): &str = r#"(.*?)"#;/gs)]
     .map(([, name, source]) => [name, source]));
   const preflightBody = rust.match(/format!\(\s*r#"const operation = (.*?)"#,?/s)?.[1];

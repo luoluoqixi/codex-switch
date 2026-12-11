@@ -1241,6 +1241,7 @@ fn build_install_script(
             "muted": effects.effective_muted(),
             "volume": effects.effective_volume_ratio(),
             "playbackRate": f64::from(effects.video_speed_tenths) / 10.0,
+            "backgroundPlayback": background_playback,
         }),
         ResolvedMedia::LiveFrames(spec) => json!({
             "kind": "web-frames",
@@ -1293,6 +1294,9 @@ fn build_install_script(
   if (typeof window.__CODEX_SWITCH_AG_WEB_DISPOSE__ === 'function') {{
     try {{ window.__CODEX_SWITCH_AG_WEB_DISPOSE__(); }} catch {{}}
   }}
+  if (typeof window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__ === 'function') {{
+    try {{ window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__(); }} catch {{}}
+  }}
   delete window.__CODEX_SWITCH_AG_WEB_FRAMES__;
 
   let host = document.getElementById('codex-switch-ag-theme-media');
@@ -1340,6 +1344,7 @@ fn build_install_script(
       }} else {{
         return false;
       }}
+      active.backgroundPlayback = media.backgroundPlayback !== false;
 
       let videoEl = host.querySelector(':scope > video');
       const targetMuted = Boolean(media.muted);
@@ -1369,10 +1374,28 @@ fn build_install_script(
         active.userPaused = false;
         switchedVideo = true;
       }}
-      if (switchedVideo || !active.userPaused) {{
-        const p = videoEl.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {{}});
-      }}
+      const syncVideoPlayback = () => {{
+        const pageBackgrounded = Boolean(document.hidden ||
+          (typeof document.hasFocus === 'function' && !document.hasFocus()));
+        if (active.userPaused || (!active.backgroundPlayback && pageBackgrounded)) {{
+          videoEl.pause();
+        }} else if (videoEl.paused || switchedVideo) {{
+          const p = videoEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {{}});
+        }}
+      }};
+      active.syncPlayback = syncVideoPlayback;
+      const onVideoActivity = () => syncVideoPlayback();
+      document.addEventListener('visibilitychange', onVideoActivity);
+      window.addEventListener('blur', onVideoActivity, true);
+      window.addEventListener('focus', onVideoActivity, true);
+      window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__ = () => {{
+        document.removeEventListener('visibilitychange', onVideoActivity);
+        window.removeEventListener('blur', onVideoActivity, true);
+        window.removeEventListener('focus', onVideoActivity, true);
+        delete window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__;
+      }};
+      syncVideoPlayback();
     }} else if (media.kind === 'web-frames') {{
       const prevState = window.__CODEX_SWITCH_AG_THEME_STATE__;
       const keepPaused = Boolean(
@@ -1407,7 +1430,9 @@ fn build_install_script(
       let webHover = false;
       let webDecoding = false;
       const webClicks = new Map();
-      const playbackBlocked = () => Boolean(active.userPaused || (!active.backgroundPlayback && document.hidden));
+      const pageBackgrounded = () => Boolean(document.hidden ||
+        (typeof document.hasFocus === 'function' && !document.hasFocus()));
+      const playbackBlocked = () => Boolean(active.userPaused || (!active.backgroundPlayback && pageBackgrounded()));
       const queueWebPointer = (ev) => {{
         if (ev.type === 'move' && webInput.length && webInput[webInput.length - 1].type === 'move') webInput.pop();
         if (webInput.length >= 48) {{
@@ -1469,7 +1494,7 @@ fn build_install_script(
           clicks,
         }});
       }};
-      const onVisibility = () => {{ if (document.hidden) leaveWebWallpaper(); }};
+      const onVisibility = () => {{ if (pageBackgrounded()) leaveWebWallpaper(); }};
       for (const type of WEB_POINTER_EVENTS) window.addEventListener(type, webPointerEvent, true);
       window.addEventListener('blur', leaveWebWallpaper, true);
       document.addEventListener('visibilitychange', onVisibility);
@@ -1556,6 +1581,10 @@ fn build_install_script(
         if (paused) window.__CODEX_SWITCH_AG_WEB_FRAMES__?.leave?.();
         return readPlayback();
       }}
+      if (typeof st.syncPlayback === 'function') {{
+        st.syncPlayback();
+        return readPlayback();
+      }}
       const videoEl = document.querySelector('#codex-switch-ag-theme-media > video');
       if (!videoEl) return null;
       if (paused) {{
@@ -1618,6 +1647,9 @@ fn build_install_script(
     }}
     if (typeof window.__CODEX_SWITCH_AG_WEB_DISPOSE__ === 'function') {{
       try {{ window.__CODEX_SWITCH_AG_WEB_DISPOSE__(); }} catch {{}}
+    }}
+    if (typeof window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__ === 'function') {{
+      try {{ window.__CODEX_SWITCH_AG_VIDEO_DISPOSE__(); }} catch {{}}
     }}
     for (const id of [
       'codex-switch-ag-theme-style',
@@ -1832,6 +1864,24 @@ mod tests {
         assert!(p.install_script.contains("\"muted\":true"));
         assert!(p.install_script.contains("\"volume\":0.5"));
         assert!(p.install_script.contains("\"playbackRate\":1.0"));
+        assert!(p.install_script.contains("\"backgroundPlayback\":true"));
+        assert!(
+            p.install_script
+                .contains("__CODEX_SWITCH_AG_VIDEO_DISPOSE__")
+        );
+        let paused_in_background = prepare_payload_with_options(&video_state, None, false)
+            .unwrap()
+            .unwrap();
+        assert!(
+            paused_in_background
+                .install_script
+                .contains("\"backgroundPlayback\":false")
+        );
+        assert!(
+            paused_in_background
+                .install_script
+                .contains("document.hasFocus()")
+        );
         assert!(p.install_script.contains("__CODEX_SWITCH_AG_PLAYBACK__"));
 
         // Global volume multiplies with Antigravity target video volume.
@@ -1923,6 +1973,7 @@ mod tests {
                     .contains("__CODEX_SWITCH_AG_WEB_FRAMES__")
             );
             assert!(bg_on.install_script.contains("\"kind\":\"web-frames\""));
+            assert!(bg_off.install_script.contains("document.hasFocus()"));
             assert_ne!(bg_on.fingerprint, bg_off.fingerprint);
         }
     }
