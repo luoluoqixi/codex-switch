@@ -49,7 +49,7 @@ struct LiveAudio {
     volume: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct SessionConfig {
     pub(crate) localization_enabled: bool,
     pub(crate) localization: LocalizationConfig,
@@ -58,20 +58,6 @@ pub(crate) struct SessionConfig {
     pub(crate) custom_app_path: String,
     pub(crate) theme_options: ThemeOptions,
     pub(crate) wallpaper_performance: WallpaperPerformance,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            localization_enabled: false,
-            localization: LocalizationConfig::default(),
-            theme: AntigravityThemeState::default(),
-            media_library_path: None,
-            custom_app_path: String::new(),
-            theme_options: ThemeOptions::default(),
-            wallpaper_performance: WallpaperPerformance::default(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
