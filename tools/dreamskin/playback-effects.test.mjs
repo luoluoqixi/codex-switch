@@ -178,6 +178,17 @@ export async function runPlaybackEffectsTests(assetRoot) {
   for (const backgroundPlayback of [true, false]) {
     for (const focusFirst of [true, false]) {
       const f = makeFixture();
+      f.window.navigator = { platform: 'Win32' };
+      let nextFrame;
+      const create = f.document.createElement.bind(f.document);
+      f.document.createElement = tag => {
+        const node = create(tag);
+        if (tag === 'video') {
+          node.requestVideoFrameCallback = fn => { nextFrame = fn; return 1; };
+          node.cancelVideoFrameCallback = () => { nextFrame = null; };
+        }
+        return node;
+      };
       let focused = true;
       f.document.hasFocus = () => focused;
       f.context.getComputedStyle = () => ({ opacity: '0.7' });
@@ -188,6 +199,15 @@ export async function runPlaybackEffectsTests(assetRoot) {
       Object.assign(media, { tagName: 'VIDEO', readyState: 2, videoWidth: 320, videoHeight: 180, currentTime: 7 });
       media.style.setProperty('opacity', '0.7', 'important');
       await state.playbackReady;
+      media.videoWidth = 3840;
+      media.videoHeight = 2160;
+      const surface = f.canvasElements.at(-1);
+      assert.ok(!surface.parentElement);
+      nextFrame();
+      assert.equal(surface.parentElement, f.document.body);
+      assert.equal(surface.width, 3840);
+      assert.equal(surface.height, 2160);
+      const firstFrame = surface.captured;
       const loads = media.loadCount;
       const canvases = f.canvasElements.length;
       const focus = value => {
@@ -205,7 +225,10 @@ export async function runPlaybackEffectsTests(assetRoot) {
       await state.playbackReady;
       assert.equal(media.paused, false);
       focus(false);
+      assert.equal(f.canvasElements.length, canvases, 'Focus changes never capture video');
       hide(true);
+      nextFrame();
+      assert.equal(surface.captured, firstFrame, 'Hidden callbacks retain the last visible pixels');
       if (backgroundPlayback) media.currentTime = 25;
       if (focusFirst) focus(true); else hide(false);
       assert.equal(media.paused, !backgroundPlayback, 'Either hidden or unfocused still blocks auto-resume');
@@ -215,11 +238,25 @@ export async function runPlaybackEffectsTests(assetRoot) {
       assert.equal(media.currentTime, backgroundPlayback ? 25 : 7);
       assert.equal(f.nodes.get('codex-dream-skin-media'), media);
       assert.equal(media.loadCount, loads);
-      assert.equal(f.canvasElements.length, canvases, 'No snapshot may overlay a newer video frame');
+      assert.equal(f.canvasElements.length, canvases);
+      assert.equal(surface.captured, firstFrame);
+      nextFrame();
+      assert.notEqual(surface.captured, firstFrame);
+      assert.equal(surface.captured.source, media);
       assert.equal(media.style.getPropertyValue('opacity'), '0.7');
       assert.equal(media.style.getPropertyPriority('opacity'), 'important');
       assert.equal(media.style.getPropertyValue('z-index'), '');
+      if (focusFirst) {
+        surface.getContext = () => null;
+        media.videoWidth = 1280;
+        Object.defineProperty(surface, 'width', { set() { throw new Error('surface unavailable'); } });
+        nextFrame();
+        assert.equal(surface.parentElement, null);
+        assert.equal(media.paused, false);
+      }
       state.cleanup();
+      assert.equal(surface.parentElement, null);
+      assert.equal(nextFrame, null);
     }
   }
   for (const kind of ['scene', 'web']) {

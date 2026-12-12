@@ -42,6 +42,7 @@ pub(super) const CLEANUP: &str = r#"(() => {
   delete window.__CODEX_DREAM_SKIN_HEARTBEAT__;
   delete window.__CODEX_DREAM_SKIN_STREAM_OWNER__;
   document.getElementById('codex-dream-skin-media')?.remove();
+  document.getElementById('codex-dream-skin-media-canvas')?.remove();
   const root = document.documentElement;
   for (const attr of [...(root?.attributes || [])]) {
     if (attr.name.startsWith('data-dream-')) root.removeAttribute(attr.name);

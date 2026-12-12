@@ -1191,6 +1191,53 @@
     return true;
   };
 
+  // Windows can discard the native video surface on minimize. Keep the last
+  // presented pixels in a canvas, using the video only as decoder and clock.
+  let releaseVideoCanvas;
+  const attachVideoCanvas = (media) => {
+    if (!rawMedia.localFile || window.navigator?.platform !== "Win32" ||
+        !media.requestVideoFrameCallback || !media.cancelVideoFrameCallback) return;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) return;
+    canvas.id = `${MEDIA_ID}-canvas`;
+    canvas.setAttribute("aria-hidden", "true");
+    let callback;
+    const release = () => {
+      if (releaseVideoCanvas !== release) return;
+      releaseVideoCanvas = undefined;
+      media.cancelVideoFrameCallback(callback);
+      media.removeEventListener("timeupdate", checkProgress);
+      canvas.removeEventListener?.("contextlost", release);
+      canvas.remove();
+    };
+    let lastDraw = 0;
+    const draw = () => {
+      if (releaseVideoCanvas !== release || document.hidden || media.readyState < 2 ||
+          !media.videoWidth || !media.videoHeight || media !== document.getElementById(MEDIA_ID)) return;
+      try {
+        if (canvas.width !== media.videoWidth) canvas.width = media.videoWidth;
+        if (canvas.height !== media.videoHeight) canvas.height = media.videoHeight;
+        context.drawImage(media, 0, 0, canvas.width, canvas.height);
+        lastDraw = Date.now();
+        if (!canvas.parentElement) document.body.appendChild(canvas);
+      } catch { release(); }
+    };
+    const onFrame = () => {
+      if (releaseVideoCanvas !== release) return;
+      callback = media.requestVideoFrameCallback(onFrame);
+      draw();
+    };
+    // Some decoders stop reporting frames while their native layer is hidden.
+    const checkProgress = () => {
+      if (Date.now() - lastDraw > 500) draw();
+    };
+    releaseVideoCanvas = release;
+    canvas.addEventListener?.("contextlost", release);
+    media.addEventListener("timeupdate", checkProgress);
+    callback = media.requestVideoFrameCallback(onFrame);
+  };
+
   const syncMediaElement = () => {
     // Late poster callbacks (seeked or the fallback timeout) must not rebuild
     // the media element on a cleaned-up or replaced install.
@@ -1208,6 +1255,7 @@
       return media;
     }
     if (videoConfig.mediaType !== "video" || !shellElementPresent()) {
+      releaseVideoCanvas?.();
       media?.remove();
       return null;
     }
@@ -1274,6 +1322,7 @@
     if (rebuildMedia) {
       // A decode-stopped blob element is not trusted again: replace it and
       // reload the same media from scratch.
+      releaseVideoCanvas?.();
       media?.remove();
       media = null;
     }
@@ -1283,6 +1332,8 @@
       media.id = MEDIA_ID;
       media.setAttribute("aria-hidden", "true");
       media.autoplay = true;
+      releaseVideoCanvas?.();
+      attachVideoCanvas(media);
       media.controls = false;
       media.disablePictureInPicture = true;
       media.loop = true;
@@ -2100,6 +2151,7 @@
       for (const type of WEB_POINTER_EVENTS) window.removeEventListener?.(type, webPointerEvent, true);
       window.removeEventListener?.("blur", leaveWebWallpaper, true);
     }
+    releaseVideoCanvas?.();
     stopStream();
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     mediaUrl = null;

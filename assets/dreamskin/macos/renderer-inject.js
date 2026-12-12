@@ -94,7 +94,7 @@
   }
   // Cache structural :has() predicates as element markers. Chromium otherwise
   // re-evaluates these stylesheet conditions during every native hover update.
-  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has(#codex-dream-skin-media)","attribute":"data-dream-has-13","branches":[{"selector":"#codex-dream-skin-media","relation":"descendant"}],"replacement":":is(:where([data-dream-has-13]), :is(* #codex-dream-skin-media):not(*))"},{"selector":":has(> :is([data-composer-body], [class*=\"ComposerLayoutBody\"]))","attribute":"data-dream-has-14","branches":[{"selector":":is([data-composer-body], [class*=\"ComposerLayoutBody\"])","relation":"child"}],"replacement":":is(:where([data-dream-has-14]), :is(* > :is([data-composer-body], [class*=\"ComposerLayoutBody\"])):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-15","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-15]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(> [data-anchor-positioning])","attribute":"data-dream-has-16","branches":[{"selector":"[data-anchor-positioning]","relation":"child"}],"replacement":":is(:where([data-dream-has-16]), :is(* > [data-anchor-positioning]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-17","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-17]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-18","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-18]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-19","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-19]), :is(* table):not(*))"}]
+  const CSS_PREDICATES = [{"selector":":has([role=\"main\"])","attribute":"data-dream-has-0","branches":[{"selector":"[role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-0]), :is(* [role=\"main\"]):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]))","attribute":"data-dream-has-1","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-1]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"])):not(*))"},{"selector":":has(main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"])","attribute":"data-dream-has-2","branches":[{"selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-2]), :is(* main:is(.main-surface, [data-app-shell-main-surface], [class*=\"MainContentSurface\"]):not([data-app-shell-active-page=\"false\"], [data-app-shell-active-page=\"false\"] *) [role=\"main\"]):not(*))"},{"selector":":has([data-testid=\"home-icon\"])","attribute":"data-dream-has-3","branches":[{"selector":"[data-testid=\"home-icon\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-3]), :is(* [data-testid=\"home-icon\"]):not(*))"},{"selector":":has(> .home-banners)","attribute":"data-dream-has-4","branches":[{"selector":".home-banners","relation":"child"}],"replacement":":is(:where([data-dream-has-4]), :is(* > .home-banners):not(*))"},{"selector":":has([data-ds-part=\"main\"])","attribute":"data-dream-has-5","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-5]), :is(* [data-ds-part=\"main\"]):not(*))"},{"selector":":has([data-ds-part=\"main\"], [data-ds-part=\"home\"])","attribute":"data-dream-has-6","branches":[{"selector":"[data-ds-part=\"main\"]","relation":"descendant"},{"selector":"[data-ds-part=\"home\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-6]), :is(* [data-ds-part=\"main\"], * [data-ds-part=\"home\"]):not(*))"},{"selector":":has(:is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"]))","attribute":"data-dream-has-7","branches":[{"selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","relation":"descendant"}],"replacement":":is(:where([data-dream-has-7]), :is(* :is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])):not(*))"},{"selector":":has(input[type=\"text\"])","attribute":"data-dream-has-8","branches":[{"selector":"input[type=\"text\"]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-8]), :is(* input[type=\"text\"]):not(*))"},{"selector":":has(> input[type=\"text\"])","attribute":"data-dream-has-9","branches":[{"selector":"input[type=\"text\"]","relation":"child"}],"replacement":":is(:where([data-dream-has-9]), :is(* > input[type=\"text\"]):not(*))"},{"selector":":has([data-codex-composer-root])","attribute":"data-dream-has-10","branches":[{"selector":"[data-codex-composer-root]","relation":"descendant"}],"replacement":":is(:where([data-dream-has-10]), :is(* [data-codex-composer-root]):not(*))"},{"selector":":has(*)","attribute":"data-dream-has-11","branches":[{"selector":"*","relation":"descendant"}],"replacement":":is(:where([data-dream-has-11]), :is(* *):not(*))"},{"selector":":has(> .horizontal-scroll-fade-mask .group\\/project-selector)","attribute":"data-dream-has-12","branches":[{"selector":".horizontal-scroll-fade-mask .group\\/project-selector","relation":"child"}],"replacement":":is(:where([data-dream-has-12]), :is(* > .horizontal-scroll-fade-mask .group\\/project-selector):not(*))"},{"selector":":has(> #codex-dream-skin-media-canvas)","attribute":"data-dream-has-13","branches":[{"selector":"#codex-dream-skin-media-canvas","relation":"child"}],"replacement":":is(:where([data-dream-has-13]), :is(* > #codex-dream-skin-media-canvas):not(*))"},{"selector":":has(#codex-dream-skin-media)","attribute":"data-dream-has-14","branches":[{"selector":"#codex-dream-skin-media","relation":"descendant"}],"replacement":":is(:where([data-dream-has-14]), :is(* #codex-dream-skin-media):not(*))"},{"selector":":has(> :is([data-composer-body], [class*=\"ComposerLayoutBody\"]))","attribute":"data-dream-has-15","branches":[{"selector":":is([data-composer-body], [class*=\"ComposerLayoutBody\"])","relation":"child"}],"replacement":":is(:where([data-dream-has-15]), :is(* > :is([data-composer-body], [class*=\"ComposerLayoutBody\"])):not(*))"},{"selector":":has(> [data-mention-list-scroll-area])","attribute":"data-dream-has-16","branches":[{"selector":"[data-mention-list-scroll-area]","relation":"child"}],"replacement":":is(:where([data-dream-has-16]), :is(* > [data-mention-list-scroll-area]):not(*))"},{"selector":":has(> [data-anchor-positioning])","attribute":"data-dream-has-17","branches":[{"selector":"[data-anchor-positioning]","relation":"child"}],"replacement":":is(:where([data-dream-has-17]), :is(* > [data-anchor-positioning]):not(*))"},{"selector":":has(~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-18","branches":[{"selector":"[role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table","relation":"sibling"}],"replacement":":is(:where([data-dream-has-18]), :is(* ~ [role=\"dialog\"] [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has([data-testid=\"image-preview-dismiss-area\"] table)","attribute":"data-dream-has-19","branches":[{"selector":"[data-testid=\"image-preview-dismiss-area\"] table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-19]), :is(* [data-testid=\"image-preview-dismiss-area\"] table):not(*))"},{"selector":":has(table)","attribute":"data-dream-has-20","branches":[{"selector":"table","relation":"descendant"}],"replacement":":is(:where([data-dream-has-20]), :is(* table):not(*))"}]
     .filter((item) => cssText.includes(item.selector));
   for (const { selector, replacement } of CSS_PREDICATES) {
     cssText = cssText.replaceAll(selector, replacement);
@@ -1191,6 +1191,53 @@
     return true;
   };
 
+  // Windows can discard the native video surface on minimize. Keep the last
+  // presented pixels in a canvas, using the video only as decoder and clock.
+  let releaseVideoCanvas;
+  const attachVideoCanvas = (media) => {
+    if (!rawMedia.localFile || window.navigator?.platform !== "Win32" ||
+        !media.requestVideoFrameCallback || !media.cancelVideoFrameCallback) return;
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) return;
+    canvas.id = `${MEDIA_ID}-canvas`;
+    canvas.setAttribute("aria-hidden", "true");
+    let callback;
+    const release = () => {
+      if (releaseVideoCanvas !== release) return;
+      releaseVideoCanvas = undefined;
+      media.cancelVideoFrameCallback(callback);
+      media.removeEventListener("timeupdate", checkProgress);
+      canvas.removeEventListener?.("contextlost", release);
+      canvas.remove();
+    };
+    let lastDraw = 0;
+    const draw = () => {
+      if (releaseVideoCanvas !== release || document.hidden || media.readyState < 2 ||
+          !media.videoWidth || !media.videoHeight || media !== document.getElementById(MEDIA_ID)) return;
+      try {
+        if (canvas.width !== media.videoWidth) canvas.width = media.videoWidth;
+        if (canvas.height !== media.videoHeight) canvas.height = media.videoHeight;
+        context.drawImage(media, 0, 0, canvas.width, canvas.height);
+        lastDraw = Date.now();
+        if (!canvas.parentElement) document.body.appendChild(canvas);
+      } catch { release(); }
+    };
+    const onFrame = () => {
+      if (releaseVideoCanvas !== release) return;
+      callback = media.requestVideoFrameCallback(onFrame);
+      draw();
+    };
+    // Some decoders stop reporting frames while their native layer is hidden.
+    const checkProgress = () => {
+      if (Date.now() - lastDraw > 500) draw();
+    };
+    releaseVideoCanvas = release;
+    canvas.addEventListener?.("contextlost", release);
+    media.addEventListener("timeupdate", checkProgress);
+    callback = media.requestVideoFrameCallback(onFrame);
+  };
+
   const syncMediaElement = () => {
     // Late poster callbacks (seeked or the fallback timeout) must not rebuild
     // the media element on a cleaned-up or replaced install.
@@ -1208,6 +1255,7 @@
       return media;
     }
     if (videoConfig.mediaType !== "video" || !shellElementPresent()) {
+      releaseVideoCanvas?.();
       media?.remove();
       return null;
     }
@@ -1274,6 +1322,7 @@
     if (rebuildMedia) {
       // A decode-stopped blob element is not trusted again: replace it and
       // reload the same media from scratch.
+      releaseVideoCanvas?.();
       media?.remove();
       media = null;
     }
@@ -1283,6 +1332,8 @@
       media.id = MEDIA_ID;
       media.setAttribute("aria-hidden", "true");
       media.autoplay = true;
+      releaseVideoCanvas?.();
+      attachVideoCanvas(media);
       media.controls = false;
       media.disablePictureInPicture = true;
       media.loop = true;
@@ -2100,6 +2151,7 @@
       for (const type of WEB_POINTER_EVENTS) window.removeEventListener?.(type, webPointerEvent, true);
       window.removeEventListener?.("blur", leaveWebWallpaper, true);
     }
+    releaseVideoCanvas?.();
     stopStream();
     if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     mediaUrl = null;

@@ -1556,6 +1556,7 @@ html[data-dream-skin="active"][data-dream-ui="full"] [data-local-conversation-fi
     rgb(from var(--dream-wallpaper-base) r g b / var(--dream-wallpaper-cover-alpha)));
 }
 
+#codex-dream-skin-media-canvas,
 #codex-dream-skin-media {
   position: fixed;
   z-index: -1;
@@ -1571,6 +1572,11 @@ html[data-dream-skin="active"][data-dream-ui="full"] [data-local-conversation-fi
   pointer-events: none;
 }
 
+body:has(> #codex-dream-skin-media-canvas) > video#codex-dream-skin-media {
+  visibility: hidden;
+}
+
+html[data-dream-wallpaper-flip="video"] #codex-dream-skin-media-canvas,
 html[data-dream-wallpaper-flip="video"] #codex-dream-skin-media {
   transform: translateX(var(--dream-wallpaper-flip-shift, 0%)) scaleX(-1) scale(var(--dream-wallpaper-zoom, 1));
 }
