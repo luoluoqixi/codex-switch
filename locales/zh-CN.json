@@ -625,6 +625,7 @@
   "settings_window.video_progress_interval": "视频进度刷新间隔（秒）",
   "settings_window.video_progress_interval_help": "默认 1 秒，最小 0.5 秒；保存后立即生效，并在重启后保留。",
   "settings_window.video_progress_interval_invalid": "请输入不小于 0.5 秒的有效刷新间隔。",
+  "settings_window.gif_fps": "GIF 预览帧率上限",
   "settings_window.wallpaper_preview_hover_only": "仅悬停时播放 Wallpaper Engine GIF 预览",
   "settings_window.language_help": "首次启动时根据系统语言选择；保存设置后立即应用所选语言。",
   "theme_controls.full_ui": "完整样式",

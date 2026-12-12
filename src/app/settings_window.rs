@@ -112,6 +112,7 @@ pub(crate) struct SettingsWindow {
     video_directory: Entity<InputState>,
     wallpaper_directory: Entity<InputState>,
     wallpaper_app_path: Entity<InputState>,
+    gif_fps: u8,
     wallpaper_preview_hover_only: bool,
     background_playback: bool,
     wallpaper_performance: WallpaperPerformance,
@@ -342,6 +343,7 @@ impl SettingsWindow {
             video_directory,
             wallpaper_directory,
             wallpaper_app_path,
+            gif_fps: settings.gif_fps,
             wallpaper_preview_hover_only: settings.wallpaper_preview_hover_only,
             background_playback: settings.background_playback,
             wallpaper_performance: settings.wallpaper_performance,
@@ -558,6 +560,7 @@ impl SettingsWindow {
                         .trim()
                         .trim_matches('"')
                         .to_string(),
+                    gif_fps: self.gif_fps,
                     wallpaper_preview_hover_only: self.wallpaper_preview_hover_only,
                     wallpaper_engine_app_path: self
                         .wallpaper_app_path

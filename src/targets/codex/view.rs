@@ -1024,6 +1024,9 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                             .retain(|name| snapshot.profiles.iter().any(|p| &p.key == name));
                         let playback_interval_changed = this.snapshot.settings.video_progress_interval
                             != snapshot.settings.video_progress_interval;
+                        if !this.loaded || this.snapshot.settings.gif_fps != snapshot.settings.gif_fps {
+                            crate::media_library::thumbnail_view::set_gif_fps(snapshot.settings.gif_fps, cx);
+                        }
                         if this.snapshot.settings.wallpaper_preview_hover_only
                             != snapshot.settings.wallpaper_preview_hover_only
                         {

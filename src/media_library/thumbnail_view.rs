@@ -1,4 +1,14 @@
 mod animation;
+struct GifFps(u8);
+impl gpui_kit::Global for GifFps {}
+pub(crate) fn set_gif_fps(fps: u8, cx: &mut App) {
+    cx.set_global(GifFps(fps));
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GifOptions {
+    side: u32,
+    fps: u8,
+}
 
 use crate::media_library::{MediaMode, ThemePreview};
 use gpui_kit::{
@@ -25,7 +35,7 @@ enum PreviewSize {
 struct ThumbnailSource {
     preview: ThemePreview,
     size: PreviewSize,
-    gif_limit: Option<u32>,
+    gif: Option<GifOptions>,
 }
 
 struct ThemeThumbnail;
@@ -52,7 +62,7 @@ impl ThumbnailSource {
             return decode(&self.preview.thumbnail_bytes()?, self.size);
         }
         let bytes = self.preview.read_bytes()?;
-        if let Some(limit) = self.gif_limit
+        if let Some(limit) = self.gif
             && matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Gif))
         {
             decode_gif(&bytes, limit)
@@ -99,16 +109,34 @@ fn convert_to_bgra(buffer: &mut image::RgbaImage) {
     }
 }
 
-fn decode_gif(bytes: &[u8], limit: u32) -> Result<RenderImage, ImageCacheError> {
+fn decode_gif(
+    bytes: &[u8],
+    GifOptions { side: limit, fps }: GifOptions,
+) -> Result<RenderImage, ImageCacheError> {
     const FRAME_BYTES_LIMIT: usize = 32 * 1024 * 1024;
     const FRAME_COUNT_LIMIT: usize = 600;
     let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
     decoder.set_limits(preview_limits())?;
     let mut decoded = Vec::new();
     let mut used = 0;
-    for frame in decoder.into_frames() {
+    let mut elapsed_ms = 0u32;
+    let mut ends = Vec::new();
+    let mut next_sample = 0u64;
+    for (i, frame) in decoder.into_frames().enumerate() {
+        if i >= FRAME_COUNT_LIMIT {
+            decoded.truncate(1);
+            break;
+        }
         let frame = frame?;
-        let delay = frame.delay();
+        let delay = frame.delay().numer_denom_ms().0.max(10);
+        elapsed_ms += delay;
+        let end = u64::from(elapsed_ms) * u64::from(fps);
+        // Composite every source frame, but only resize and retain sampled pixels.
+        if i >= 2 && end <= next_sample {
+            *ends.last_mut().unwrap() = elapsed_ms;
+            continue;
+        }
+        next_sample = end.div_ceil(1000) * 1000;
         let mut buffer = frame.into_buffer();
         if buffer.width() > limit || buffer.height() > limit {
             buffer = image::DynamicImage::ImageRgba8(buffer)
@@ -116,18 +144,30 @@ fn decode_gif(bytes: &[u8], limit: u32) -> Result<RenderImage, ImageCacheError> 
                 .into_rgba8();
         }
         used += buffer.len();
-        if used > FRAME_BYTES_LIMIT || decoded.len() == FRAME_COUNT_LIMIT {
+        if used > FRAME_BYTES_LIMIT {
             // Keep a poster rather than looping an arbitrary prefix of a large GIF.
             decoded.truncate(1);
             break;
         }
         convert_to_bgra(&mut buffer);
-        decoded.push(image::Frame::from_parts(buffer, 0, 0, delay));
+        decoded.push(buffer);
+        ends.push(elapsed_ms);
     }
     if decoded.is_empty() {
         return Err(anyhow::anyhow!("GIF preview has no frames").into());
     }
-    Ok(RenderImage::new(decoded))
+    let mut previous = 0;
+    Ok(RenderImage::new(
+        decoded
+            .into_iter()
+            .zip(ends)
+            .map(|(buffer, end)| {
+                let delay = image::Delay::from_numer_denom_ms(end - previous, 1);
+                previous = end;
+                image::Frame::from_parts(buffer, 0, 0, delay)
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 pub(crate) fn render(preview: Option<&ThemePreview>, size: Rems, cx: &App) -> impl IntoElement {
@@ -177,7 +217,7 @@ fn render_preview(
         let source = ThumbnailSource {
             preview,
             size,
-            gif_limit: None,
+            gif: None,
         };
         if animate_gif && !cx.reduce_motion() {
             return container.child(animation::render(source));
@@ -264,13 +304,16 @@ mod tests {
         let mut source = ThumbnailSource {
             preview: ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine),
             size: PreviewSize::Grid,
-            gif_limit: None,
+            gif: None,
         };
         let poster = source.decode().unwrap();
         assert_eq!(poster.frame_count(), 1);
         assert_eq!(&poster.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
 
-        source.gif_limit = Some(THUMBNAIL_SIZE);
+        source.gif = Some(super::GifOptions {
+            side: THUMBNAIL_SIZE,
+            fps: 12,
+        });
         let animated = source.decode().unwrap();
         assert_eq!(animated.frame_count(), 2);
         assert_eq!(&animated.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
@@ -279,6 +322,33 @@ mod tests {
         assert_eq!(animated.delay(1).numer_denom_ms(), (200, 1));
     }
 
+    #[test]
+    fn sampling_keeps_original_duration() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for _ in 0..50 {
+                encoder
+                    .encode_frame(image::Frame::from_parts(
+                        image::RgbaImage::new(4, 4),
+                        0,
+                        0,
+                        image::Delay::from_numer_denom_ms(20, 1),
+                    ))
+                    .unwrap();
+            }
+        }
+        for fps in crate::persistence::settings::Settings::GIF_FRAME_RATES {
+            let data = super::decode_gif(&bytes, super::GifOptions { side: 192, fps }).unwrap();
+            assert!(data.frame_count() <= usize::from(fps) + 1);
+            assert_eq!(
+                (0..data.frame_count())
+                    .map(|i| data.delay(i).numer_denom_ms().0)
+                    .sum::<u32>(),
+                1000
+            );
+        }
+    }
     #[test]
     fn small_gif_cards_reduce_decoded_frame_bytes() {
         let mut bytes = Vec::new();
@@ -295,7 +365,14 @@ mod tests {
             }
         }
         for limit in [192, THUMBNAIL_SIZE] {
-            let decoded = super::decode_gif(&bytes, limit).unwrap();
+            let decoded = super::decode_gif(
+                &bytes,
+                super::GifOptions {
+                    side: limit,
+                    fps: 12,
+                },
+            )
+            .unwrap();
             assert_eq!(decoded.frame_count(), 2);
             assert_eq!(
                 decoded.as_bytes(1).unwrap().len(),

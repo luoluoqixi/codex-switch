@@ -132,6 +132,7 @@ pub(crate) struct Settings {
     pub theme_video_directory: String,
     pub wallpaper_engine_directory: String,
     pub wallpaper_engine_app_path: String,
+    pub gif_fps: u8,
     pub wallpaper_preview_hover_only: bool,
     pub launch_at_login: bool,
     pub launch_hidden_to_tray: bool,
@@ -162,6 +163,7 @@ impl Default for Settings {
             theme_video_directory: String::new(),
             wallpaper_engine_directory: String::new(),
             wallpaper_engine_app_path: String::new(),
+            gif_fps: Self::DEFAULT_GIF_FPS,
             wallpaper_preview_hover_only: false,
             launch_at_login: false,
             launch_hidden_to_tray: false,
@@ -172,6 +174,8 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) const DEFAULT_GIF_FPS: u8 = 12;
+    pub(crate) const GIF_FRAME_RATES: [u8; 6] = [5, 8, 10, 12, 15, 20];
     pub(crate) const DEFAULT_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
     const MIN_VIDEO_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -262,6 +266,11 @@ impl Settings {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
+            gif_fps: value["gifFps"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|v| Self::GIF_FRAME_RATES.contains(v))
+                .unwrap_or(Self::DEFAULT_GIF_FPS),
             wallpaper_preview_hover_only: value["wallpaperPreviewHoverOnly"]
                 .as_bool()
                 .unwrap_or(false),
@@ -352,6 +361,7 @@ impl Settings {
             "wallpaperPreviewHoverOnly".into(),
             json!(self.wallpaper_preview_hover_only),
         );
+        object.insert("gifFps".into(), json!(self.gif_fps));
         object.insert("launchAtLogin".into(), json!(self.launch_at_login));
         object.insert(
             "launchHiddenToTray".into(),

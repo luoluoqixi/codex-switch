@@ -1219,6 +1219,7 @@ mod tests {
                 theme_video_directory: "D:/Videos".into(),
                 wallpaper_engine_directory: "D:/SteamLibrary".into(),
                 wallpaper_engine_app_path: "D:/Apps/wallpaper64.exe".into(),
+                gif_fps: 8,
                 wallpaper_preview_hover_only: true,
                 launch_at_login: true,
                 launch_hidden_to_tray: true,
@@ -1262,6 +1263,7 @@ mod tests {
                 loaded.wallpaper_engine_directory,
                 settings.wallpaper_engine_directory
             );
+            assert_eq!(loaded.gif_fps, 8);
             assert!(loaded.wallpaper_preview_hover_only);
             assert_eq!(
                 loaded.wallpaper_engine_app_path,

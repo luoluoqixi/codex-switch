@@ -625,6 +625,7 @@
   "settings_window.video_progress_interval": "Video progress refresh interval (seconds)",
   "settings_window.video_progress_interval_help": "Default: 1 second. Minimum: 0.5 seconds. Save to apply immediately and keep across restarts.",
   "settings_window.video_progress_interval_invalid": "Enter a valid refresh interval of at least 0.5 seconds.",
+  "settings_window.gif_fps": "GIF preview frame rate limit",
   "settings_window.wallpaper_preview_hover_only": "Play Wallpaper Engine GIF previews only on hover",
   "settings_window.language_help": "Detected from your system on first launch. Save settings to apply your choice immediately.",
   "theme_controls.full_ui": "Full style",

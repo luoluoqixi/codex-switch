@@ -22,6 +22,14 @@ impl SettingsWindow {
                             .font_semibold()
                             .child(crate::tr!("settings_window.playback_performance")),
                     )
+                    .child(picker(
+                        ("gif-fps", crate::tr!("settings_window.gif_fps")),
+                        self.gif_fps,
+                        Settings::GIF_FRAME_RATES.map(|fps| (fps, format!("{fps} FPS").into())),
+                        |this, value| this.gif_fps = value,
+                        busy,
+                        cx,
+                    ))
                     .child(
                         Checkbox::new("wallpaper-preview-hover-only")
                             .label(crate::tr!("settings_window.wallpaper_preview_hover_only"))
@@ -84,7 +92,7 @@ fn rendering_settings(
                     ),
                     performance.quality,
                     WallpaperQuality::ALL.map(|quality| (quality, quality_label(quality).into())),
-                    |p, value| p.quality = value,
+                    |p, value| p.wallpaper_performance.quality = value,
                     busy,
                     cx,
                 ))
@@ -98,7 +106,7 @@ fn rendering_settings(
                         WallpaperPerformance::FRAME_RATES
                             .map(|fps| (fps, format!("{fps} FPS").into())),
                     ),
-                    |p, value| p.fps = value,
+                    |p, value| p.wallpaper_performance.fps = value,
                     busy,
                     cx,
                 ))
@@ -127,7 +135,7 @@ fn rendering_settings(
                     ),
                     performance.particles,
                     details(),
-                    |p, value| p.particles = value,
+                    |p, value| p.wallpaper_performance.particles = value,
                     busy,
                     cx,
                 ))
@@ -138,7 +146,7 @@ fn rendering_settings(
                     ),
                     performance.post_processing,
                     details(),
-                    |p, value| p.post_processing = value,
+                    |p, value| p.wallpaper_performance.post_processing = value,
                     busy,
                     cx,
                 ))
@@ -158,7 +166,7 @@ fn rendering_settings(
                             },
                         )
                     })),
-                    |p, value| p.video_texture_percent = value,
+                    |p, value| p.wallpaper_performance.video_texture_percent = value,
                     busy,
                     cx,
                 ))
@@ -180,7 +188,7 @@ fn rendering_settings(
                             .into(),
                         )
                     })),
-                    |p, value| p.antialiasing = value,
+                    |p, value| p.wallpaper_performance.antialiasing = value,
                     busy,
                     cx,
                 )),
@@ -205,7 +213,7 @@ fn picker<T: Copy + Eq + 'static>(
     (id, label): (&'static str, &'static str),
     selected: T,
     options: impl IntoIterator<Item = (T, SharedString)>,
-    set: fn(&mut WallpaperPerformance, T),
+    set: fn(&mut SettingsWindow, T),
     busy: bool,
     cx: &Context<SettingsWindow>,
 ) -> Div {
@@ -242,7 +250,7 @@ fn picker<T: Copy + Eq + 'static>(
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |this, cx| {
                                         if !this.operation_pending(cx) {
-                                            set(&mut this.wallpaper_performance, value);
+                                            set(this, value);
                                             this.error.clear();
                                             cx.notify();
                                         }
