@@ -746,10 +746,12 @@ impl Switcher {
                     })
                 }
                 Operation::Desktop(app, action) => {
-                    desktop::perform(app, action, &app_paths).map(|message| Outcome {
-                        message,
-                        ..Default::default()
-                    })
+                    desktop::perform(app, action, &app_paths, previous_background_playback).map(
+                        |message| Outcome {
+                            message,
+                            ..Default::default()
+                        },
+                    )
                 }
                 Operation::OpenInstallation(app) => desktop::installation_path(app, &app_paths)
                     .map(|path| Outcome {

@@ -451,7 +451,12 @@ fn off_is_persisted_without_starting_a_worker() {
         serde_json::from_slice(&fs::read(temp.path().join("theme-state.json")).unwrap()).unwrap();
     assert!(saved["selected"].is_null());
     assert!(service.set_effects(30, 100, true).is_err());
-    let arguments = debug_arguments(&temp.path().join("browser-profile"));
+}
+
+#[test]
+fn launch_preserves_native_occlusion_when_background_playback_is_paused() {
+    let profile = Path::new("browser-profile");
+    let arguments = debug_arguments(profile, false);
     assert!(
         arguments
             .iter()
@@ -467,12 +472,13 @@ fn off_is_persisted_without_starting_a_worker() {
             .iter()
             .any(|arg| arg.to_string_lossy().starts_with("--user-data-dir="))
     );
-    #[cfg(target_os = "windows")]
-    assert!(
-        arguments
-            .iter()
-            .any(|arg| arg == "--disable-features=CalculateNativeWinOcclusion")
-    );
+    let flag = "--disable-features=CalculateNativeWinOcclusion";
+    assert!(!arguments.iter().any(|arg| arg == flag));
+    let mut expected = arguments;
+    if cfg!(target_os = "windows") {
+        expected.push(flag.into());
+    }
+    assert_eq!(debug_arguments(profile, true), expected);
 }
 
 #[test]

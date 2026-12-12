@@ -113,14 +113,13 @@ function run(argv) {
     Ok(())
 }
 
-pub(super) fn launch(status: &AppStatus) -> Result<()> {
+pub(super) fn launch(status: &AppStatus, theme_arguments: &[std::ffi::OsString]) -> Result<()> {
     let path = status
         .path
         .as_ref()
         .context(crate::tr!("macos.set_the_app_path_in_settings"))?;
     let mut command = Command::new("/usr/bin/open");
     command.arg("-a").arg(path);
-    let theme_arguments = crate::targets::codex::themes::launch_arguments()?;
     command.arg("--args").args(theme_arguments);
     output(command).context(crate::tr!(
         "macos.could_not_open_the_macos_app_check_the_app"

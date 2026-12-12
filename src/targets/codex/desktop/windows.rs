@@ -190,14 +190,13 @@ pub(super) fn close(status: &AppStatus, paths: &[String; 1]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn launch(status: &AppStatus) -> Result<()> {
-    let theme_arguments = crate::targets::codex::themes::launch_arguments()?;
+pub(super) fn launch(status: &AppStatus, theme_arguments: &[std::ffi::OsString]) -> Result<()> {
     // New Store builds can rewrite package-activation arguments into codex://
     // navigation instead of opening CDP. Match Dynamic Skin's direct launch
     // of the executable already validated by installation discovery.
     if let Some(path) = &status.path {
         let mut command = Command::new(path);
-        command.args(&theme_arguments);
+        command.args(theme_arguments);
         if let Some(parent) = path.parent() {
             command.current_dir(parent);
         }
@@ -212,7 +211,7 @@ pub(super) fn launch(status: &AppStatus) -> Result<()> {
         return Ok(());
     }
     if let Some(id) = &status.registered_id {
-        return activate_with_arguments(id, &theme_arguments);
+        return activate_with_arguments(id, theme_arguments);
     }
     bail!(crate::tr!(
         "windows.could_not_open_the_app_with_theme_support_select"

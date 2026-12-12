@@ -122,9 +122,6 @@ export async function runPlaybackEffectsTests(assetRoot) {
   for (const backgroundPlayback of [true, false]) {
     const f = makeFixture();
     const evaluate = source => vm.runInNewContext(source, f.context);
-    let fixtureNow = 1000;
-    f.context.Date = class extends Date { static now() { return fixtureNow; } };
-    f.context.getComputedStyle = element => ({ opacity: element.style?.getPropertyValue('opacity') || '1' });
     const theme = { ui: 'wallpaper-only', backgroundPlayback, media: {
       type: 'video', localFile: true, localFileIdentity: 'video-one', fileUrl: 'blob:one', muted: false,
     } };
@@ -144,24 +141,8 @@ export async function runPlaybackEffectsTests(assetRoot) {
     assert.equal(media.paused, !backgroundPlayback, 'Background audio/video follows the saved policy');
     assert.equal(f.videoElements.length, 1, 'Visibility changes retain the active decoder');
     assert.equal(media.loadCount, loads, 'Visibility changes never reload the video');
-    if (backgroundPlayback) {
-      assert.ok(state.frozenFrame, 'Full page occlusion captures a frame to mask compositor recovery');
-      assert.equal(state.frozenFrame.style.visibility, 'hidden');
-    }
     f.document.hidden = false;
     f.listeners.get('document:visibilitychange')();
-    if (backgroundPlayback) {
-      assert.equal(state.frozenFrame.style.visibility, 'visible',
-        'The captured frame covers the first visible compositor frame');
-      media.emit('seeked');
-      assert.ok(state.frozenFrame, 'The mask remains through the compositor settling interval');
-      const compositorSettle = [...f.timers.entries()].find(([, timer]) => timer.delay === 180);
-      assert.ok(compositorSettle, 'The mask has a short minimum display interval');
-      f.timers.delete(compositorSettle[0]);
-      fixtureNow += 180;
-      compositorSettle[1].callback();
-      assert.equal(state.frozenFrame, undefined, 'A decoded frame removes the temporary mask');
-    }
     state.ensure({ root: true });
     await state.playbackReady;
     assert.equal(media.paused, false, 'Returning from the background resumes automatic pauses');
@@ -194,82 +175,50 @@ export async function runPlaybackEffectsTests(assetRoot) {
     assert.equal(media.loadCount, loads);
     assert.equal(media.currentTime, 7);
   }
-  // Exercise the actual freeze path: the generic fixture does not model
-  // browser tagName casing or computed styles, so playback tests above skip it.
-  for (const [panel, opacity] of [[100, 0.7], [65, 1]]) {
-    for (const [inlineOpacity, priority] of [['', ''], [String(opacity), 'important']]) {
+  for (const backgroundPlayback of [true, false]) {
+    for (const focusFirst of [true, false]) {
       const f = makeFixture();
-      const evaluate = source => vm.runInNewContext(source, f.context);
       let focused = true;
-      let fixtureNow = 1000;
-      f.context.Date = class extends Date { static now() { return fixtureNow; } };
       f.document.hasFocus = () => focused;
-      f.context.getComputedStyle = media => ({ opacity: media.style.getPropertyValue('opacity') || String(opacity) });
-      evaluate(f.payloadFor({ ui: 'wallpaper-only', userTransparency: panel, backgroundPlayback: false,
-        media: { type: 'video', localFile: true, fileUrl: 'blob:one', opacity } }, css));
+      f.context.getComputedStyle = () => ({ opacity: '0.7' });
+      vm.runInNewContext(f.payloadFor({ ui: 'wallpaper-only', userTransparency: 100, backgroundPlayback,
+        media: { type: 'video', localFile: true, fileUrl: 'blob:one', opacity: 0.7 } }, css), f.context);
       const state = f.window.__CODEX_DREAM_SKIN_STATE__;
-      let media = f.videoElements[0];
-      media.tagName = 'VIDEO';
-      media.readyState = 2;
-      media.currentTime = 7;
-      if (inlineOpacity) media.style.setProperty('opacity', inlineOpacity, priority);
+      const media = f.videoElements[0];
+      Object.assign(media, { tagName: 'VIDEO', readyState: 2, videoWidth: 320, videoHeight: 180, currentTime: 7 });
+      media.style.setProperty('opacity', '0.7', 'important');
       await state.playbackReady;
       const loads = media.loadCount;
-      let expectedInlineOpacity = inlineOpacity;
-      let expectedPriority = priority;
-      const blur = () => { focused = false; f.listeners.get('window:blur')({ type: 'blur' }); };
-      const focus = () => { focused = true; f.listeners.get('window:focus')({ type: 'focus' }); };
-      const assertRestored = () => {
-        assert.equal(media.style.getPropertyValue('opacity'), expectedInlineOpacity);
-        assert.equal(media.style.getPropertyPriority('opacity'), expectedPriority);
-        assert.equal(state.restoreFrozenVideoOpacity, undefined);
+      const canvases = f.canvasElements.length;
+      const focus = value => {
+        focused = value;
+        const type = value ? 'focus' : 'blur';
+        f.listeners.get('window:' + type)({ type });
       };
-      for (const event of ['seeked']) {
-        blur();
-        const frame = state.frozenFrame;
-        assert.ok(frame?.parentElement, 'Blur must capture a frame for focus recovery');
-        assert.equal(frame.style.visibility, 'hidden', 'A stale frame must not cover background video playback');
-        assert.equal(frame.captured.source, media);
-        assert.equal(media.paused, true);
-        assert.equal(media.style.getPropertyValue('opacity'), inlineOpacity,
-          'Blur must leave the live video visible while background playback continues');
-        assert.equal(media.style.getPropertyPriority('opacity'), priority);
-        blur();
-        assert.equal(state.frozenFrame, frame, 'Repeated blur must not overwrite the original opacity');
-        focus();
-        assert.equal(f.videoElements.at(-1), media, 'A normal focus return must keep the active decoder');
-        assert.equal(state.frozenFrame, frame, 'Keep the captured frame until a new video frame arrives');
-        assert.equal(frame.style.visibility, 'visible');
-        assert.equal(media.style.getPropertyValue('z-index'), '',
-          'Focus recovery preserves the wallpaper stacking order');
-        assert.equal(media.style.getPropertyValue('opacity'), inlineOpacity);
-        assert.equal(media.style.getPropertyPriority('opacity'), priority);
-        assert.equal(media.currentTime, 7, 'Normal focus return must preserve playback position');
-        assertRestored();
-        media.emit('seeked');
-        assert.equal(frame.parentElement !== null, true, 'The frame covers compositor settling');
-        const settle = [...f.timers.entries()].find(([, timer]) => timer.delay === 180);
-        assert.ok(settle);
-        f.timers.delete(settle[0]);
-        fixtureNow += 180;
-        settle[1].callback();
-        assert.equal(frame.parentElement, null, 'A decoded frame retires the recovery mask');
-        assert.equal(media.style.getPropertyValue('z-index'), '',
-          'Video stacking remains unchanged when the mask is removed');
-        assert.equal(state.frozenFrame, undefined);
-        assert.equal(media.paused, false);
-        await state.playbackReady;
-      }
-      f.document.hidden = true;
-      blur();
-      f.listeners.get('document:visibilitychange')();
-      f.document.hidden = false;
-      focus();
-      f.listeners.get('document:visibilitychange')();
-      assert.equal(f.videoElements.at(-1), media, 'A hidden surface keeps the active decoder');
-      assert.equal(media.loadCount, loads, 'Returning from hidden state does not reload the video');
-      assert.equal(media.style.getPropertyValue('opacity'), inlineOpacity,
-        'Visibility recovery preserves the live video opacity');
+      const hide = value => {
+        f.document.hidden = value;
+        f.listeners.get('document:visibilitychange')();
+      };
+      focus(false);
+      assert.equal(media.paused, !backgroundPlayback);
+      focus(true);
+      await state.playbackReady;
+      assert.equal(media.paused, false);
+      focus(false);
+      hide(true);
+      if (backgroundPlayback) media.currentTime = 25;
+      if (focusFirst) focus(true); else hide(false);
+      assert.equal(media.paused, !backgroundPlayback, 'Either hidden or unfocused still blocks auto-resume');
+      if (focusFirst) hide(false); else focus(true);
+      await state.playbackReady;
+      assert.equal(media.paused, false);
+      assert.equal(media.currentTime, backgroundPlayback ? 25 : 7);
+      assert.equal(f.nodes.get('codex-dream-skin-media'), media);
+      assert.equal(media.loadCount, loads);
+      assert.equal(f.canvasElements.length, canvases, 'No snapshot may overlay a newer video frame');
+      assert.equal(media.style.getPropertyValue('opacity'), '0.7');
+      assert.equal(media.style.getPropertyPriority('opacity'), 'important');
+      assert.equal(media.style.getPropertyValue('z-index'), '');
       state.cleanup();
     }
   }

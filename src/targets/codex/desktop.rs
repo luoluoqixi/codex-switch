@@ -219,7 +219,12 @@ fn close_running_status(status: &AppStatus, close: impl FnOnce() -> Result<()>) 
     Ok(true)
 }
 
-pub(crate) fn perform(app: DesktopApp, action: AppAction, paths: &[String; 1]) -> Result<String> {
+pub(crate) fn perform(
+    app: DesktopApp,
+    action: AppAction,
+    paths: &[String; 1],
+    background_playback: bool,
+) -> Result<String> {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let before = inspect(paths)?
@@ -257,7 +262,8 @@ pub(crate) fn perform(app: DesktopApp, action: AppAction, paths: &[String; 1]) -
             })?;
         }
         if !matches!(action, AppAction::Close) {
-            platform::launch(&before)?;
+            let arguments = crate::targets::codex::themes::launch_arguments(background_playback)?;
+            platform::launch(&before, &arguments)?;
             wait_for(app, paths, true).context(crate::tr!(
                 "desktop.the_open_request_was_sent_but_the_app_is"
             ))?;
@@ -267,7 +273,7 @@ pub(crate) fn perform(app: DesktopApp, action: AppAction, paths: &[String; 1]) -
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        let _ = (app, action, paths);
+        let _ = (app, action, paths, background_playback);
         bail!(crate::tr!(
             "desktop.app_launch_controls_are_supported_on_windows_and_macos"
         ))

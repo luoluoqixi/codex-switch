@@ -101,14 +101,14 @@ fn debug_ports() -> Result<Vec<u16>> {
 }
 
 /// Only the user's existing Open/Restart command consumes these arguments.
-pub(crate) fn launch_arguments() -> Result<Vec<OsString>> {
+pub(crate) fn launch_arguments(background_playback: bool) -> Result<Vec<OsString>> {
     let profile = current_profile().context(crate::tr!(
         "themes.the_theme_runtime_directory_is_not_initialized"
     ))?;
     fs::create_dir_all(&profile).context(crate::tr!(
         "themes.could_not_create_the_codex_browser_data_directory_for"
     ))?;
-    Ok(debug_arguments(&profile))
+    Ok(debug_arguments(&profile, background_playback))
 }
 
 /// The browser profile follows the theme state into the application directory.
@@ -131,17 +131,16 @@ fn current_profile() -> Option<PathBuf> {
     Some(profile)
 }
 
-fn debug_arguments(profile: &Path) -> Vec<OsString> {
+fn debug_arguments(profile: &Path, background_playback: bool) -> Vec<OsString> {
     let mut arguments = vec![
         "--remote-debugging-address=127.0.0.1".into(),
         format!("--remote-debugging-port={DEBUG_PORT}").into(),
         format!("--user-data-dir={}", profile.display()).into(),
     ];
-    #[cfg(target_os = "windows")]
-    // Windows may occlude a fully covered window without updating
-    // document.hidden. Chromium can then suppress the native video surface
-    // while audio keeps playing; Antigravity starts with this feature off.
-    arguments.push("--disable-features=CalculateNativeWinOcclusion".into());
+    // Keep the covered video surface alive only when background playback is intended.
+    if cfg!(target_os = "windows") && background_playback {
+        arguments.push("--disable-features=CalculateNativeWinOcclusion".into());
+    }
     arguments
 }
 
