@@ -510,7 +510,7 @@ mod tests {
                             "editor" => WindowKind::Editor,
                             _ => panic!("Unknown auxiliary preview: {kind}"),
                         };
-                        open_auxiliary_window_at(owner, kind, Some(String::new()), Some(handle), cx);
+                        open_auxiliary_window_at(owner, kind, Some(Default::default()), Some(handle), cx);
                     }
                 });
             });

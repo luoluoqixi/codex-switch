@@ -84,7 +84,7 @@ impl Switcher {
     pub(super) fn show_auxiliary_window(
         &mut self,
         kind: WindowKind,
-        config: Option<String>,
+        config: Option<EditorFiles>,
         cx: &mut Context<Self>,
     ) {
         let owner = cx.entity();
@@ -97,7 +97,7 @@ impl Switcher {
 fn open_auxiliary_window(
     owner: Entity<Switcher>,
     kind: WindowKind,
-    config: Option<String>,
+    config: Option<EditorFiles>,
     cx: &mut App,
 ) {
     if kind.is_dialog() && crate::platform::native_modal::activate(cx) {
@@ -116,7 +116,7 @@ fn open_auxiliary_window(
 pub(super) fn open_auxiliary_window_at(
     owner: Entity<Switcher>,
     kind: WindowKind,
-    config: Option<String>,
+    config: Option<EditorFiles>,
     parent: Option<AnyWindowHandle>,
     cx: &mut App,
 ) {
@@ -221,7 +221,7 @@ fn open_in_app_dialog(
 impl AuxiliaryWindow {
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match &self.content {
-            WindowContent::Editor(editor) => editor.state.focus_handle(cx),
+            WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
             WindowContent::Versions(_) => self.focus.clone(),
         }
@@ -234,7 +234,7 @@ impl AuxiliaryWindow {
     pub(super) fn new(
         owner: Entity<Switcher>,
         kind: WindowKind,
-        config: Option<String>,
+        config: Option<EditorFiles>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -249,7 +249,7 @@ impl AuxiliaryWindow {
         };
         let focus = cx.focus_handle();
         let initial_focus = match &content {
-            WindowContent::Editor(editor) => editor.state.focus_handle(cx),
+            WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
             WindowContent::Versions(_) => focus.clone(),
             WindowContent::NewBackup(form) => form.name.focus_handle(cx),
         };
@@ -286,9 +286,9 @@ impl AuxiliaryWindow {
                 }
                 if event.success {
                     if let WindowContent::Editor(editor) = &mut this.content
-                        && let Some(config) = &event.saved_config
+                        && let Some((file, config)) = &event.saved_config
                     {
-                        editor.mark_saved(config.clone());
+                        editor.mark_saved(*file, config.clone());
                     }
                     this.error.clear();
                     this.message = event.message.clone();
@@ -315,19 +315,23 @@ impl AuxiliaryWindow {
                     }
                 },
             )),
-            WindowContent::Editor(editor) => subscriptions.push(cx.subscribe_in(
-                &editor.state,
-                window,
-                |this, _, event, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.error.clear();
-                        if let WindowContent::Editor(editor) = &mut this.content {
-                            editor.discard_pending = false;
-                        }
-                        cx.notify();
-                    }
-                },
-            )),
+            WindowContent::Editor(editor) => {
+                for document in &editor.documents {
+                    subscriptions.push(cx.subscribe_in(
+                        &document.state,
+                        window,
+                        |this, _, event, _, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                this.error.clear();
+                                if let WindowContent::Editor(editor) = &mut this.content {
+                                    editor.discard_pending = false;
+                                }
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+            }
             WindowContent::Versions(_) => {}
         }
         if !kind.is_dialog() {
@@ -411,7 +415,9 @@ impl AuxiliaryWindow {
 
     pub(super) fn render_footer(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (dirty, pending) = match &self.content {
-            WindowContent::Editor(editor) => (editor.is_dirty(cx), editor.discard_pending),
+            WindowContent::Editor(editor) => {
+                (editor.current().can_save(cx), editor.discard_pending)
+            }
             _ => (false, false),
         };
         div()
@@ -430,7 +436,7 @@ impl AuxiliaryWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let WindowContent::Editor(editor) = &mut this.content {
                             editor.discard_pending = false;
-                            editor.state.focus_handle(cx).focus(window, cx);
+                            editor.current().state.focus_handle(cx).focus(window, cx);
                         }
                         cx.notify();
                     }))
@@ -459,11 +465,11 @@ impl AuxiliaryWindow {
                             cx.listener(|this, _, window, cx| this.create_backup(window, cx)),
                         ),
                 ),
-                WindowContent::Editor(_) => Some(
+                WindowContent::Editor(editor) => Some(
                     Button::new("save-config")
                         .primary()
                         .icon(IconName::Save)
-                        .label(crate::tr!("auxiliary_window.save"))
+                        .label(crate::tr!("config_editor.save_file"; file = editor.current().file.name()))
                         .disabled(busy || !dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.save_editor(window, cx))),
                 ),
@@ -586,7 +592,7 @@ pub(super) mod tests {
             open_auxiliary_window_at(
                 owner.clone(),
                 WindowKind::Editor,
-                Some(String::new()),
+                Some(Default::default()),
                 Some(parent),
                 cx,
             );

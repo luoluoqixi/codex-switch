@@ -19,7 +19,7 @@ mod workspace_tests;
 use crate::media_library::LiveWallpaperKind;
 use crate::persistence::settings::{AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage};
 use crate::targets::codex::desktop::{self, AppAction, AppStatus, DesktopApp};
-use crate::targets::codex::profile_store::{Profile, Snapshot, Store};
+use crate::targets::codex::profile_store::{ConfigFile, EditorFiles, Profile, Snapshot, Store};
 use crate::targets::codex::themes::{ComposerTransparency, ThemeService, ThemeSnapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,7 +138,7 @@ enum Operation {
     Desktop(DesktopApp, AppAction),
     OpenInstallation(DesktopApp),
     ReadConfig,
-    SaveConfig(String, String),
+    SaveConfig(ConfigFile, Option<String>, String),
     SelectTheme(Option<String>),
     ImportThemes(Vec<PathBuf>),
     ImportMedia(crate::media_library::MediaMode, Vec<PathBuf>),
@@ -197,7 +197,7 @@ pub(crate) struct OperationFinished {
     pub(crate) success: bool,
     pub(crate) close_window: bool,
     pub(crate) message: String,
-    pub(crate) saved_config: Option<String>,
+    pub(crate) saved_config: Option<(ConfigFile, String)>,
 }
 
 impl EventEmitter<OperationFinished> for Switcher {}
@@ -208,8 +208,8 @@ struct Outcome {
     selected: Option<String>,
     reveal: Option<PathBuf>,
     open_path: Option<PathBuf>,
-    config: Option<String>,
-    saved_config: Option<String>,
+    config: Option<EditorFiles>,
+    saved_config: Option<(ConfigFile, String)>,
 }
 
 pub(crate) struct Switcher {
@@ -602,7 +602,7 @@ impl Switcher {
             }
             Operation::OpenInstallation(_) => crate::tr!("view.locating_chatgpt").into(),
             Operation::ReadConfig => crate::tr!("view.reading_config_toml").into(),
-            Operation::SaveConfig(_, _) => crate::tr!("view.saving_config_toml").into(),
+            Operation::SaveConfig(file, _, _) => crate::tr!("view.saving_file"; file = file.name()),
             Operation::SelectTheme(_) => crate::tr!("view.switching_theme").into(),
             Operation::ApplyImage(_, _) => crate::tr!("media.applying_image").into(),
             Operation::ApplyVideo(_, _, _) => crate::tr!("media.applying_video").into(),
@@ -762,13 +762,18 @@ impl Switcher {
                     config: Some(config),
                     ..Default::default()
                 }),
-                Operation::SaveConfig(original, edited) => store
-                    .save_config(&original, &edited)
-                    .map(|message| Outcome {
-                        message,
-                        saved_config: Some(edited),
-                        ..Default::default()
-                    }),
+                Operation::SaveConfig(file, original, edited) => match file {
+                    ConfigFile::Config => store.save_config(
+                        original.as_deref().expect("config.toml is required"),
+                        &edited,
+                    ),
+                    ConfigFile::Auth => store.save_auth(original.as_deref(), &edited),
+                }
+                .map(|message| Outcome {
+                    message,
+                    saved_config: Some((file, edited)),
+                    ..Default::default()
+                }),
                 Operation::SelectTheme(id) => {
                     theme_service
                         .select(&theme_directory, id)

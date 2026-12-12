@@ -70,6 +70,50 @@ fn open_workspace(
 }
 
 #[gpui_kit::test]
+fn editor_tabs_keep_unsaved_drafts_separate(cx: &mut TestAppContext) {
+    use super::auxiliary_window::{AuxiliaryWindow, WindowContent, WindowKind};
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, workspace) = open_workspace(cx, fixture.path());
+    let (handle, view) = cx.update(|cx| {
+        let owner = workspace.read(cx).codex().clone();
+        gpui_kit::open_window(options(size(px(560.), px(380.))), cx, |window, cx| {
+            cx.new(|cx| {
+                AuxiliaryWindow::new(
+                    owner,
+                    WindowKind::Editor,
+                    Some(Default::default()),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("model = 'test'", cx);
+        window.within("config-files").click(1usize, cx);
+        assert!(view.read(cx).has_unsaved_config(cx));
+        let WindowContent::Editor(editor) = &view.read(cx).content else {
+            unreachable!()
+        };
+        assert_eq!(editor.current().state.read(cx).value().as_ref(), "{}");
+        window.input(" ", cx);
+        window.within("config-files").click(0usize, cx);
+        let WindowContent::Editor(editor) = &view.read(cx).content else {
+            unreachable!()
+        };
+        assert_eq!(
+            editor.current().state.read(cx).value().as_ref(),
+            "model = 'test'"
+        );
+        assert!(editor.documents[1].state.read(cx).value().contains(' '));
+        assert!(!fixture.path().join("auth.json").exists());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContext) {
     let fixture = tempfile::tempdir().unwrap();
     let (handle, workspace) = open_workspace(cx, fixture.path());

@@ -1,13 +1,13 @@
 //! Codex profile store built on top of [`crate::persistence::profiles`].
 //!
 //! Manages `~/.codex/config.toml` (required) and `~/.codex/auth.json` (optional)
-//! alongside Codex-specific TOML/JSON validation, `config.toml` editing, and
+//! alongside Codex-specific TOML/JSON validation, configuration editing, and
 //! application settings compatibility.
 pub(crate) use crate::persistence::settings::{
     AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage, StartupPreferences,
 };
 use crate::persistence::{
-    files::{read_optional, replace_all},
+    files::{read_optional, replace_all, stage},
     paths::application_directory,
     profiles::{ManagedFile, ProfileRepository, ProfileSpec, SwitchOutcome, display_time},
     settings as settings_persistence,
@@ -18,6 +18,27 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
+
+#[derive(Default)]
+pub(crate) struct EditorFiles {
+    pub config: String,
+    pub auth: Option<Result<String, String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigFile {
+    Config,
+    Auth,
+}
+
+impl ConfigFile {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Config => "config.toml",
+            Self::Auth => "auth.json",
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Summary {
@@ -242,12 +263,46 @@ impl Store {
         Ok(snapshot)
     }
 
-    pub fn read_config(&self) -> Result<String> {
+    pub fn read_config(&self) -> Result<EditorFiles> {
+        let _lock = self.repo.lock()?;
         let bytes = read_optional(&self.root.join("config.toml"))?.context(crate::tr!(
             "store.config_toml_no_longer_exists_refresh_and_try_again"
         ))?;
-        String::from_utf8(bytes)
-            .map_err(|_| anyhow::anyhow!(crate::tr!("store.config_toml_is_not_a_valid_utf_8_file")))
+        let config = String::from_utf8(bytes).map_err(|_| {
+            anyhow::anyhow!(crate::tr!("store.config_toml_is_not_a_valid_utf_8_file"))
+        })?;
+        let auth = read_optional(&self.root.join("auth.json"))
+            .map_err(|err| err.to_string())
+            .transpose()
+            .map(|result| {
+                result.and_then(|bytes| {
+                    String::from_utf8(bytes).map_err(|_| crate::tr!("store.auth_utf8").to_string())
+                })
+            });
+        Ok(EditorFiles { config, auth })
+    }
+
+    pub fn save_auth(&self, original: Option<&str>, edited: &str) -> Result<String> {
+        anyhow::ensure!(
+            valid_auth(edited.as_bytes()),
+            crate::tr!("store.auth_object_required")
+        );
+        let _lock = self.repo.lock()?;
+        let path = self.root.join("auth.json");
+        let staged = stage(&path, edited.as_bytes())?;
+        if let Some(original) = original {
+            anyhow::ensure!(
+                read_optional(&path)?.as_deref() == Some(original.as_bytes()),
+                crate::tr!("store.auth_changed")
+            );
+            staged.persist(&path).map_err(|err| err.error)?;
+        } else if let Err(err) = staged.persist_noclobber(&path) {
+            if err.error.kind() == io::ErrorKind::AlreadyExists {
+                bail!(crate::tr!("store.auth_changed"));
+            }
+            return Err(err.error.into());
+        }
+        Ok(crate::tr!("store.auth_saved").into())
     }
 
     pub fn save_config(&self, original: &str, edited: &str) -> Result<String> {
@@ -477,6 +532,46 @@ mod tests {
         )
         .unwrap();
         (directory, store)
+    }
+
+    #[test]
+    fn editor_creates_auth_only_on_explicit_save_and_preserves_config() {
+        let (_dir, store) = fixture();
+        let path = store.root.join("auth.json");
+        fs::remove_file(&path).unwrap();
+        let files = store.read_config().unwrap();
+        assert!(files.auth.is_none());
+        store
+            .save_config(&files.config, "model = 'edited'")
+            .unwrap();
+        assert!(!path.exists());
+        store.save_auth(None, "{}").unwrap();
+        let original = store.read_config().unwrap().auth.unwrap().unwrap();
+        assert_eq!(original, "{}");
+        let edited = r#"{"example":true}"#;
+        store.save_auth(Some(&original), edited).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), edited);
+        assert_eq!(store.read_config().unwrap().config, "model = 'edited'");
+    }
+
+    #[test]
+    fn editor_rejects_invalid_auth_and_external_changes() {
+        let (_dir, store) = fixture();
+        let path = store.root.join("auth.json");
+        let original = store.read_config().unwrap().auth.unwrap().unwrap();
+        for invalid in ["[]", "private invalid text"] {
+            let error = store.save_auth(Some(&original), invalid).unwrap_err();
+            assert!(!error.to_string().contains(invalid));
+        }
+        assert!(store.save_auth(None, "{}").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        fs::write(&path, [0xff]).unwrap();
+        assert!(store.read_config().unwrap().auth.unwrap().is_err());
+        assert!(store.save_auth(Some(&original), "{}").is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0xff]);
+        fs::remove_file(&path).unwrap();
+        assert!(store.save_auth(Some(&original), "{}").is_err());
+        assert!(!path.exists());
     }
 
     #[test]
