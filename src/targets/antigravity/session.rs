@@ -29,12 +29,14 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(900);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const EVENT_DRAIN_WAIT: Duration = Duration::from_millis(20);
@@ -339,7 +341,8 @@ pub(crate) struct AntigravitySession {
     tx: Sender<SessionCommand>,
     snapshot: Arc<Mutex<SessionSnapshot>>,
     updates: async_channel::Receiver<()>,
-    worker: Option<JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
+    stopped: Receiver<()>,
 }
 
 impl AntigravitySession {
@@ -351,11 +354,13 @@ impl AntigravitySession {
     pub(crate) fn inert() -> Self {
         let (tx, _rx) = mpsc::channel();
         let (_notify_tx, notify_rx) = async_channel::bounded(1);
+        let (_stopped_tx, stopped) = mpsc::channel();
         Self {
             tx,
             snapshot: Arc::new(Mutex::new(SessionSnapshot::default())),
             updates: notify_rx,
-            worker: None,
+            stopping: Arc::default(),
+            stopped,
         }
     }
 
@@ -364,15 +369,22 @@ impl AntigravitySession {
         let (notify_tx, notify_rx) = async_channel::bounded(1);
         let snapshot = Arc::new(Mutex::new(SessionSnapshot::default()));
         let shared = Arc::clone(&snapshot);
-        let worker = thread::Builder::new()
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stopping);
+        let (stopped_tx, stopped) = mpsc::channel();
+        let _ = thread::Builder::new()
             .name("antigravity-cdp-session".into())
-            .spawn(move || run_worker(initial, rx, shared, notify_tx, backend))
-            .ok();
+            .spawn(move || {
+                run_worker(initial, rx, shared, notify_tx, backend, worker_stop);
+                // Signal only after the worker has dropped its capture and connections.
+                let _ = stopped_tx.send(());
+            });
         Self {
             tx,
             snapshot,
             updates: notify_rx,
-            worker,
+            stopping,
+            stopped,
         }
     }
 
@@ -420,10 +432,11 @@ impl AntigravitySession {
 
 impl Drop for AntigravitySession {
     fn drop(&mut self) {
+        // Prioritize shutdown over queued work and wake an idle worker immediately.
+        self.stopping.store(true, Ordering::Release);
         let _ = self.tx.send(SessionCommand::Shutdown);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        // A synchronous probe or capture teardown can outlast the UI's exit budget.
+        let _ = self.stopped.recv_timeout(SHUTDOWN_GRACE);
     }
 }
 
@@ -438,6 +451,7 @@ struct AttachedTarget {
 
 struct WorkerState<B: SessionBackend> {
     config: SessionConfig,
+    stopping: Arc<AtomicBool>,
     backend: B,
     attached: HashMap<String, AttachedTarget>,
     attached_port: Option<u16>,
@@ -459,8 +473,10 @@ fn run_worker<B: SessionBackend>(
     snapshot: Arc<Mutex<SessionSnapshot>>,
     notify: async_channel::Sender<()>,
     backend: B,
+    stopping: Arc<AtomicBool>,
 ) {
     let mut worker = WorkerState {
+        stopping,
         config: initial,
         backend,
         attached: HashMap::new(),
@@ -478,7 +494,7 @@ fn run_worker<B: SessionBackend>(
     worker.sync_once(false);
     let mut last_sync = Instant::now();
 
-    loop {
+    while !worker.is_stopping() {
         let active = worker.config.localization_enabled || worker.config.theme.selected.is_some();
         let sync_interval = if active {
             ACTIVE_POLL_INTERVAL
@@ -493,6 +509,7 @@ fn run_worker<B: SessionBackend>(
             sync_interval
         };
         match rx.recv_timeout(timeout) {
+            _ if worker.is_stopping() => break,
             Ok(SessionCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(SessionCommand::Configure(next)) => {
                 let loc_turned_off =
@@ -558,6 +575,10 @@ fn run_worker<B: SessionBackend>(
 }
 
 impl<B: SessionBackend> WorkerState<B> {
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
     fn publish(&self, state: LocalizationState, theme_state: ThemeRuntimeState) {
         let next = SessionSnapshot {
             state,
@@ -716,6 +737,9 @@ impl<B: SessionBackend> WorkerState<B> {
     }
 
     fn sync_once(&mut self, periodic: bool) {
+        if self.is_stopping() {
+            return;
+        }
         let loc_enabled = self.config.localization_enabled;
         let theme_selected = self.config.theme.selected.is_some();
 
@@ -727,7 +751,13 @@ impl<B: SessionBackend> WorkerState<B> {
             None
         };
 
+        if self.is_stopping() {
+            return;
+        }
         let discovery = self.backend.discover_endpoint(&self.config.custom_app_path);
+        if self.is_stopping() {
+            return;
+        }
         let (endpoint, app_path) = match discovery {
             Ok(Some(found)) => found,
             Ok(None) => {
@@ -794,6 +824,9 @@ impl<B: SessionBackend> WorkerState<B> {
             }
         };
 
+        if self.is_stopping() {
+            return;
+        }
         let theme_payload = match theme_payload_result {
             Some(Ok(Some(payload))) => Some(Ok(payload)),
             Some(Err(err)) => Some(Err(err)),
@@ -841,6 +874,9 @@ impl<B: SessionBackend> WorkerState<B> {
         let mut theme_failures = Vec::new();
 
         for item in classified {
+            if self.is_stopping() {
+                return;
+            }
             let is_main = matches!(item.kind, TargetKind::MainPage { .. });
             let needs_attach = loc_enabled || (theme_wants_attach && is_main);
             if !needs_attach {
@@ -861,6 +897,9 @@ impl<B: SessionBackend> WorkerState<B> {
                 }
             };
 
+            if self.is_stopping() {
+                return;
+            }
             if loc_enabled {
                 match self.sync_localization_on_attached(&id) {
                     Ok(true) => loc_applied += 1,
@@ -876,7 +915,7 @@ impl<B: SessionBackend> WorkerState<B> {
                 }
             }
 
-            if is_main {
+            if is_main && !self.is_stopping() {
                 if let Some(Ok(payload)) = &theme_payload {
                     match self.sync_theme_on_attached(&id, payload) {
                         Ok(true) => theme_applied += 1,
@@ -892,6 +931,9 @@ impl<B: SessionBackend> WorkerState<B> {
             }
         }
 
+        if self.is_stopping() {
+            return;
+        }
         let live_stream_error = self
             .sync_live_stream(
                 theme_payload.as_ref().and_then(|res| res.as_ref().ok()),
@@ -968,6 +1010,9 @@ impl<B: SessionBackend> WorkerState<B> {
         let mut translated = 0usize;
         let mut themed = 0usize;
         for item in classified {
+            if self.is_stopping() {
+                break;
+            }
             let expected_fp = self.config.localization.fingerprint_for(&item.kind);
             let Ok(mut conn) = CdpConnection::connect(&item.target.ws_url, port, "page", |p| {
                 self.backend.verify_port(p, app_path)
@@ -979,7 +1024,8 @@ impl<B: SessionBackend> WorkerState<B> {
             {
                 translated += 1;
             }
-            if matches!(item.kind, TargetKind::MainPage { .. })
+            if !self.is_stopping()
+                && matches!(item.kind, TargetKind::MainPage { .. })
                 && let Ok(value) = conn.evaluate(&probe_theme_expression(None, None))
                 && ThemeProbeState::from_cdp_value(&value).installed
             {
@@ -1418,12 +1464,7 @@ mod tests {
         themes::{AntigravityThemeEffects, AntigravityThemeSource},
     };
     use serde_json::Value;
-    use std::{
-        fs,
-        net::TcpListener,
-        sync::atomic::{AtomicBool, Ordering},
-        time::Instant,
-    };
+    use std::{fs, net::TcpListener, thread::JoinHandle, time::Instant};
     use tungstenite::Message;
 
     #[derive(Clone)]
@@ -1828,6 +1869,61 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    fn shutdown_does_not_wait_for_a_stalled_probe_or_run_queued_work() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let session = AntigravitySession::with_backend(
+            SessionConfig::default(),
+            MockBackend {
+                port,
+                target_id: "win-1".into(),
+                target_url: "https://127.0.0.1:10150/c/conv".into(),
+                live: MockLiveTelemetry::default(),
+            },
+        );
+        let updates = session.updates();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        let request: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(request["method"], "Runtime.evaluate");
+        session.probe_now();
+
+        // Withhold the first reply until Drop returns. The regular CDP timeout is 15 s.
+        let start = Instant::now();
+        drop(session);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "shutdown took {elapsed:?}"
+        );
+        socket
+            .send(Message::Text(
+                json!({
+                    "id": request["id"], "result": {"result": {"value": null}}
+                })
+                .to_string()
+                .into(),
+            ))
+            .unwrap();
+        // The worker should release the connection without another probe or reconnect.
+        assert!(socket.read().is_err());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !updates.is_closed() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(updates.is_closed());
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
