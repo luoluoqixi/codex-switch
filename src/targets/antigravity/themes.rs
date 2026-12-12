@@ -600,18 +600,32 @@ enum ResolvedMedia {
     LiveFrames(LiveWallpaperSpec),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThemeOptions {
+    pub(crate) background_playback: bool,
+    pub(crate) settings_theme: bool,
+}
+impl Default for ThemeOptions {
+    fn default() -> Self {
+        Self {
+            background_playback: true,
+            settings_theme: true,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn prepare_payload(
     state: &AntigravityThemeState,
     media_library_path: Option<&Path>,
 ) -> Result<Option<PreparedThemePayload>> {
-    prepare_payload_with_options(state, media_library_path, true)
+    prepare_payload_with_options(state, media_library_path, ThemeOptions::default())
 }
 
 pub(crate) fn prepare_payload_with_options(
     state: &AntigravityThemeState,
     media_library_path: Option<&Path>,
-    background_playback: bool,
+    options: ThemeOptions,
 ) -> Result<Option<PreparedThemePayload>> {
     let Some(source) = state.selected.as_ref() else {
         return Ok(None);
@@ -677,7 +691,7 @@ pub(crate) fn prepare_payload_with_options(
         media_identity,
         custom_css.as_deref().unwrap_or_default(),
         &effects,
-        background_playback,
+        options,
     );
 
     let css = build_theme_css(&effects);
@@ -695,7 +709,7 @@ pub(crate) fn prepare_payload_with_options(
         custom_css.as_deref(),
         &media,
         &effects,
-        background_playback,
+        options,
     )?;
 
     Ok(Some(PreparedThemePayload {
@@ -1017,10 +1031,10 @@ fn compute_fingerprint(
     media_identity: &str,
     custom_css: &str,
     effects: &AntigravityThemeEffects,
-    background_playback: bool,
+    options: ThemeOptions,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"ag-theme-v5:");
+    hasher.update(b"ag-theme-v6:");
     hasher.update(source.id().as_bytes());
     hasher.update(b"\nmedia:");
     hasher.update(media_identity.as_bytes());
@@ -1028,7 +1042,7 @@ fn compute_fingerprint(
     hasher.update(custom_css.as_bytes());
     hasher.update(
         format!(
-            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};gv={};bp={};f={}",
+            "\nt={};r={};b={};c={};co={};fu={};m={};v={};s={};gm={};gv={};bp={};settings={};f={}",
             effects.transparency,
             effects.wallpaper_reveal,
             effects.wallpaper_blur,
@@ -1040,7 +1054,8 @@ fn compute_fingerprint(
             effects.video_speed_tenths,
             effects.global_muted,
             effects.global_volume,
-            background_playback,
+            options.background_playback,
+            options.settings_theme,
             effects.framing.json()
         )
         .as_bytes(),
@@ -1178,7 +1193,8 @@ body[data-agy-theme] .agy-sheet,
 }}
 #codex-switch-ag-theme-media > img,
 #codex-switch-ag-theme-media > video,
-#codex-switch-ag-theme-media > canvas {{
+#codex-switch-ag-theme-media > canvas,
+.settings-modal-container > .codex-switch-ag-settings-frame {{
   width: 100%;
   height: 100%;
   display: block;
@@ -1216,6 +1232,18 @@ body[data-agy-theme] .agy-sheet,
   background-color: var(--codex-switch-dialog-bg) !important;
   backdrop-filter: blur(16px);
 }}
+.settings-modal-container[data-codex-switch-snapshot] {{
+  isolation: isolate;
+  background-color: var(--codex-switch-base-bg) !important;
+  backdrop-filter: none;
+}}
+.settings-modal-container > .codex-switch-ag-settings-frame {{
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: {media_opacity:.3};
+  pointer-events: none;
+}}
 "#
     )
 }
@@ -1226,7 +1254,7 @@ fn build_install_script(
     custom_css: Option<&str>,
     media: &ResolvedMedia,
     effects: &AntigravityThemeEffects,
-    background_playback: bool,
+    options: ThemeOptions,
 ) -> Result<String> {
     let media_config = match media {
         ResolvedMedia::None => json!({ "kind": "none" }),
@@ -1241,20 +1269,30 @@ fn build_install_script(
             "muted": effects.effective_muted(),
             "volume": effects.effective_volume_ratio(),
             "playbackRate": f64::from(effects.video_speed_tenths) / 10.0,
-            "backgroundPlayback": background_playback,
+            "backgroundPlayback": options.background_playback,
         }),
         ResolvedMedia::LiveFrames(spec) => json!({
             "kind": "web-frames",
             "identity": spec.identity,
             "framing": effects.framing.json(),
             "wallpaperReveal": f64::from(effects.wallpaper_reveal) / 100.0,
-            "backgroundPlayback": background_playback,
+            "backgroundPlayback": options.background_playback,
         }),
     };
 
     let fp_json = serde_json::to_string(fingerprint)?;
     let css_json = serde_json::to_string(css)?;
     let custom_css_json = serde_json::to_string(custom_css.unwrap_or_default())?;
+    let settings_snapshot = if options.settings_theme && !matches!(media, ResolvedMedia::None) {
+        include_str!("settings_snapshot.js")
+    } else {
+        ""
+    };
+    let snapshot_init = if settings_snapshot.is_empty() {
+        "null"
+    } else {
+        "settingsSnapshot(host)"
+    };
     let media_json = serde_json::to_string(&media_config)?;
 
     Ok(format!(
@@ -1419,6 +1457,7 @@ fn build_install_script(
         host.appendChild(canvas);
       }}
       if (canvas.dataset.codexSwitchIdentity !== media.identity) {{
+        delete canvas.dataset.frameReady;
         canvas.dataset.codexSwitchIdentity = media.identity;
         const ctx = canvas.getContext('2d');
         if (ctx && canvas.width > 0 && canvas.height > 0) ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1523,7 +1562,11 @@ fn build_install_script(
             if (window.__CODEX_SWITCH_AG_THEME_STATE__?.identity !== expectedId || !canvas.isConnected) return;
             if (canvas.width !== frame.width) canvas.width = frame.width;
             if (canvas.height !== frame.height) canvas.height = frame.height;
-            canvas.getContext('2d')?.drawImage(frame, 0, 0);
+            canvas.getContext('2d').drawImage(frame, 0, 0);
+            if (!canvas.dataset.frameReady) {{
+              canvas.dataset.frameReady = 'true';
+              canvas.dispatchEvent(new Event('codex-switch-first-frame'));
+            }}
           }} catch {{
             // Ignore malformed frames; the capture loop sends newer frames.
           }} finally {{
@@ -1610,6 +1653,8 @@ fn build_install_script(
   if (typeof window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__ === 'function') {{
     try {{ window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__(); }} catch {{}}
   }}
+  {settings_snapshot}
+  const snapshot = {snapshot_init};
   const updateComposerOccluded = () => {{
     const vp = document.querySelector('[data-testid="autoscroll-viewport"]');
     const occluded = Boolean(vp && (vp.scrollHeight - vp.scrollTop - vp.clientHeight) > 24);
@@ -1629,10 +1674,14 @@ fn build_install_script(
   }};
   document.addEventListener('scroll', scheduleOccluded, true);
   window.addEventListener('resize', scheduleOccluded, {{ passive: true }});
-  const scrollObserver = new MutationObserver(scheduleOccluded);
+  const scrollObserver = new MutationObserver(records => {{
+    snapshot?.sync(records);
+    scheduleOccluded();
+  }});
   scrollObserver.observe(document.body, {{ childList: true, subtree: true }});
   updateComposerOccluded();
   window.__CODEX_SWITCH_AG_SCROLL_DISPOSE__ = () => {{
+    snapshot?.dispose();
     if (scrollRaf) cancelAnimationFrame(scrollRaf);
     document.removeEventListener('scroll', scheduleOccluded, true);
     window.removeEventListener('resize', scheduleOccluded);
@@ -1750,6 +1799,20 @@ mod tests {
         assert!(p1.install_script.contains("codex-switch-ag-theme-media"));
         assert!(p1.install_script.contains("--shell-canvas"));
 
+        let off = prepare_payload_with_options(
+            &state,
+            None,
+            ThemeOptions {
+                settings_theme: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(p1.fingerprint, off.fingerprint);
+        assert!(p1.install_script.contains("settingsSnapshot(host)"));
+        assert!(!off.install_script.contains("settingsSnapshot(host)"));
+        assert!(off.install_script.contains("data:image/png;base64,"));
         state.effects.transparency = 85;
         let p2 = prepare_payload(&state, None).unwrap().unwrap();
         assert_ne!(p1.fingerprint, p2.fingerprint);
@@ -1869,9 +1932,16 @@ mod tests {
             p.install_script
                 .contains("__CODEX_SWITCH_AG_VIDEO_DISPOSE__")
         );
-        let paused_in_background = prepare_payload_with_options(&video_state, None, false)
-            .unwrap()
-            .unwrap();
+        let paused_in_background = prepare_payload_with_options(
+            &video_state,
+            None,
+            ThemeOptions {
+                background_playback: false,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
         assert!(
             paused_in_background
                 .install_script
@@ -1951,12 +2021,19 @@ mod tests {
             let loaded = load_state(&state_path).unwrap();
             assert_eq!(loaded.selected, state.selected);
 
-            let bg_on = prepare_payload_with_options(&loaded, None, true)
+            let bg_on = prepare_payload_with_options(&loaded, None, ThemeOptions::default())
                 .unwrap()
                 .unwrap();
-            let bg_off = prepare_payload_with_options(&loaded, None, false)
-                .unwrap()
-                .unwrap();
+            let bg_off = prepare_payload_with_options(
+                &loaded,
+                None,
+                ThemeOptions {
+                    background_playback: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
             let spec = bg_on
                 .live_wallpaper
                 .expect("live wallpaper should produce LiveWallpaperSpec");

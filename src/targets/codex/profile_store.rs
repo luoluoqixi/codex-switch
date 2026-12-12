@@ -1184,6 +1184,7 @@ mod tests {
         fs::create_dir_all(store.backups()).unwrap();
         let path = store.backups().join("settings.json");
         fs::write(&path, r#"{"maxVersions":10}"#).unwrap();
+        assert!(store.settings().unwrap().antigravity_settings_theme);
         assert!(!store.settings().unwrap().wallpaper_preview_hover_only);
         assert!(
             store
@@ -1219,6 +1220,7 @@ mod tests {
                 theme_video_directory: "D:/Videos".into(),
                 wallpaper_engine_directory: "D:/SteamLibrary".into(),
                 wallpaper_engine_app_path: "D:/Apps/wallpaper64.exe".into(),
+                antigravity_settings_theme: false,
                 gif_fps: 8,
                 wallpaper_preview_hover_only: true,
                 launch_at_login: true,
@@ -1263,6 +1265,7 @@ mod tests {
                 loaded.wallpaper_engine_directory,
                 settings.wallpaper_engine_directory
             );
+            assert!(!loaded.antigravity_settings_theme);
             assert_eq!(loaded.gif_fps, 8);
             assert!(loaded.wallpaper_preview_hover_only);
             assert_eq!(

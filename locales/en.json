@@ -492,6 +492,7 @@
   "settings_window.choose": "Choose…",
   "settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_app": "Leave blank to detect automatically, or select ChatGPT.app.",
   "settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe": "Leave blank to detect automatically, or select ChatGPT.exe.",
+  "settings_window.antigravity_settings_theme": "Apply the current theme to Antigravity settings",
   "settings_window.theme_directory_optional": "Theme directory (optional)",
   "settings_window.default_library_path": "Default: {path}",
   "settings_window.open_library_path": "Open folder",

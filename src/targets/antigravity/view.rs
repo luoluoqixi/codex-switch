@@ -514,7 +514,10 @@ impl AntigravityPanel {
             theme: theme_state.clone(),
             media_library_path,
             custom_app_path: settings.antigravity_app_path,
-            background_playback: settings.background_playback,
+            theme_options: themes::ThemeOptions {
+                background_playback: settings.background_playback,
+                settings_theme: settings.antigravity_settings_theme,
+            },
             wallpaper_performance: settings.wallpaper_performance,
         }
     }

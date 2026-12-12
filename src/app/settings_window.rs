@@ -112,6 +112,7 @@ pub(crate) struct SettingsWindow {
     video_directory: Entity<InputState>,
     wallpaper_directory: Entity<InputState>,
     wallpaper_app_path: Entity<InputState>,
+    antigravity_settings_theme: bool,
     gif_fps: u8,
     wallpaper_preview_hover_only: bool,
     background_playback: bool,
@@ -343,6 +344,7 @@ impl SettingsWindow {
             video_directory,
             wallpaper_directory,
             wallpaper_app_path,
+            antigravity_settings_theme: settings.antigravity_settings_theme,
             gif_fps: settings.gif_fps,
             wallpaper_preview_hover_only: settings.wallpaper_preview_hover_only,
             background_playback: settings.background_playback,
@@ -560,6 +562,7 @@ impl SettingsWindow {
                         .trim()
                         .trim_matches('"')
                         .to_string(),
+                    antigravity_settings_theme: self.antigravity_settings_theme,
                     gif_fps: self.gif_fps,
                     wallpaper_preview_hover_only: self.wallpaper_preview_hover_only,
                     wallpaper_engine_app_path: self
@@ -1307,6 +1310,17 @@ impl SettingsWindow {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(crate::tr!("settings_window.video_progress_interval_help")),
+            )
+            .child(
+                Switch::new("antigravity-settings-theme")
+                    .label(crate::tr!("settings_window.antigravity_settings_theme"))
+                    .checked(self.antigravity_settings_theme)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.antigravity_settings_theme = *checked;
+                        this.error.clear();
+                        cx.notify();
+                    })),
             )
             .children(
                 [

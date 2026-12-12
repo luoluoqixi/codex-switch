@@ -13,9 +13,9 @@ use super::{
     themes::{
         AgPlaybackControl, AgPlaybackState, AntigravityThemeState, DIRECT_FILE_INPUT_JS,
         DIRECT_FILE_OBJECT_GROUP, DIRECT_FILE_STAGE_JS, DirectVideoSpec, LiveWallpaperSpec,
-        PreparedThemePayload, ThemeProbeState, ThemeRestoreOutcome, exchange_web_frame_expression,
-        parse_theme_restore_outcome, playback_expression, prepare_payload_with_options,
-        probe_theme_expression, restore_theme_expression,
+        PreparedThemePayload, ThemeOptions, ThemeProbeState, ThemeRestoreOutcome,
+        exchange_web_frame_expression, parse_theme_restore_outcome, playback_expression,
+        prepare_payload_with_options, probe_theme_expression, restore_theme_expression,
     },
 };
 use crate::cdp::{CdpConnection, CdpEndpoint, PageTarget, list_targets};
@@ -54,7 +54,7 @@ pub(crate) struct SessionConfig {
     pub(crate) theme: AntigravityThemeState,
     pub(crate) media_library_path: Option<PathBuf>,
     pub(crate) custom_app_path: String,
-    pub(crate) background_playback: bool,
+    pub(crate) theme_options: ThemeOptions,
     pub(crate) wallpaper_performance: WallpaperPerformance,
 }
 
@@ -66,7 +66,7 @@ impl Default for SessionConfig {
             theme: AntigravityThemeState::default(),
             media_library_path: None,
             custom_app_path: String::new(),
-            background_playback: true,
+            theme_options: ThemeOptions::default(),
             wallpaper_performance: WallpaperPerformance::default(),
         }
     }
@@ -444,7 +444,7 @@ struct WorkerState<B: SessionBackend> {
     live_stream: Option<B::LiveStream>,
     cached_theme: Option<(
         AntigravityThemeState,
-        bool,
+        ThemeOptions,
         Result<Option<PreparedThemePayload>, String>,
     )>,
     last_restore_notice: Option<String>,
@@ -507,7 +507,7 @@ fn run_worker<B: SessionBackend>(
                 }
                 if worker.config.theme != next.theme
                     || worker.config.media_library_path != next.media_library_path
-                    || worker.config.background_playback != next.background_playback
+                    || worker.config.theme_options != next.theme_options
                 {
                     worker.cached_theme = None;
                 }
@@ -588,21 +588,21 @@ impl<B: SessionBackend> WorkerState<B> {
     }
 
     fn resolved_theme_payload(&mut self) -> Result<Option<PreparedThemePayload>, String> {
-        if let Some((cached_state, cached_bg, cached_result)) = &self.cached_theme
+        if let Some((cached_state, cached_options, cached_result)) = &self.cached_theme
             && *cached_state == self.config.theme
-            && *cached_bg == self.config.background_playback
+            && *cached_options == self.config.theme_options
         {
             return cached_result.clone();
         }
         let result = prepare_payload_with_options(
             &self.config.theme,
             self.config.media_library_path.as_deref(),
-            self.config.background_playback,
+            self.config.theme_options,
         )
         .map_err(|error| format!("{error:#}"));
         self.cached_theme = Some((
             self.config.theme.clone(),
-            self.config.background_playback,
+            self.config.theme_options,
             result.clone(),
         ));
         result

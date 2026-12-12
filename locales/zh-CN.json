@@ -492,6 +492,7 @@
   "settings_window.choose": "选择…",
   "settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_app": "留空自动查找；或选择 ChatGPT.app。",
   "settings_window.leave_blank_to_detect_automatically_or_select_chatgpt_exe": "留空自动查找；或选择 ChatGPT.exe。",
+  "settings_window.antigravity_settings_theme": "将当前主题同时应用到 Antigravity 设置窗口",
   "settings_window.theme_directory_optional": "主题目录（可选）",
   "settings_window.default_library_path": "默认路径：{path}",
   "settings_window.open_library_path": "打开文件夹",

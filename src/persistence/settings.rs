@@ -132,6 +132,7 @@ pub(crate) struct Settings {
     pub theme_video_directory: String,
     pub wallpaper_engine_directory: String,
     pub wallpaper_engine_app_path: String,
+    pub antigravity_settings_theme: bool,
     pub gif_fps: u8,
     pub wallpaper_preview_hover_only: bool,
     pub launch_at_login: bool,
@@ -163,6 +164,7 @@ impl Default for Settings {
             theme_video_directory: String::new(),
             wallpaper_engine_directory: String::new(),
             wallpaper_engine_app_path: String::new(),
+            antigravity_settings_theme: true,
             gif_fps: Self::DEFAULT_GIF_FPS,
             wallpaper_preview_hover_only: false,
             launch_at_login: false,
@@ -266,6 +268,7 @@ impl Settings {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
+            antigravity_settings_theme: value["antigravitySettingsTheme"].as_bool().unwrap_or(true),
             gif_fps: value["gifFps"]
                 .as_u64()
                 .and_then(|v| u8::try_from(v).ok())
@@ -360,6 +363,10 @@ impl Settings {
         object.insert(
             "wallpaperPreviewHoverOnly".into(),
             json!(self.wallpaper_preview_hover_only),
+        );
+        object.insert(
+            "antigravitySettingsTheme".into(),
+            json!(self.antigravity_settings_theme),
         );
         object.insert("gifFps".into(), json!(self.gif_fps));
         object.insert("launchAtLogin".into(), json!(self.launch_at_login));
