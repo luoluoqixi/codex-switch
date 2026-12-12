@@ -1,3 +1,5 @@
+mod animation;
+
 use crate::media_library::{MediaMode, ThemePreview};
 use gpui_kit::{
     App, Asset, ImageCacheError, InteractiveElement, IntoElement, ObjectFit, ParentElement, Rems,
@@ -23,7 +25,7 @@ enum PreviewSize {
 struct ThumbnailSource {
     preview: ThemePreview,
     size: PreviewSize,
-    animate_gif: bool,
+    gif_limit: Option<u32>,
 }
 
 struct ThemeThumbnail;
@@ -50,8 +52,10 @@ impl ThumbnailSource {
             return decode(&self.preview.thumbnail_bytes()?, self.size);
         }
         let bytes = self.preview.read_bytes()?;
-        if self.animate_gif && matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Gif)) {
-            decode_gif(&bytes)
+        if let Some(limit) = self.gif_limit
+            && matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Gif))
+        {
+            decode_gif(&bytes, limit)
         } else {
             decode(&bytes, self.size)
         }
@@ -95,7 +99,7 @@ fn convert_to_bgra(buffer: &mut image::RgbaImage) {
     }
 }
 
-fn decode_gif(bytes: &[u8]) -> Result<RenderImage, ImageCacheError> {
+fn decode_gif(bytes: &[u8], limit: u32) -> Result<RenderImage, ImageCacheError> {
     const FRAME_BYTES_LIMIT: usize = 32 * 1024 * 1024;
     const FRAME_COUNT_LIMIT: usize = 600;
     let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
@@ -106,9 +110,9 @@ fn decode_gif(bytes: &[u8]) -> Result<RenderImage, ImageCacheError> {
         let frame = frame?;
         let delay = frame.delay();
         let mut buffer = frame.into_buffer();
-        if buffer.width() > THUMBNAIL_SIZE || buffer.height() > THUMBNAIL_SIZE {
+        if buffer.width() > limit || buffer.height() > limit {
             buffer = image::DynamicImage::ImageRgba8(buffer)
-                .thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE)
+                .thumbnail(limit, limit)
                 .into_rgba8();
         }
         used += buffer.len();
@@ -170,26 +174,18 @@ fn render_preview(
         .bg(cx.theme().muted)
         .text_color(cx.theme().muted_foreground);
     if let Some(preview) = preview.cloned() {
-        let id = SharedString::from(format!("preview:{}", preview.path().display()));
         let source = ThumbnailSource {
             preview,
             size,
-            animate_gif,
+            gif_limit: None,
         };
-        let poster = animate_gif.then(|| ThumbnailSource {
-            animate_gif: false,
-            ..source.clone()
-        });
+        if animate_gif && !cx.reduce_motion() {
+            return container.child(animation::render(source));
+        }
+        let id = SharedString::from(format!("preview:{}", source.preview.path().display()));
         container.child(
             img(move |window: &mut Window, cx: &mut App| {
-                let image = window.use_asset::<ThemeThumbnail>(&source, cx);
-                if image.as_ref().is_some_and(Result::is_ok) || poster.is_none() {
-                    image
-                } else {
-                    poster
-                        .as_ref()
-                        .and_then(|poster| window.use_asset::<ThemeThumbnail>(poster, cx))
-                }
+                window.use_asset::<ThemeThumbnail>(&source, cx)
             })
             .id(id)
             .size_full()
@@ -268,19 +264,44 @@ mod tests {
         let mut source = ThumbnailSource {
             preview: ThemePreview::from_file(path).for_library(MediaMode::WallpaperEngine),
             size: PreviewSize::Grid,
-            animate_gif: false,
+            gif_limit: None,
         };
         let poster = source.decode().unwrap();
         assert_eq!(poster.frame_count(), 1);
         assert_eq!(&poster.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
 
-        source.animate_gif = true;
+        source.gif_limit = Some(THUMBNAIL_SIZE);
         let animated = source.decode().unwrap();
         assert_eq!(animated.frame_count(), 2);
         assert_eq!(&animated.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
         assert_eq!(&animated.as_bytes(1).unwrap()[..4], &[210, 0, 0, 255]);
         assert_eq!(animated.delay(0).numer_denom_ms(), (100, 1));
         assert_eq!(animated.delay(1).numer_denom_ms(), (200, 1));
+    }
+
+    #[test]
+    fn small_gif_cards_reduce_decoded_frame_bytes() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for value in [0, 255] {
+                encoder
+                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                        320,
+                        320,
+                        image::Rgba([value, 0, 0, 255]),
+                    )))
+                    .unwrap();
+            }
+        }
+        for limit in [192, THUMBNAIL_SIZE] {
+            let decoded = super::decode_gif(&bytes, limit).unwrap();
+            assert_eq!(decoded.frame_count(), 2);
+            assert_eq!(
+                decoded.as_bytes(1).unwrap().len(),
+                (limit * limit * 4) as usize
+            );
+        }
     }
 
     #[test]
