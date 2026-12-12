@@ -246,6 +246,7 @@ pub(crate) struct Switcher {
     is_error: bool,
     updates: crate::app::update::UpdateChecker,
     pending_update_notice: Option<update_controls::UpdateNotice>,
+    update_download: Option<AnyWindowHandle>,
 }
 
 impl Switcher {
@@ -345,6 +346,10 @@ impl Switcher {
 
     pub(crate) fn is_checking_updates(&self) -> bool {
         self.updates.is_checking()
+    }
+
+    pub(crate) fn update_download(&self) -> Option<AnyWindowHandle> {
+        self.update_download
     }
 
     pub(crate) fn settings_available(&self) -> bool {
@@ -468,6 +473,7 @@ impl Switcher {
             is_error: false,
             updates: crate::app::update::UpdateChecker::default(),
             pending_update_notice: None,
+            update_download: None,
         }
     }
 

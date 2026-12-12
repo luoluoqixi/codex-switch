@@ -26,7 +26,9 @@ impl SettingsWindow {
                 Button::new("check-for-updates")
                     .outline()
                     .icon(IconName::RefreshCw)
-                    .label(if checking {
+                    .label(if self.codex.read(cx).update_download().is_some() {
+                        crate::tr!("update.view_progress")
+                    } else if checking {
                         crate::tr!("update.checking")
                     } else {
                         crate::tr!("update.check_for_updates")

@@ -1,8 +1,11 @@
 use super::*;
 use crate::app::update::UpdateInfo;
-use gpui_kit::base::Link;
+mod progress;
 use gpui_kit::component::{
-    WindowExt, dialog::DialogButtonProps, scroll::ScrollableElement, text::TextView,
+    WindowExt,
+    dialog::{AlertDialog, DialogButtonProps},
+    scroll::ScrollableElement,
+    text::TextView,
 };
 
 pub(super) struct UpdateNotice {
@@ -22,7 +25,11 @@ impl Switcher {
     }
 
     pub(crate) fn check_updates(&mut self, origin: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.updates.begin() {
+        if let Some(handle) = self.update_download {
+            cx.defer(move |cx| {
+                let _ = cx.update_window(handle, |_, window, _| window.activate_window());
+            });
+        } else if self.updates.begin() {
             self.fetch_update(Some(origin), cx);
         }
     }
@@ -59,32 +66,10 @@ impl Switcher {
         cx.defer(move |cx| {
             let close_owner = owner.clone();
             if cx.update_window(notice.origin, |_, window, cx| {
-                window.open_alert_dialog(cx, move |alert, _, cx| {
+                window.open_alert_dialog(cx, move |alert, _, _| {
                     let close_owner = close_owner.clone();
                     let alert = match &notice.result {
-                        Ok(Some(info)) => {
-                            let notes = if info.notes().is_empty() {
-                                crate::tr!("update.no_release_notes").to_string()
-                            } else { info.notes().to_string() };
-                            alert
-                                .title(crate::tr!("update.new_version_available"; version = info.version()))
-                                .description(crate::tr!("update.version_comparison"; current = crate::APP_VERSION, latest = info.version()))
-                                .child(div().flex().flex_col().min_w_0().gap_3()
-                                    .child(div().font_semibold().child(info.title().to_string()))
-                                    .child(div().max_h_48().min_h_0().overflow_y_scrollbar()
-                                        .child(div().pr_3().child(TextView::markdown("update-release-notes", notes).selectable(true))))
-                                    .child(Link::new("update-download")
-                                        .href(info.url().to_string())
-                                        .open_with(|url, _, _, cx| cx.open_url(url))
-                                        .accessibility_label(crate::tr!("update.open_github_download"))
-                                        .text_color(cx.theme().link)
-                                        .text_decoration_1()
-                                        .cursor_pointer()
-                                        .rounded_sm().px_1().py_1()
-                                        .hover(|style| style.bg(cx.theme().muted))
-                                        .focus_visible(|style| style.bg(cx.theme().muted))
-                                        .child(crate::tr!("update.open_github_download"))))
-                        }
+Ok(Some(info)) => release_dialog(alert, info, close_owner.clone()),
                         Ok(None) => alert
                             .title(crate::tr!("update.already_up_to_date"))
                             .description(crate::tr!("update.current_version_is_latest"; version = crate::APP_VERSION)),
@@ -128,7 +113,9 @@ impl Switcher {
             )
             .disabled(self.operation_pending())
             .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(info) = this.updates.available().cloned() {
+                if this.update_download.is_some() {
+                    this.check_updates(window.window_handle(), cx);
+                } else if let Some(info) = this.updates.available().cloned() {
                     this.pending_update_notice = Some(UpdateNotice {
                         origin: window.window_handle(),
                         result: Ok(Some(info)),
@@ -137,4 +124,41 @@ impl Switcher {
                 }
             }))
     }
+}
+
+fn release_dialog(
+    alert: AlertDialog,
+    info: &UpdateInfo,
+    owner: WeakEntity<Switcher>,
+) -> AlertDialog {
+    let notes = if info.notes().is_empty() {
+        crate::tr!("update.no_release_notes").to_string()
+    } else {
+        info.notes().to_string()
+    };
+    let url = info.url().to_owned();
+    let release = info.clone();
+    let manual = Button::new("update-download")
+        .outline()
+        .label(crate::tr!("update.open_github_download"))
+        .on_click(move |_, _, cx| cx.open_url(&url));
+    let download = Button::new("update-install")
+        .primary()
+        .label(crate::tr!("update.download_now"))
+        .on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            let owner = owner.clone();
+            let info = release.clone();
+            let _ = owner.update(cx, |this, cx| this.set_prompt_open(false, cx));
+            cx.defer(move |cx| progress::start(owner, info, cx));
+        });
+    alert.close_button(true)
+        .title(crate::tr!("update.new_version_available"; version = info.version()))
+        .description(crate::tr!("update.version_comparison"; current = crate::APP_VERSION, latest = info.version()))
+        .child(div().flex().flex_col().min_w_0().gap_3()
+            .child(div().font_semibold().child(info.title().to_string()))
+            .child(div().max_h_48().min_h_0().overflow_y_scrollbar()
+                .child(div().pr_3().child(TextView::markdown("update-release-notes", notes).selectable(true)))))
+        .footer(div().flex().flex_wrap().justify_end().gap_2().child(manual)
+            .when(cfg!(any(target_os="windows",target_os="macos")),|footer|footer.child(download)))
 }

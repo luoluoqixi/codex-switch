@@ -22,7 +22,7 @@ fn options(dimensions: Size<Pixels>) -> WindowOptions {
     }
 }
 
-fn open_workspace(
+pub(super) fn open_workspace(
     cx: &mut TestAppContext,
     fixture: &Path,
 ) -> (gpui_kit::AnyWindowHandle, Entity<Workspace>) {

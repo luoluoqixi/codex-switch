@@ -415,6 +415,7 @@ mod tests {
                                 is_error: false,
                                 updates: crate::app::update::UpdateChecker::default(),
                                 pending_update_notice: None,
+                                update_download: None,
                             }
                         });
                         cx.new(|cx| {

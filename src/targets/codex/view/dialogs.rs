@@ -362,6 +362,14 @@ impl Switcher {
     }
 
     pub(crate) fn shutdown_and_quit(&mut self, cx: &mut Context<Self>) {
+        self.quit_with_installer(None, cx);
+    }
+
+    pub(super) fn quit_with_installer(
+        &mut self,
+        installer: Option<crate::app::update::download::Installer>,
+        cx: &mut Context<Self>,
+    ) {
         if self.operation_pending() {
             return;
         }
@@ -381,7 +389,19 @@ impl Switcher {
                     full_ui,
                 )?;
             }
-            service.shutdown()
+            service
+                .shutdown()
+                .map_err(|error| {
+                    crate::tr!("dialogs.could_not_stop_the_theme_worker";error=format!("{error:#}"))
+                        .to_string()
+                })
+                .map_err(anyhow::Error::msg)?;
+            if let Some(installer) = installer {
+                installer.launch().map_err(|err| {
+                    anyhow::anyhow!("{}: {err:#}", crate::tr!("update.install_failed"))
+                })?;
+            }
+            Ok::<_, anyhow::Error>(())
         });
         cx.spawn(async move |this, cx| match job.await {
             Ok(()) => cx.update(|cx| cx.quit()),
@@ -389,7 +409,7 @@ impl Switcher {
                 let _ = this.update(cx, |this, cx| {
                     this.busy = false;
                     this.refresh_themes(cx);
-                    this.show_theme_error(crate::tr!("dialogs.could_not_stop_the_theme_worker"; error = format!("{:#}", error)), cx);
+                    this.show_theme_error(format!("{error:#}"), cx);
                 });
             }
         })

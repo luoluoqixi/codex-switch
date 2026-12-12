@@ -138,6 +138,11 @@ pub(crate) fn main_window_handle(cx: &App) -> Option<AnyWindowHandle> {
     cx.try_global::<AppShell>().map(|shell| shell.main_window)
 }
 
+pub(crate) fn operation_pending(cx: &App) -> bool {
+    cx.try_global::<AppShell>()
+        .is_some_and(|shell| shell.workspace.read(cx).any_operation_pending(cx))
+}
+
 fn attach_main_state(handle: AnyWindowHandle, state: &Entity<MainWindowState>, cx: &mut App) {
     let _ = cx.update_window(handle, |_, window, cx| {
         crate::app::appearance::watch(window, cx);
