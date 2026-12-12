@@ -31,6 +31,8 @@ pub(crate) struct ThemeView {
     list_size: u8,
     grid_size: u8,
     order: LibraryOrder,
+    pub(crate) applied_from_all: bool,
+    pub(crate) tabs: crate::media_library::tabs::TabSettings,
 }
 
 impl Default for ThemeView {
@@ -40,6 +42,8 @@ impl Default for ThemeView {
             list_size: 0,
             grid_size: 25,
             order: LibraryOrder::default(),
+            applied_from_all: false,
+            tabs: Default::default(),
         }
     }
 }
@@ -104,6 +108,8 @@ impl ThemeView {
     pub(crate) fn from_json(value: &Value) -> Self {
         let mut view = Self {
             order: LibraryOrder::from_key(value["sort"].as_str().unwrap_or_default()),
+            applied_from_all: value["appliedFromAll"].as_bool().unwrap_or(false),
+            tabs: crate::media_library::tabs::TabSettings::from_json(&value["tabs"]),
             ..Self::default()
         };
         if value["layout"].as_str() == Some("list") {
@@ -140,6 +146,8 @@ impl ThemeView {
         value["listSize"] = json!(self.list_size);
         value["gridSize"] = json!(self.grid_size);
         value["sort"] = json!(self.order.key());
+        value["appliedFromAll"] = json!(self.applied_from_all);
+        value["tabs"] = self.tabs.to_json();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -223,6 +231,15 @@ mod tests {
             crate::media_library::library_order::LibraryOrder::NameAsc
         );
         view.set_order(crate::media_library::library_order::LibraryOrder::CreatedDesc);
+        view.applied_from_all = true;
+        view.tabs = crate::media_library::tabs::TabSettings::from_json(
+            &json!([{"id":"videos","visible":false},{"id":"videos"},{"id":"all","visible":false},{"id":"unknown"}]),
+        );
+        assert_eq!(
+            view.tabs.to_json()[0],
+            json!({"id":"videos","visible":false})
+        );
+        assert_eq!(view.tabs.to_json()[1], json!({"id":"all","visible":true}));
         view.set_size(ThemeLayout::Grid, 72.);
         view.set_layout(ThemeLayout::List);
         view.set_size(ThemeLayout::List, 38.);

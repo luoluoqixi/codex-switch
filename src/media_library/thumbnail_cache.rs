@@ -34,6 +34,7 @@ pub(crate) fn directory() -> Result<PathBuf> {
 }
 fn namespace(mode: MediaMode) -> &'static str {
     match mode {
+        MediaMode::All => unreachable!("thumbnails belong to source libraries"),
         MediaMode::Themes => "themes",
         MediaMode::Images => "images",
         MediaMode::Videos => "videos",

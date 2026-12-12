@@ -3,6 +3,14 @@ use super::*;
 impl Switcher {
     pub(super) fn media_targets(&self) -> Vec<PathBuf> {
         let media = &self.theme_ui.media;
+        if media.mode == MediaMode::All {
+            return media
+                .selected()
+                .filter(|_| matches!(media.selected_mode(), MediaMode::Images | MediaMode::Videos))
+                .map(|e| e.path.clone())
+                .into_iter()
+                .collect();
+        }
         if !matches!(media.mode, MediaMode::Images | MediaMode::Videos) {
             return Vec::new();
         }

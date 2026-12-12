@@ -452,7 +452,7 @@ fn media_menu_prefix(mode: MediaMode) -> &'static str {
         MediaMode::Images => "switch-image:",
         MediaMode::Videos => "switch-video:",
         MediaMode::WallpaperEngine => "switch-wallpaper-engine:",
-        MediaMode::Themes => unreachable!(),
+        MediaMode::Themes | MediaMode::All => unreachable!(),
     }
 }
 
@@ -462,7 +462,7 @@ fn antigravity_media_menu_prefix(mode: MediaMode) -> &'static str {
         MediaMode::Images => "antigravity-switch-image:",
         MediaMode::Videos => "antigravity-switch-video:",
         MediaMode::WallpaperEngine => "antigravity-switch-wallpaper-engine:",
-        MediaMode::Themes => unreachable!(),
+        MediaMode::Themes | MediaMode::All => unreachable!(),
     }
 }
 
@@ -543,7 +543,7 @@ fn media_menu(
         MediaMode::Images => crate::tr!("shell.switch_image"),
         MediaMode::Videos => crate::tr!("shell.switch_video"),
         MediaMode::WallpaperEngine => crate::tr!("shell.switch_wallpaper_engine"),
-        MediaMode::Themes => unreachable!(),
+        MediaMode::Themes | MediaMode::All => unreachable!(),
     };
     let menu = Submenu::with_id(prefix.trim_end_matches(':'), label, true);
     for choice in choices {

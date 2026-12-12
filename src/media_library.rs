@@ -32,9 +32,17 @@ pub(crate) enum MediaMode {
     Images,
     Videos,
     WallpaperEngine,
+    All,
 }
 
 impl MediaMode {
+    pub(crate) const TABS: [Self; 5] = [
+        Self::All,
+        Self::Themes,
+        Self::Images,
+        Self::Videos,
+        Self::WallpaperEngine,
+    ];
     pub(crate) const ALL: [Self; 4] = [
         Self::Themes,
         Self::Images,
@@ -43,6 +51,7 @@ impl MediaMode {
     ];
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::All => crate::tr!("media.all"),
             Self::Themes => crate::tr!("media.themes"),
             Self::Images => crate::tr!("media.images"),
             Self::Videos => crate::tr!("media.videos"),
@@ -55,6 +64,77 @@ impl MediaMode {
             Self::Videos => "videoSources",
             _ => "steamSources",
         }
+    }
+}
+/// Sorted references to the original catalogs. Rebuild after scans and reordering.
+#[derive(Clone, Debug)]
+pub(crate) struct LibraryItem {
+    pub mode: MediaMode,
+    pub index: usize,
+    pub id: String,
+}
+impl LibraryItem {
+    pub fn collect(
+        themes: &[theme_catalog::ThemeEntry],
+        media: &MediaSnapshot,
+        order: library_order::LibraryOrder,
+        filter: tabs::TypeFilter,
+    ) -> Vec<Self> {
+        let mut items = Vec::new();
+        if filter.matches(MediaMode::Themes, "") {
+            for (index, t) in themes.iter().enumerate() {
+                items.push((
+                    Self {
+                        mode: MediaMode::Themes,
+                        index,
+                        id: t.id.clone(),
+                    },
+                    &t.name,
+                    t.modified,
+                    t.created,
+                ));
+            }
+        }
+        for mode in [
+            MediaMode::Images,
+            MediaMode::Videos,
+            MediaMode::WallpaperEngine,
+        ] {
+            for (index, m) in media.entries(mode).iter().enumerate() {
+                if !filter.matches(mode, &m.kind) {
+                    continue;
+                }
+                items.push((
+                    Self {
+                        mode,
+                        index,
+                        id: m.id(),
+                    },
+                    &m.name,
+                    m.modified,
+                    m.created,
+                ));
+            }
+        }
+        order.sort(&mut items, |(item, name, modified, created)| {
+            (name, &item.id, *modified, *created)
+        });
+        items.into_iter().map(|(item, ..)| item).collect()
+    }
+    pub fn neighbors<'a>(
+        items: &'a [Self],
+        active: Option<&str>,
+        supported: impl Fn(&Self) -> bool,
+    ) -> (Option<&'a Self>, Option<&'a Self>) {
+        let pos = items.iter().position(|i| Some(i.id.as_str()) == active);
+        let prev = items[..pos.unwrap_or(items.len())]
+            .iter()
+            .rev()
+            .find(|i| supported(i));
+        let next = items[pos.map_or(0, |i| i + 1)..]
+            .iter()
+            .find(|i| supported(i));
+        (prev, next)
     }
 }
 

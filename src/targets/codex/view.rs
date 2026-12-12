@@ -635,6 +635,16 @@ impl Switcher {
         let video_directory = self.snapshot.settings.theme_video_directory.clone();
         let previous_background_playback = self.snapshot.settings.background_playback;
         let previous_wallpaper_performance = self.snapshot.settings.wallpaper_performance;
+        let applied_from_all = matches!(
+            operation,
+            Operation::SelectTheme(_)
+                | Operation::ApplyImage(..)
+                | Operation::ApplyVideo(..)
+                | Operation::ApplyLiveWallpaper(..)
+        )
+        .then_some(
+            origin.is_some() && self.theme_ui.media.mode == crate::media_library::MediaMode::All,
+        );
         let applied_image = match &operation {
             Operation::ApplyImage(path, framing)
             | Operation::ApplyVideo(path, framing, _)
@@ -937,6 +947,7 @@ impl Switcher {
                 this.video_apply = None;
                 let cancelled = result.as_ref().is_err_and(|error| error.is::<crate::targets::codex::themes::VideoApplyCancelled>());
                 let success = result.is_ok();
+if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_from_all != all {this.theme_ui.view.applied_from_all = all;this.save_theme_view(cx);}
                 if success && let Some((global_muted, video_muted)) = mute_update {
                     if let Some(muted) = global_muted {
                         this.themes.global_muted = muted;

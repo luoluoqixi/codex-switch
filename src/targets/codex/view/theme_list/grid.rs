@@ -81,7 +81,7 @@ impl Switcher {
         )
     }
 
-    pub(super) fn save_theme_view(&self, cx: &mut Context<Self>) {
+    pub(in crate::targets::codex::view) fn save_theme_view(&self, cx: &mut Context<Self>) {
         let reply = self.theme_ui.preference_writer.save(self.theme_ui.view);
         cx.spawn(async move |this, cx| {
             if let Ok(Err(error)) = reply.recv().await {
@@ -129,7 +129,11 @@ impl Switcher {
             }))
     }
 
-    fn render_theme_card(&self, theme: &ThemeEntry, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::targets::codex::view) fn render_theme_card(
+        &self,
+        theme: &ThemeEntry,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let key = theme.id.clone();
         let card = theme_items::card_button(theme, self.theme_item_state(&key), cx).on_click(
             cx.listener(move |this, event, window, cx| {

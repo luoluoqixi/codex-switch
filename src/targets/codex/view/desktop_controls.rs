@@ -10,7 +10,11 @@ impl Switcher {
         match self.main_panel {
             MainPanel::Profiles => self.run(Operation::Refresh, window, cx),
             MainPanel::Themes => {
-                if self.theme_ui.media.mode == crate::media_library::MediaMode::Themes {
+                if self.theme_ui.media.mode == crate::media_library::MediaMode::All {
+                    self.refresh_themes(cx);
+                    self.invalidate_media();
+                    self.refresh_media(cx);
+                } else if self.theme_ui.media.mode == crate::media_library::MediaMode::Themes {
                     self.refresh_themes(cx);
                 } else {
                     self.invalidate_media();

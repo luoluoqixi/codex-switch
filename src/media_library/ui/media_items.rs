@@ -33,19 +33,20 @@ pub(crate) fn item_button(
     cx: &App,
 ) -> Button {
     let path = &entry.path;
+    let kind = crate::media_library::tabs::TypeFilter::kind_label(&entry.kind);
     let group = SharedString::from(format!("{id_prefix}-preview:{}", path.display()));
     let tooltip_text = if state.supported {
         format!(
             "{} · {}{}\n{}",
             entry.name,
-            entry.kind,
+            kind,
             video_details(entry),
             display_path(path)
         )
     } else if let Some(hint) = state.unsupported_hint {
         format!("{}\n{}", entry.name, hint)
     } else {
-        format!("{} · {}\n{}", entry.name, entry.kind, display_path(path))
+        format!("{} · {}\n{}", entry.name, kind, display_path(path))
     };
 
     Button::new(SharedString::from(format!(
@@ -178,7 +179,7 @@ pub(crate) fn item_button(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(entry.kind.clone())
+                        .child(kind.to_owned())
                         .into_any_element()
                 }
             } else {
@@ -189,7 +190,7 @@ pub(crate) fn item_button(
                         if state.active {
                             crate::tr!("history_window.in_use")
                         } else {
-                            entry.kind.as_str()
+                            kind
                         }
                         .to_owned(),
                     )
@@ -208,7 +209,7 @@ pub(crate) fn media_subtitle(entry: &MediaEntry) -> String {
             .and_then(Path::file_name)
             .unwrap_or_default()
             .to_string_lossy(),
-        entry.kind
+        crate::media_library::tabs::TypeFilter::kind_label(&entry.kind)
     )
 }
 

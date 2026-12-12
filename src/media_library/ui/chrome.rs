@@ -73,7 +73,7 @@ pub(crate) fn render_library_heading(
         MediaMode::Themes => Some(crate::tr!("media.drop_themes")),
         MediaMode::Images => Some(crate::tr!("media.drop_images")),
         MediaMode::Videos => Some(crate::tr!("media.drop_videos")),
-        MediaMode::WallpaperEngine => None,
+        MediaMode::All | MediaMode::WallpaperEngine => None,
     };
     let muted = cx.theme().muted_foreground;
     let foreground = cx.theme().foreground;
@@ -163,7 +163,7 @@ pub(crate) fn render_import_button(
         }
         MediaMode::Images => crate::tr!("media.drop_images"),
         MediaMode::Videos => crate::tr!("media.drop_videos"),
-        MediaMode::WallpaperEngine => crate::tr!("media.import"),
+        MediaMode::All | MediaMode::WallpaperEngine => crate::tr!("media.import"),
     };
     Button::new(id)
         .outline()

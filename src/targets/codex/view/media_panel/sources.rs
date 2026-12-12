@@ -239,7 +239,7 @@ impl Switcher {
                 MediaMode::Images => settings.theme_image_directory = value,
                 MediaMode::Videos => settings.theme_video_directory = value,
                 MediaMode::WallpaperEngine => settings.wallpaper_engine_directory = value,
-                MediaMode::Themes => return,
+                MediaMode::All | MediaMode::Themes => return,
             }
             self.theme_ui.media.error.clear();
             self.run_with_origin(Operation::Settings(settings), Some(origin), cx);

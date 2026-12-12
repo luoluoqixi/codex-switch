@@ -1,6 +1,6 @@
 use super::*;
 use crate::media_library::{
-    MediaEntry, MediaLibrary, MediaMode, MediaSnapshot, ui::media_items::display_path,
+    LibraryItem, MediaEntry, MediaLibrary, MediaMode, MediaSnapshot, ui::media_items::display_path,
 };
 use gpui_kit::base::Link;
 use gpui_kit::component::{
@@ -12,36 +12,12 @@ pub(super) mod drop_tests;
 mod selection;
 mod sources;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum WorkshopFilter {
-    #[default]
-    All,
-    Video,
-    Scene,
-    Web,
-}
-
-impl WorkshopFilter {
-    const OPTIONS: [Self; 4] = [Self::All, Self::Video, Self::Scene, Self::Web];
-
-    fn kind(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            Self::Video => Some("video"),
-            Self::Scene => Some("scene"),
-            Self::Web => Some("web"),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        self.kind()
-            .unwrap_or_else(|| crate::tr!("media.workshop_filter_all"))
-    }
-}
+use crate::media_library::tabs::TypeFilter;
 
 pub(super) struct MediaPanel {
     pub(super) mode: MediaMode,
     library: MediaLibrary,
+    all: Vec<LibraryItem>,
     pub(super) snapshot: MediaSnapshot,
     selected: std::collections::BTreeMap<u8, String>,
     scroll: UniformListScrollHandle,
@@ -53,7 +29,8 @@ pub(super) struct MediaPanel {
     refresh_again: bool,
     initial_mode_pending: bool,
     hovered_workshop_preview: Option<PathBuf>,
-    workshop_filter: WorkshopFilter,
+    workshop_filter: TypeFilter,
+    all_filter: TypeFilter,
     workshop_matches: Vec<usize>,
     image_sources: sources::FolderFilter,
     video_sources: sources::FolderFilter,
@@ -63,7 +40,8 @@ pub(super) struct MediaPanel {
 impl MediaPanel {
     pub(super) fn new(path: PathBuf) -> Self {
         Self {
-            mode: MediaMode::Themes,
+            mode: MediaMode::All,
+            all: Vec::new(),
             library: MediaLibrary::new(path),
             snapshot: MediaSnapshot::default(),
             selected: Default::default(),
@@ -76,7 +54,8 @@ impl MediaPanel {
             refresh_again: false,
             initial_mode_pending: true,
             hovered_workshop_preview: None,
-            workshop_filter: WorkshopFilter::default(),
+            workshop_filter: TypeFilter::All,
+            all_filter: TypeFilter::All,
             workshop_matches: Vec::new(),
             image_sources: Default::default(),
             video_sources: Default::default(),
@@ -89,7 +68,7 @@ impl MediaPanel {
         let matches = match self.mode {
             MediaMode::Images => self.image_sources.matches(),
             MediaMode::Videos => self.video_sources.matches(),
-            MediaMode::WallpaperEngine if self.workshop_filter != WorkshopFilter::All => {
+            MediaMode::WallpaperEngine if self.workshop_filter != TypeFilter::All => {
                 Some(self.workshop_matches.as_slice())
             }
             _ => None,
@@ -97,7 +76,56 @@ impl MediaPanel {
         (0..matches.map_or(entries.len(), <[usize]>::len))
             .map(move |index| &entries[matches.map_or(index, |matches| matches[index])])
     }
+    pub(super) fn rebuild_all(
+        &mut self,
+        themes: &[crate::media_library::theme_catalog::ThemeEntry],
+        order: crate::media_library::library_order::LibraryOrder,
+    ) {
+        self.all = LibraryItem::collect(themes, &self.snapshot, order, self.all_filter);
+    }
+    pub(super) fn select_all_item(&mut self, id: String) {
+        self.selected.insert(MediaMode::All as u8, id);
+    }
+    pub(super) fn all_id(&self) -> Option<&str> {
+        self.selected
+            .get(&(MediaMode::All as u8))
+            .map(String::as_str)
+    }
+    pub(super) fn mode_for_id(&self, id: &str) -> MediaMode {
+        self.all
+            .iter()
+            .find(|i| i.id == id)
+            .map_or(MediaMode::All, |i| i.mode)
+    }
+    pub(super) fn selected_mode(&self) -> MediaMode {
+        if self.mode == MediaMode::All {
+            self.all_id()
+                .map_or(MediaMode::All, |id| self.mode_for_id(id))
+        } else {
+            self.mode
+        }
+    }
+    fn selected_index(&self) -> Option<usize> {
+        if self.mode == MediaMode::All {
+            let id = self.all_id()?;
+            self.all.iter().position(|i| i.id == id)
+        } else {
+            let entry = self.selected()?;
+            self.entries().position(|e| e.path == entry.path)
+        }
+    }
+    fn count(&self) -> usize {
+        if self.mode == MediaMode::All {
+            self.all.len()
+        } else {
+            self.entries().len()
+        }
+    }
     pub(super) fn selected(&self) -> Option<&MediaEntry> {
+        if self.mode == MediaMode::All {
+            let item = self.all.get(self.selected_index()?)?;
+            return self.snapshot.entries(item.mode).get(item.index);
+        }
         let selected = self.selected.get(&(self.mode as u8))?;
         self.entries()
             .find(|entry| entry.path.to_string_lossy() == selected.as_str())
@@ -124,21 +152,23 @@ impl MediaPanel {
         (previous, if found_active { None } else { first })
     }
 
-    fn set_workshop_filter(&mut self, filter: WorkshopFilter) {
+    fn set_workshop_filter(&mut self, filter: TypeFilter) {
         self.workshop_filter = filter;
         self.update_workshop_matches();
     }
 
     fn update_workshop_matches(&mut self) {
         self.workshop_matches.clear();
-        if let Some(kind) = self.workshop_filter.kind() {
-            self.workshop_matches.extend(
-                self.snapshot
-                    .wallpapers
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, entry)| (entry.kind == kind).then_some(index)),
-            );
+        let filter = self.workshop_filter;
+        if filter != TypeFilter::All {
+            self.workshop_matches
+                .extend(self.snapshot.wallpapers.iter().enumerate().filter_map(
+                    |(index, entry)| {
+                        filter
+                            .matches(MediaMode::WallpaperEngine, &entry.kind)
+                            .then_some(index)
+                    },
+                ));
         }
     }
 
@@ -304,7 +334,7 @@ impl Switcher {
                 self.theme_ui.media.set_source_filter(mode, None);
                 Operation::ImportMedia(mode, paths)
             }
-            MediaMode::WallpaperEngine => return,
+            MediaMode::All | MediaMode::WallpaperEngine => return,
         };
         self.run(operation, window, cx);
     }
@@ -335,15 +365,40 @@ impl Switcher {
         cx.notify();
     }
 
+    fn active_library_id(&self) -> Option<String> {
+        let id = self.themes.selected.as_deref()?;
+        if crate::targets::codex::themes::mode_for_selection(Some(id)) == MediaMode::Themes {
+            Some(id.to_owned())
+        } else {
+            self.themes
+                .media_path()
+                .map(|p| p.to_string_lossy().into_owned())
+        }
+    }
+    fn active_library(&self) -> MediaMode {
+        if self.themes.selected.is_none() || self.theme_ui.view.applied_from_all {
+            MediaMode::All
+        } else {
+            self.theme_ui
+                .view
+                .tabs
+                .resolve(crate::targets::codex::themes::mode_for_selection(
+                    self.themes.selected.as_deref(),
+                ))
+        }
+    }
     pub(super) fn initialize_media_mode(&mut self, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.theme_ui.media.initial_mode_pending) {
             return;
         }
-        let mode =
-            crate::targets::codex::themes::mode_for_selection(self.themes.selected.as_deref());
+        let mode = self.active_library();
         self.theme_ui.media.mode = mode;
         self.clear_workshop_preview_hover();
-        if let Some(path) = self.themes.media_path() {
+        if mode == MediaMode::All {
+            if let Some(id) = self.active_library_id() {
+                self.theme_ui.media.select_all_item(id);
+            }
+        } else if let Some(path) = self.themes.media_path() {
             self.theme_ui
                 .media
                 .selected
@@ -353,16 +408,27 @@ impl Switcher {
     }
 
     fn locate_active_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(selected) = self.themes.selected.clone() else {
+        if self.themes.selected.is_none() {
             return;
-        };
-        let mode = crate::targets::codex::themes::mode_for_selection(Some(&selected));
+        }
+        let mode = self.active_library();
         self.theme_ui.media.initial_mode_pending = false;
         self.theme_ui.media.mode = mode;
         self.clear_workshop_preview_hover();
+        self.theme_ui.multi_select = false;
         self.theme_ui.media.multi_select = false;
         self.theme_ui.media.checked.clear();
-        if mode == MediaMode::Themes {
+        if mode == MediaMode::All {
+            if self.theme_ui.media.all_filter != TypeFilter::All {
+                self.theme_ui.media.all_filter = TypeFilter::All;
+                self.theme_ui
+                    .media
+                    .rebuild_all(&self.themes.themes, self.theme_ui.order);
+            }
+            if let Some(id) = self.active_library_id() {
+                self.theme_ui.media.select_all_item(id);
+            }
+        } else if mode == MediaMode::Themes {
             self.select_applied_theme();
         } else if let Some(path) = self.themes.media_path() {
             let media = &mut self.theme_ui.media;
@@ -372,8 +438,8 @@ impl Switcher {
             if media.selected().is_none() {
                 match mode {
                     MediaMode::Images | MediaMode::Videos => media.set_source_filter(mode, None),
-                    MediaMode::WallpaperEngine => media.set_workshop_filter(WorkshopFilter::All),
-                    MediaMode::Themes => {}
+                    MediaMode::WallpaperEngine => media.set_workshop_filter(TypeFilter::All),
+                    MediaMode::All | MediaMode::Themes => {}
                 }
             }
         }
@@ -440,6 +506,7 @@ impl Switcher {
                     Ok(snapshot) => {
                         media.snapshot = snapshot;
                         media.sort(this.theme_ui.order);
+                        media.rebuild_all(&this.themes.themes, this.theme_ui.order);
                         let present: BTreeSet<_> = media.entries().map(MediaEntry::id).collect();
                         media.checked.retain(|id| present.contains(id));
                         media.loaded = true;
@@ -499,13 +566,7 @@ impl Switcher {
     }
 
     pub(super) fn scroll_to_selected_media(&self) {
-        if let Some(entry) = self.theme_ui.media.selected()
-            && let Some(ix) = self
-                .theme_ui
-                .media
-                .entries()
-                .position(|e| e.path == entry.path)
-        {
+        if let Some(ix) = self.theme_ui.media.selected_index() {
             self.theme_ui
                 .media
                 .scroll
@@ -523,9 +584,9 @@ impl Switcher {
 
     fn media_filter_changed(&self, cx: &mut Context<Self>) {
         let media = &self.theme_ui.media;
-        if media.selected().is_some() {
+        if media.selected_index().is_some() {
             self.scroll_to_selected_media();
-        } else if media.entries().len() > 0 {
+        } else if media.count() > 0 {
             media.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
         cx.notify();
@@ -616,12 +677,13 @@ impl Switcher {
             })
             .child(crate::media_library::tabs::render(
                 "media-modes",
-                &MediaMode::ALL,
+                self.theme_ui.view.tabs,
                 self.theme_ui.media.mode,
                 cx.listener(|this, mode: &MediaMode, window, cx| {
                     let mode = *mode;
                     this.theme_ui.media.initial_mode_pending = false;
                     this.theme_ui.media.mode = mode;
+                    this.theme_ui.multi_select = false;
                     this.clear_workshop_preview_hover();
                     this.theme_ui.media.multi_select = false;
                     this.theme_ui.media.checked.clear();
@@ -640,6 +702,26 @@ impl Switcher {
                     window.focus(&this.theme_focus, cx);
                     cx.notify();
                 }),
+                {
+                    let owner = cx.entity().downgrade();
+                    move |tabs, window, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.theme_ui.view.tabs = tabs;
+                            if tabs.resolve(this.theme_ui.media.mode) != this.theme_ui.media.mode {
+                                this.theme_ui.media.mode = MediaMode::All;
+                                this.theme_ui.media.initial_mode_pending = false;
+                                this.theme_ui.multi_select = false;
+                                this.theme_ui.media.multi_select = false;
+                                this.theme_ui.media.checked.clear();
+                                this.clear_workshop_preview_hover();
+                                this.scroll_to_selected_media();
+                            }
+                            this.save_theme_view(cx);
+                            window.focus(&this.theme_focus, cx);
+                            cx.notify();
+                        });
+                    }
+                },
             ))
     }
 
@@ -777,12 +859,35 @@ impl Switcher {
             || crate::platform::native_modal::active(cx).is_some()
     }
 
+    pub(super) fn activate_media_or_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_ui.media.mode == MediaMode::Themes {
+            self.switch_selected_theme(window, cx);
+            return;
+        }
+        if self.media_activation_blocked(window, cx) {
+            return;
+        }
+        if self.theme_ui.media.selected_mode() == MediaMode::Themes {
+            if let Some(theme) = self.selected_theme() {
+                self.run(Operation::SelectTheme(Some(theme.id.clone())), window, cx);
+            }
+            return;
+        }
+        self.activate_media(window, cx);
+    }
+    fn all_neighbors(&self) -> (Option<&LibraryItem>, Option<&LibraryItem>) {
+        let media = &self.theme_ui.media;
+        LibraryItem::neighbors(&media.all, self.active_library_id().as_deref(), |item| {
+            item.mode == MediaMode::Themes
+                || media.snapshot.entries(item.mode)[item.index].can_apply(item.mode)
+        })
+    }
     fn activate_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.media_activation_blocked(window, cx) {
             return;
         }
         if let Some(entry) = self.theme_ui.media.selected() {
-            let mode = self.theme_ui.media.mode;
+            let mode = self.theme_ui.media.selected_mode();
             if !entry.can_apply(mode) {
                 if mode == MediaMode::WallpaperEngine {
                     let kind = entry.kind.clone();
@@ -823,6 +928,15 @@ impl Switcher {
         if self.media_activation_blocked(window, cx) {
             return;
         }
+        if self.theme_ui.media.mode == MediaMode::All {
+            let (prev, next) = self.all_neighbors();
+            if let Some(item) = if previous { prev } else { next } {
+                self.theme_ui.media.select_all_item(item.id.clone());
+                self.scroll_to_selected_media();
+                self.activate_media_or_theme(window, cx);
+            }
+            return;
+        }
         let (before, after) = self.wallpaper_navigation_targets();
         let Some(id) = (if previous { before } else { after }).map(MediaEntry::id) else {
             return;
@@ -840,7 +954,13 @@ impl Switcher {
         show_volume: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let (previous, next) = self.wallpaper_navigation_targets();
+        let (can_previous, can_next) = if self.theme_ui.media.mode == MediaMode::All {
+            let (prev, next) = self.all_neighbors();
+            (prev.is_some(), next.is_some())
+        } else {
+            let (prev, next) = self.wallpaper_navigation_targets();
+            (prev.is_some(), next.is_some())
+        };
         let (paused, toggle_disabled) = self.playback_toggle_state(disabled);
         let prev_entity = cx.entity().downgrade();
         let toggle_entity = prev_entity.clone();
@@ -848,8 +968,8 @@ impl Switcher {
         crate::media_library::ui::transport::render_transport_nav(
             crate::media_library::ui::transport::TransportNavProps {
                 id_prefix: "",
-                can_previous: previous.is_some(),
-                can_next: next.is_some(),
+                can_previous,
+                can_next,
                 paused,
                 toggle_disabled,
             },
@@ -898,19 +1018,21 @@ impl Switcher {
 
     fn media_move(&mut self, direction: isize, cx: &mut Context<Self>) {
         let media = &mut self.theme_ui.media;
-        let count = media.entries().len();
+        let count = media.count();
         if count == 0 {
             return;
         }
-        let selected = media
-            .selected()
-            .and_then(|entry| media.entries().position(|e| e.path == entry.path));
+        let selected = media.selected_index();
         let next = match selected {
             Some(index) => index.saturating_add_signed(direction).min(count - 1),
             None if direction == isize::MAX => count - 1,
             None => 0,
         };
-        let id = media.entries().nth(next).expect("visible media index").id();
+        let id = if media.mode == MediaMode::All {
+            media.all[next].id.clone()
+        } else {
+            media.entries().nth(next).expect("visible media index").id()
+        };
         media.selected.insert(media.mode as u8, id);
         self.scroll_to_selected_media();
         cx.notify();
@@ -918,6 +1040,7 @@ impl Switcher {
 
     fn render_media_item(
         &self,
+        mode: MediaMode,
         entry: &MediaEntry,
         grid: bool,
         height: f32,
@@ -925,7 +1048,6 @@ impl Switcher {
     ) -> impl IntoElement {
         let path = entry.path.clone();
         let context_path = path.clone();
-        let mode = self.theme_ui.media.mode;
         let is_workshop_gif = mode == MediaMode::WallpaperEngine
             && entry.preview.as_ref().is_some_and(|preview| {
                 preview
@@ -949,6 +1071,8 @@ impl Switcher {
             && matches!(mode, MediaMode::Images | MediaMode::Videos);
         let selected = if multi_select {
             self.theme_ui.media.checked.contains(&entry.id())
+        } else if self.theme_ui.media.mode == MediaMode::All {
+            self.theme_ui.media.all_id() == Some(path.to_string_lossy().as_ref())
         } else {
             self.theme_ui
                 .media
@@ -1018,10 +1142,11 @@ impl Switcher {
                         .disabled(multi_select)
                         .on_click(move |_, window, cx| {
                             let _ = apply_owner.update(cx, |this, cx| {
+                                let tab = this.theme_ui.media.mode;
                                 this.theme_ui
                                     .media
                                     .selected
-                                    .insert(mode as u8, apply_path.to_string_lossy().into_owned());
+                                    .insert(tab as u8, apply_path.to_string_lossy().into_owned());
                                 this.activate_media(window, cx);
                             });
                         }),
@@ -1037,10 +1162,11 @@ impl Switcher {
                         .icon(IconName::SlidersHorizontal)
                         .on_click(move |_, window, cx| {
                             let _ = style_owner.update(cx, |this, cx| {
+                                let tab = this.theme_ui.media.mode;
                                 this.theme_ui
                                     .media
                                     .selected
-                                    .insert(mode as u8, style_path.to_string_lossy().into_owned());
+                                    .insert(tab as u8, style_path.to_string_lossy().into_owned());
                                 this.edit_theme(style_id.clone(), window, cx);
                             });
                         }),
@@ -1134,40 +1260,98 @@ impl Switcher {
         .detach();
     }
 
-    fn render_workshop_filter(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let filter = self.theme_ui.media.workshop_filter;
-        let view = cx.entity().downgrade();
-        Button::new("workshop-type-filter")
-            .outline()
-            .small()
-            .label(crate::tr!("media.workshop_filter"; kind = filter.label()))
-            .icon(IconName::ChevronDown)
-            .disabled(disabled)
-            .dropdown_menu(move |mut menu, _, _| {
-                for choice in WorkshopFilter::OPTIONS {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(choice.label())
-                            .checked(choice == filter)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    let media = &mut this.theme_ui.media;
-                                    if media.mode != MediaMode::WallpaperEngine
-                                        || media.workshop_filter == choice
-                                    {
-                                        return;
-                                    }
-                                    media.set_workshop_filter(choice);
-                                    media.hovered_workshop_preview = None;
-                                    this.media_filter_changed(cx);
-                                });
-                            }),
-                    );
+    fn render_type_filter(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let media = &self.theme_ui.media;
+        let mode = media.mode;
+        let owner = cx.entity().downgrade();
+        let (id, filter) = if mode == MediaMode::All {
+            ("all-type-filter", media.all_filter)
+        } else {
+            ("workshop-type-filter", media.workshop_filter)
+        };
+        filter.dropdown(id, mode, disabled, move |choice, cx| {
+            let _ = owner.update(cx, |this, cx| {
+                let media = &mut this.theme_ui.media;
+                if media.mode != mode {
+                    return;
                 }
-                menu
-            })
+                if mode == MediaMode::All {
+                    media.all_filter = choice;
+                    media.rebuild_all(&this.themes.themes, this.theme_ui.order);
+                } else {
+                    media.set_workshop_filter(choice);
+                }
+                media.hovered_workshop_preview = None;
+                this.media_filter_changed(cx);
+            });
+        })
     }
 
+    fn delete_selected_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_ui.media.selected_mode() == MediaMode::Themes {
+            if let Some(t) = self.selected_theme() {
+                self.confirm_delete_themes(vec![t.id.clone()], window, cx);
+            }
+        } else {
+            self.confirm_delete_media(self.media_targets(), window, cx);
+        }
+    }
+    fn render_all_row(
+        &self,
+        row: usize,
+        columns: usize,
+        grid: bool,
+        grid_height: f32,
+        list_height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items = self
+            .theme_ui
+            .media
+            .all
+            .iter()
+            .skip(row * columns)
+            .take(columns);
+        if !grid
+            && let Some(item) = items.clone().next()
+            && item.mode == MediaMode::Themes
+        {
+            return div()
+                .h(rems(list_height + 0.5))
+                .child(self.render_theme_row(&self.themes.themes[item.index], cx))
+                .into_any_element();
+        }
+        let height = if grid { grid_height - 0.5 } else { list_height };
+        div()
+            .grid()
+            .grid_cols(columns as u16)
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .h(rems(height + 0.5))
+            .children(items.map(|item| {
+                if item.mode == MediaMode::Themes {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .h(rems(height))
+                        .child(self.render_theme_card(&self.themes.themes[item.index], cx))
+                        .into_any_element()
+                } else {
+                    self.render_media_item(
+                        item.mode,
+                        &self.theme_ui.media.snapshot.entries(item.mode)[item.index],
+                        grid,
+                        height,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+            }))
+            .into_any_element()
+    }
     pub(super) fn render_media_panel(
         &self,
         inline_effects: bool,
@@ -1178,26 +1362,40 @@ impl Switcher {
         let disabled = self.operation_pending() || media.busy;
         let loading = media.busy || (!self.loaded && self.operation_pending());
         let (grid, columns, list_height, grid_height, size) = self.media_geometry();
-        let count = media.entries().len();
+        let all = mode == MediaMode::All;
+        let count = media.count();
+        let action_mode = media.selected_mode();
+        let package = action_mode == MediaMode::Themes;
+        let show_transport = matches!(
+            mode,
+            MediaMode::All | MediaMode::Videos | MediaMode::WallpaperEngine
+        );
         let no_workshop_matches = mode == MediaMode::WallpaperEngine
             && count == 0
             && !media.snapshot.wallpapers.is_empty();
         let no_source_matches = count == 0 && media.source_filter(mode).is_some();
         let entity = cx.entity();
-        let can_apply = media.selected().is_some_and(|entry| entry.can_apply(mode));
-        let can_adjust = media.selected().is_some_and(|entry| entry.can_adjust(mode));
+        let can_apply = media
+            .selected()
+            .is_some_and(|entry| entry.can_apply(action_mode));
+        let can_adjust = media
+            .selected()
+            .is_some_and(|entry| entry.can_adjust(action_mode));
         let selected_live = media
             .selected()
-            .is_some_and(|entry| entry.live_kind(mode).is_some());
+            .is_some_and(|entry| entry.live_kind(action_mode).is_some());
         let web_controls = mode == MediaMode::WallpaperEngine
             && (self.themes.web_active() || (self.themes.video.is_none() && selected_live));
-        let video_controls = mode == MediaMode::Videos
+        let video_controls = all
+            || mode == MediaMode::Videos
             || (mode == MediaMode::WallpaperEngine
                 && !self.themes.web_active()
                 && (self.themes.video.is_some()
                     || media.selected().is_some_and(|entry| entry.kind == "video")));
         let error = if !media.error.is_empty() {
             media.error.clone()
+        } else if all {
+            String::new()
         } else {
             media
                 .snapshot
@@ -1207,7 +1405,7 @@ impl Switcher {
                 .unwrap_or_default()
         };
         div()
-            // Keep the TabBar's retained animation identity across all four modes.
+            // Keep the TabBar's retained animation identity across all modes.
             .id("themes-panel")
             .flex()
             .flex_col()
@@ -1248,15 +1446,15 @@ impl Switcher {
                                     .then(|| self.render_media_selection(disabled, cx)),
                             )
                             .child(self.render_theme_layout(cx))
+                            .child(self.render_theme_sort(cx))
                             .children(
-                                (mode == MediaMode::WallpaperEngine)
-                                    .then(|| self.render_workshop_filter(disabled, cx)),
+                                (all || mode == MediaMode::WallpaperEngine)
+                                    .then(|| self.render_type_filter(disabled, cx)),
                             )
                             .children(
                                 matches!(mode, MediaMode::Images | MediaMode::Videos)
                                     .then(|| self.render_source_filter(mode, disabled, cx)),
                             )
-                            .child(self.render_theme_sort(cx))
                             .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
                                 || {
                                     let import_view = cx.entity().downgrade();
@@ -1277,7 +1475,9 @@ impl Switcher {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(self.render_source_button(disabled, cx))
+                                    .children(
+                                        (!all).then(|| self.render_source_button(disabled, cx)),
+                                    )
                                     .children((mode == MediaMode::WallpaperEngine).then(|| {
                                         self.render_open_wallpaper_engine_button(disabled, cx)
                                     })),
@@ -1313,11 +1513,12 @@ impl Switcher {
                     .test_support()
                     .can_drop(move |value, _, _| {
                         !disabled
+                            && !all
                             && mode != MediaMode::WallpaperEngine
                             && value.is::<ExternalPaths>()
                     })
                     .drag_over::<ExternalPaths>(move |style, _, _, cx| {
-                        if !disabled && mode != MediaMode::WallpaperEngine {
+                        if !disabled && !all && mode != MediaMode::WallpaperEngine {
                             style.bg(cx.theme().muted)
                         } else {
                             style
@@ -1343,10 +1544,10 @@ impl Switcher {
                         cx.listener(|this, _: &LastTheme, _, cx| this.media_move(isize::MAX, cx)),
                     )
                     .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| {
-                        this.activate_media(window, cx)
+                        this.activate_media_or_theme(window, cx)
                     }))
                     .on_action(cx.listener(|this, _: &DeleteThemes, window, cx| {
-                        this.confirm_delete_media(this.media_targets(), window, cx);
+                        this.delete_selected_background(window, cx);
                     }))
                     .on_action(
                         cx.listener(|this, _: &SelectAllThemes, _, cx| this.select_all_media(cx)),
@@ -1359,8 +1560,25 @@ impl Switcher {
                             this.toggle_media_checked(id, cx);
                         }
                     }))
+                    .on_action(cx.listener(|this, _: &EditSelectedTheme, window, cx| {
+                        let media = &this.theme_ui.media;
+                        if media.multi_select {
+                            return;
+                        }
+                        let id = if media.selected_mode() == MediaMode::Themes {
+                            this.selected_theme().map(|t| t.id.clone())
+                        } else {
+                            media
+                                .selected()
+                                .and_then(|m| media_style_id(m, media.selected_mode()))
+                        };
+                        if let Some(id) = id {
+                            this.edit_theme(id, window, cx);
+                        }
+                    }))
                     .child(if count == 0 {
-                        let show_help = !loading && !no_workshop_matches && !no_source_matches;
+                        let show_help =
+                            !all && !loading && !no_workshop_matches && !no_source_matches;
                         div()
                             .flex()
                             .flex_col()
@@ -1371,6 +1589,8 @@ impl Switcher {
                             .gap_2()
                             .child(if loading {
                                 crate::tr!("media.loading")
+                            } else if all && media.all_filter != TypeFilter::All {
+                                crate::tr!("media.type_empty")
                             } else if no_workshop_matches {
                                 crate::tr!("media.workshop_filter_empty")
                             } else if no_source_matches {
@@ -1403,6 +1623,16 @@ impl Switcher {
                                 entity.update(cx, |this, cx| {
                                     range
                                         .map(|row| {
+                                            if all {
+                                                return this.render_all_row(
+                                                    row,
+                                                    columns,
+                                                    grid,
+                                                    grid_height,
+                                                    list_height,
+                                                    cx,
+                                                );
+                                            }
                                             div()
                                                 .grid()
                                                 .grid_cols(columns as u16)
@@ -1424,6 +1654,7 @@ impl Switcher {
                                                         .take(columns)
                                                         .map(|entry| {
                                                             this.render_media_item(
+                                                                mode,
                                                                 entry,
                                                                 grid,
                                                                 if grid {
@@ -1465,7 +1696,10 @@ impl Switcher {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child({
-                        let apply_tooltip = if mode == MediaMode::Images {
+                        let mode = action_mode;
+                        let apply_tooltip = if package {
+                            crate::tr!("theme_panel.switch")
+                        } else if mode == MediaMode::Images {
                             crate::tr!("media.apply_image")
                         } else if mode == MediaMode::Videos || (can_adjust && !selected_live) {
                             crate::tr!("media.apply_video")
@@ -1488,10 +1722,10 @@ impl Switcher {
                                     .disabled(
                                         disabled
                                             || media.multi_select
-                                            || media.selected().is_none(),
+                                            || (!package && media.selected().is_none()),
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.activate_media(window, cx)
+                                        this.activate_media_or_theme(window, cx)
                                     })),
                             )
                             .children(cfg!(any(windows, target_os = "macos")).then(|| {
@@ -1504,15 +1738,33 @@ impl Switcher {
                                     .disabled(
                                         disabled
                                             || media.multi_select
-                                            || media
-                                                .selected()
-                                                .and_then(|entry| {
-                                                    super::preview_window::media_source(entry, mode)
-                                                })
-                                                .is_none(),
+                                            || if package {
+                                                self.selected_theme()
+                                                    .is_none_or(|t| t.preview.is_none())
+                                            } else {
+                                                media
+                                                    .selected()
+                                                    .and_then(|entry| {
+                                                        super::preview_window::media_source(
+                                                            entry, mode,
+                                                        )
+                                                    })
+                                                    .is_none()
+                                            },
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(entry) = this.theme_ui.media.selected()
+                                        if package {
+                                            if let Some(t) = this.selected_theme()
+                                                && let Some(source) =
+                                                    super::preview_window::theme_source(t)
+                                            {
+                                                this.open_media_preview(
+                                                    &t.name.clone(),
+                                                    source,
+                                                    cx,
+                                                );
+                                            }
+                                        } else if let Some(entry) = this.theme_ui.media.selected()
                                             && let Some(source) =
                                                 super::preview_window::media_source(entry, mode)
                                         {
@@ -1526,54 +1778,74 @@ impl Switcher {
                                 #[cfg(not(any(windows, target_os = "macos")))]
                                 unreachable!()
                             }))
+                            .children({
+                                let id = if package {
+                                    self.selected_theme().map(|t| t.id.clone())
+                                } else {
+                                    media
+                                        .selected()
+                                        .and_then(|entry| media_style_id(entry, mode))
+                                };
+                                let label = if package {
+                                    crate::tr!("theme_panel.edit")
+                                } else {
+                                    crate::tr!("media.adjust")
+                                };
+                                (all || id.is_some()).then(|| {
+                                    Button::new(if package {
+                                        "edit-selected-theme"
+                                    } else {
+                                        "adjust-media"
+                                    })
+                                    .outline()
+                                    .icon(if package {
+                                        IconName::FilePen
+                                    } else {
+                                        IconName::SlidersHorizontal
+                                    })
+                                    .tooltip(label)
+                                    .accessibility_label(label)
+                                    .disabled(disabled || media.multi_select || id.is_none())
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            if let Some(id) = &id {
+                                                this.edit_theme(id.clone(), window, cx);
+                                            }
+                                        },
+                                    ))
+                                })
+                            })
                             .children(
-                                media
-                                    .selected()
-                                    .and_then(|entry| media_style_id(entry, mode))
-                                    .map(|id| {
-                                        Button::new("adjust-media")
-                                            .outline()
-                                            .icon(IconName::SlidersHorizontal)
-                                            .tooltip(crate::tr!("media.adjust"))
-                                            .accessibility_label(crate::tr!("media.adjust"))
-                                            .disabled(disabled || media.multi_select)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.edit_theme(id.clone(), window, cx)
+                                (all || matches!(mode, MediaMode::Images | MediaMode::Videos))
+                                    .then(|| {
+                                        let delete_label = if media.multi_select {
+                                            crate::tr!("view.delete"; arg0 = media.checked.len())
+                                        } else {
+                                            crate::tr!("view.delete_2").into()
+                                        };
+                                        Button::new("delete-media")
+                                            .danger()
+                                            .flex_shrink_0()
+                                            .icon(IconName::Trash)
+                                            .tooltip(delete_label.clone())
+                                            .accessibility_label(delete_label)
+                                            .disabled(
+                                                disabled
+                                                    || if media.multi_select {
+                                                        media.checked.is_empty()
+                                                    } else {
+                                                        !package
+                                                            && (mode == MediaMode::WallpaperEngine
+                                                                || media.selected().is_none())
+                                                    },
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.delete_selected_background(window, cx);
                                             }))
                                     }),
                             )
-                            .children(matches!(mode, MediaMode::Images | MediaMode::Videos).then(
-                                || {
-                                    let delete_label = if media.multi_select {
-                                        crate::tr!("view.delete"; arg0 = media.checked.len())
-                                    } else {
-                                        crate::tr!("view.delete_2").into()
-                                    };
-                                    Button::new("delete-media")
-                                        .danger()
-                                        .flex_shrink_0()
-                                        .icon(IconName::Trash)
-                                        .tooltip(delete_label.clone())
-                                        .accessibility_label(delete_label)
-                                        .disabled(
-                                            disabled
-                                                || if media.multi_select {
-                                                    media.checked.is_empty()
-                                                } else {
-                                                    media.selected().is_none()
-                                                },
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm_delete_media(
-                                                this.media_targets(),
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                },
-                            ))
                             .children(
-                                (mode != MediaMode::WallpaperEngine
+                                (all || mode != MediaMode::WallpaperEngine
                                     || can_apply
                                     || self.themes.web_active())
                                 .then(|| {
@@ -1585,33 +1857,26 @@ impl Switcher {
                                         .child(self.render_effect_sliders(
                                             inline_effects,
                                             disabled
-                                                || (self.themes.image.is_none()
-                                                    && self.themes.video.is_none()
-                                                    && !self.themes.web_active())
+                                                || self.themes.selected.is_none()
                                                 || !self.theme_ui.synced,
                                             cx,
                                         ))
                                 }),
                             )
                             .child(div().flex_1())
+                            .children(show_transport.then(|| {
+                                self.render_wallpaper_transport(
+                                    transport_disabled,
+                                    video_controls || web_controls,
+                                    cx,
+                                )
+                            }))
                             .children(
-                                matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
-                                    .then(|| {
-                                        self.render_wallpaper_transport(
-                                            transport_disabled,
-                                            video_controls || web_controls,
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .children(
-                                (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
-                                    && video_controls)
+                                (show_transport && video_controls)
                                     .then(|| self.render_video_speed(transport_disabled, cx)),
                             )
                             .children(
-                                (matches!(mode, MediaMode::Videos | MediaMode::WallpaperEngine)
-                                    && video_controls)
+                                (show_transport && video_controls)
                                     .then(|| self.render_video_progress(transport_disabled, cx)),
                             )
                     }),
@@ -1666,6 +1931,72 @@ mod tests {
             modified: 0,
             created: 0,
         }
+    }
+
+    #[test]
+    fn combined_order_interleaves_libraries_and_skips_unsupported_neighbors() {
+        use crate::media_library::{
+            LibraryItem, library_order::LibraryOrder, theme_catalog::ThemeEntry,
+        };
+        let mut snapshot = MediaSnapshot::default();
+        let themes = [ThemeEntry {
+            id: "package".into(),
+            name: "B".into(),
+            version: String::new(),
+            modified: 20,
+            created: 0,
+            preview: None,
+        }];
+        for (entries, name, kind, time) in [
+            (&mut snapshot.images, "D", "image", 30),
+            (&mut snapshot.videos, "A", "video", 10),
+            (&mut snapshot.wallpapers, "C", "unsupported", 40),
+        ] {
+            let mut item = entry(name.into(), kind);
+            item.name = name.into();
+            item.modified = time;
+            entries.push(item);
+        }
+        let items = LibraryItem::collect(
+            &themes,
+            &snapshot,
+            LibraryOrder::NameAsc,
+            super::TypeFilter::All,
+        );
+        assert_eq!(
+            items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["A", "package", "C", "D"]
+        );
+        let (prev, next) = LibraryItem::neighbors(&items, Some("package"), |item| {
+            item.mode == MediaMode::Themes
+                || snapshot.entries(item.mode)[item.index].can_apply(item.mode)
+        });
+        assert_eq!(prev.unwrap().mode, MediaMode::Videos);
+        assert_eq!(next.unwrap().mode, MediaMode::Images);
+        snapshot
+            .wallpapers
+            .push(entry("workshop-clip".into(), "video"));
+        let videos = LibraryItem::collect(
+            &themes,
+            &snapshot,
+            LibraryOrder::NameAsc,
+            super::TypeFilter::Video,
+        );
+        assert_eq!(
+            videos.iter().map(|item| item.mode).collect::<Vec<_>>(),
+            [MediaMode::Videos, MediaMode::WallpaperEngine]
+        );
+        snapshot.wallpapers.pop();
+        let newest = LibraryItem::collect(
+            &themes,
+            &snapshot,
+            LibraryOrder::ModifiedDesc,
+            super::TypeFilter::All,
+        );
+        assert_eq!(
+            newest.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["C", "D", "package", "A"]
+        );
     }
 
     #[test]

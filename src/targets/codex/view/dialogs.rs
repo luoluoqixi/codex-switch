@@ -14,7 +14,12 @@ impl Switcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.theme_ui.media.mode;
+        let mode = if self.theme_ui.media.mode == crate::media_library::MediaMode::All {
+            let Some(path) = paths.first() else { return };
+            self.theme_ui.media.mode_for_id(&path.to_string_lossy())
+        } else {
+            self.theme_ui.media.mode
+        };
         if paths.is_empty()
             || !self.loaded
             || self.operation_pending()

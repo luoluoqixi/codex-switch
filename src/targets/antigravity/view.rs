@@ -7,10 +7,10 @@ use super::{
     },
     session::{AntigravitySession, LocalizationState, SessionConfig, ThemeRuntimeState},
     themes::{self, AgPlaybackState, AntigravityThemeSource, AntigravityThemeState, MAX_BLUR_PX},
-    themes_view::WorkshopTypeFilter,
 };
 use crate::media_library::{
     MediaMode, MediaSnapshot,
+    tabs::TypeFilter,
     theme_catalog::ThemeEntry,
     ui::{
         transport::VIDEO_SPEED_TENTHS,
@@ -75,6 +75,7 @@ pub(crate) struct AntigravityPanel {
     pub(super) media_library_path: Option<PathBuf>,
     pub(super) theme_state: AntigravityThemeState,
     pub(super) media_mode: MediaMode,
+    pub(super) all_items: Vec<crate::media_library::LibraryItem>,
     pub(super) theme_view: ThemeView,
     pub(super) preference_writer: Option<PreferenceWriter>,
     pub(super) grid_columns: usize,
@@ -86,7 +87,8 @@ pub(crate) struct AntigravityPanel {
     pub(super) checked_ids: HashSet<String>,
     pub(super) image_source_filter: Option<PathBuf>,
     pub(super) video_source_filter: Option<PathBuf>,
-    pub(super) workshop_filter: WorkshopTypeFilter,
+    pub(super) workshop_filter: TypeFilter,
+    pub(super) all_filter: TypeFilter,
     pub(super) theme_entries: Vec<ThemeEntry>,
     pub(super) media_snapshot: MediaSnapshot,
     pub(super) library_loading: bool,
@@ -366,15 +368,20 @@ impl AntigravityPanel {
             .unwrap_or_default();
         let tab = AntigravityTab::from_default_tab(default_tab);
         let selected_item_id = theme_state.selected.as_ref().map(|s| s.id());
-        let media_mode = match theme_state.selected.as_ref() {
-            Some(AntigravityThemeSource::Image { .. }) => MediaMode::Images,
-            Some(AntigravityThemeSource::Video { .. }) => MediaMode::Videos,
-            Some(
-                AntigravityThemeSource::WallpaperEngineVideo { .. }
-                | AntigravityThemeSource::WallpaperEngineLive { .. },
-            ) => MediaMode::WallpaperEngine,
-            Some(AntigravityThemeSource::ThemePackage { .. }) | None => MediaMode::Themes,
+        let media_mode = if theme_view.applied_from_all || theme_state.selected.is_none() {
+            MediaMode::All
+        } else {
+            match theme_state.selected.as_ref() {
+                Some(AntigravityThemeSource::Image { .. }) => MediaMode::Images,
+                Some(AntigravityThemeSource::Video { .. }) => MediaMode::Videos,
+                Some(
+                    AntigravityThemeSource::WallpaperEngineVideo { .. }
+                    | AntigravityThemeSource::WallpaperEngineLive { .. },
+                ) => MediaMode::WallpaperEngine,
+                Some(AntigravityThemeSource::ThemePackage { .. }) | None => MediaMode::Themes,
+            }
         };
+        let media_mode = theme_view.tabs.resolve(media_mode);
 
         let mut panel = Self {
             codex,
@@ -398,6 +405,7 @@ impl AntigravityPanel {
             media_library_path,
             theme_state,
             media_mode,
+            all_items: Vec::new(),
             theme_view,
             preference_writer,
             grid_columns: 4,
@@ -409,7 +417,8 @@ impl AntigravityPanel {
             checked_ids: HashSet::new(),
             image_source_filter: None,
             video_source_filter: None,
-            workshop_filter: WorkshopTypeFilter::All,
+            workshop_filter: TypeFilter::All,
+            all_filter: TypeFilter::All,
             theme_entries: Vec::new(),
             media_snapshot: MediaSnapshot::default(),
             library_loading: false,

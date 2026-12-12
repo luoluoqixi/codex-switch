@@ -16,11 +16,11 @@ mod grid;
 pub(super) struct ThemePanel {
     pub(super) media: super::media_panel::MediaPanel,
     pub(super) playback: super::video_playback::PlaybackControls,
-    selected: Option<String>,
-    multi_select: bool,
+    pub(super) selected: Option<String>,
+    pub(super) multi_select: bool,
     checked: BTreeSet<String>,
     pub(super) order: ThemeOrder,
-    view: ThemeView,
+    pub(super) view: ThemeView,
     preference_writer: PreferenceWriter,
     list_size_slider: Entity<SliderState>,
     grid_size_slider: Entity<SliderState>,
@@ -264,6 +264,11 @@ impl Switcher {
             self.theme_ui.playback.reset();
         }
         self.themes = snapshot;
+        if themes_changed {
+            self.theme_ui
+                .media
+                .rebuild_all(&self.themes.themes, self.theme_ui.order);
+        }
         self.initialize_media_mode(cx);
         if selection_changed {
             self.scroll_to_selected_theme();
@@ -550,7 +555,7 @@ impl Switcher {
         }
     }
 
-    fn switch_selected_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_selected_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.theme_ui.multi_select
             && self.loaded
             && !self.operation_pending()
@@ -620,10 +625,14 @@ impl Switcher {
             self.toggle_theme_checked(key, cx);
             return;
         }
-        self.theme_ui.selected = Some(key.into());
+        if self.theme_ui.media.mode == crate::media_library::MediaMode::All {
+            self.theme_ui.media.select_all_item(key.to_owned());
+        } else {
+            self.theme_ui.selected = Some(key.into());
+        }
         cx.notify();
         if event.click_count() == 2 {
-            self.switch_selected_theme(window, cx);
+            self.activate_media_or_theme(window, cx);
         }
     }
 
@@ -677,6 +686,7 @@ impl Switcher {
                                     this.theme_ui.view.set_order(choice);
                                     sort_entries(choice, &mut this.themes.themes);
                                     this.theme_ui.media.sort(choice);
+                                    this.theme_ui.media.rebuild_all(&this.themes.themes, choice);
                                     this.save_theme_view(cx);
                                     this.scroll_to_selected_theme();
                                     cx.notify();
@@ -694,7 +704,9 @@ impl Switcher {
             active: self.themes.selected.as_deref() == Some(id),
             disabled: !self.loaded || self.operation_pending(),
             multi_select: panel.multi_select,
-            selected: if panel.multi_select {
+            selected: if panel.media.mode == crate::media_library::MediaMode::All {
+                panel.media.all_id() == Some(id)
+            } else if panel.multi_select {
                 panel.checked.contains(id)
             } else {
                 panel.selected.as_deref() == Some(id)
@@ -702,7 +714,11 @@ impl Switcher {
         }
     }
 
-    fn render_theme_row(&self, theme: &ThemeEntry, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_theme_row(
+        &self,
+        theme: &ThemeEntry,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let key = theme.id.clone();
         let check_key = key.clone();
         let folder_key = key.clone();
@@ -980,16 +996,23 @@ impl Switcher {
             .into_any_element()
     }
 
-    fn selected_theme(&self) -> Option<&ThemeEntry> {
+    pub(super) fn selected_theme(&self) -> Option<&ThemeEntry> {
+        let selected = if self.theme_ui.media.mode == crate::media_library::MediaMode::All {
+            self.theme_ui.media.all_id()
+        } else {
+            self.theme_ui.selected.as_deref()
+        };
         self.themes
             .themes
             .iter()
-            .find(|theme| Some(&theme.id) == self.theme_ui.selected.as_ref())
+            .find(|theme| Some(theme.id.as_str()) == selected)
     }
 
     pub(super) fn theme_selection_status(&self) -> String {
         let media = &self.theme_ui.media;
-        if media.mode != crate::media_library::MediaMode::Themes {
+        if media.mode != crate::media_library::MediaMode::Themes
+            && media.selected_mode() != crate::media_library::MediaMode::Themes
+        {
             return media.selected().map_or_else(
                 || crate::tr!("media.select_first").into(),
                 |entry| crate::tr!("theme_panel.selected"; name = entry.name),
@@ -1232,7 +1255,13 @@ fn theme_context_menu(
                     .disabled(disabled || (command == 0 && active))
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| match command {
-                            0 => this.run(Operation::SelectTheme(Some(id.clone())), window, cx),
+                            0 => {
+                                if this.theme_ui.media.mode == crate::media_library::MediaMode::All
+                                {
+                                    this.theme_ui.media.select_all_item(id.clone());
+                                }
+                                this.run(Operation::SelectTheme(Some(id.clone())), window, cx)
+                            }
                             1 => this.edit_theme(id.clone(), window, cx),
                             2 => this.run(Operation::OpenTheme(id.clone()), window, cx),
                             _ => {

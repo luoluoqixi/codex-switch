@@ -114,6 +114,102 @@ fn editor_tabs_keep_unsaved_drafts_separate(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn codex_all_switches_actions_and_locates_the_original_tab(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let (handle, workspace) = open_workspace(cx, fixture.path());
+    let theme = fixture.path().join("Themes/Sunset");
+    std::fs::create_dir_all(&theme).unwrap();
+    std::fs::write(theme.join("theme.json"), r#"{"name":"Sunset"}"#).unwrap();
+    let entries = theme_catalog::scan_root(theme.parent().unwrap()).unwrap();
+    let id = entries[0].id.clone();
+    let owner = cx.read(|cx| workspace.read(cx).codex().clone());
+    cx.update_window(handle, |_, window, cx| {
+        owner.update(cx, |codex, cx| {
+            codex.themes.themes = entries;
+            codex
+                .theme_ui
+                .media
+                .rebuild_all(&codex.themes.themes, codex.theme_ui.order);
+            codex.initialize_media_mode(cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::All);
+        for key in [
+            "import-media",
+            "media-sources",
+            "workshop-type-filter",
+            "import-theme",
+            "media-source-filter",
+        ] {
+            assert!(window.try_find(key).is_none());
+        }
+        assert!(window.find("theme-order").visible());
+        assert!(window.find("all-type-filter").visible());
+        window.click(gpui_kit::SharedString::from(format!("theme-card:{id}")), cx);
+        assert!(window.find("edit-selected-theme").visible());
+        assert!(window.try_find("adjust-media").is_none());
+        window.click(
+            gpui_kit::SharedString::from(format!(
+                "media:{}",
+                fixture.path().join("video-wallpaper").display()
+            )),
+            cx,
+        );
+        assert!(window.find("adjust-media").visible());
+        assert_eq!(window.find("delete-media").disabled(), Some(true));
+        window.click("theme-layout-list", cx);
+        assert!(
+            window
+                .find(gpui_kit::SharedString::from(format!("theme:{id}")))
+                .visible()
+        );
+        owner.update(cx, |codex, cx| {
+            codex.themes.selected = Some(id.clone());
+            codex.theme_ui.view.applied_from_all = true;
+            codex.theme_ui.media.mode = MediaMode::Themes;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("locate-active-theme", cx);
+        assert_eq!(owner.read(cx).theme_ui.media.all_id(), Some(id.as_str()));
+        assert!(window.find("edit-selected-theme").visible());
+        owner.update(cx, |codex, cx| {
+            codex.theme_ui.view.applied_from_all = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("locate-active-theme", cx);
+        assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::Themes);
+        window.click("library-tab-settings", cx);
+        assert_eq!(window.find("tab-visible-all").disabled(), Some(true));
+        window.click("tab-visible-themes", cx);
+        window.click("tab-cancel", cx);
+        assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::Themes);
+        window.click("library-tab-settings", cx);
+        window.click("tab-visible-themes", cx);
+        window.click("tab-up-videos", cx);
+        window.click("tab-save", cx);
+        assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::All);
+        let tabs = window.within("media-modes");
+        assert!(tabs.try_find_by_label(MediaMode::Themes.label()).is_none());
+        assert!(
+            tabs.find_by_label(MediaMode::Videos.label())
+                .bounds()
+                .left()
+                < tabs
+                    .find_by_label(MediaMode::Images.label())
+                    .bounds()
+                    .left()
+        );
+        window.click("locate-active-theme", cx);
+        assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::All);
+        assert!(window.find("edit-selected-theme").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContext) {
     let fixture = tempfile::tempdir().unwrap();
     let (handle, workspace) = open_workspace(cx, fixture.path());
@@ -208,6 +304,7 @@ fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContex
         );
         assert!(window.find("theme-drop-target").bounds().size.height >= px(40.));
         window.click("theme-layout-list", cx);
+assert_eq!(workspace.read(cx).codex().read(cx).theme_ui.view.layout(), crate::media_library::ui::view_prefs::ThemeLayout::List, "layout button {:?}",window.find("theme-layout-list").bounds());
         assert_eq!(window.find("switch-theme").disabled(), Some(true));
         assert!(window.find(row.clone()).visible());
         window.click(row, cx);
@@ -567,7 +664,13 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
         assert!(window.find("antigravity-themes-tab").visible());
         assert!(window.find("antigravity-current-theme").visible());
         assert!(window.find("antigravity-theme-status").visible());
-        assert!(window.find_by_label(crate::tr!("media.themes")).visible());
+        let tabs = window.within("antigravity-media-modes");
+        assert!(tabs.find_by_label(MediaMode::Themes.label()).visible());
+        assert!(tabs.find_by_label(MediaMode::All.label()).visible());
+        assert!(window.try_find("antigravity-import-item").is_none());
+        assert!(window.try_find("antigravity-manage-sources").is_none());
+        assert!(window.find("ag-next-wallpaper").visible());
+        assert!(window.find("antigravity-all-filter").visible());
         assert!(window.find_by_label(crate::tr!("media.images")).visible());
         assert!(window.find_by_label(crate::tr!("media.videos")).visible());
         assert!(window.find_by_label("Wallpaper Engine").visible());
@@ -578,6 +681,7 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
             cx,
         );
         window.render_frame(cx);
+        assert!(window.find("antigravity-theme-edit").visible());
         window.click("antigravity-theme-apply", cx);
         window.render_frame(cx);
 
@@ -587,6 +691,11 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
         assert_eq!(saved["selected"]["kind"], "themePackage");
         assert_eq!(saved["selected"]["name"], "Ocean Breeze");
 
+        window.within("antigravity-media-modes").click(2usize, cx);
+        assert!(window.find("antigravity-manage-sources").visible());
+        window.click("antigravity-locate-active-theme", cx);
+        assert!(window.try_find("antigravity-manage-sources").is_none());
+        assert!(window.find("antigravity-theme-edit").visible());
         // Restore default clears selection cleanly.
         window.click("antigravity-theme-restore", cx);
         window.render_frame(cx);

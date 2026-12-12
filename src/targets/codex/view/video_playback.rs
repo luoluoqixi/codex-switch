@@ -99,7 +99,7 @@ impl Switcher {
             || self.main_panel != MainPanel::Themes
             || !matches!(
                 self.theme_ui.media.mode,
-                MediaMode::Videos | MediaMode::WallpaperEngine
+                MediaMode::All | MediaMode::Videos | MediaMode::WallpaperEngine
             )
         {
             return None;

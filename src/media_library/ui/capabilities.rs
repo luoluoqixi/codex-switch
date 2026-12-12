@@ -36,6 +36,7 @@ impl Default for TargetCapabilities {
 impl TargetCapabilities {
     pub(crate) fn can_apply_media(self, entry: &MediaEntry, mode: MediaMode) -> bool {
         match mode {
+            MediaMode::All => false,
             MediaMode::Themes | MediaMode::Images | MediaMode::Videos => true,
             MediaMode::WallpaperEngine => {
                 entry.kind == "video" || (self.live_wallpapers && entry.live_kind(mode).is_some())
