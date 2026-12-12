@@ -639,6 +639,8 @@
   "theme_panel.oldest": "Oldest modified",
   "theme_panel.sort": "Theme sort order",
   "theme_panel.select_first": "Select a theme",
+  "theme_panel.favorite": "Add “{name}” to favorites",
+  "theme_panel.unfavorite": "Remove “{name}” from favorites",
   "theme_panel.select_named": "Select theme “{name}”",
   "theme_panel.row_label": "{name}, {status}",
   "theme_panel.row_help": "Click to select, double-click to switch; right-click for more actions",

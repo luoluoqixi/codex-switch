@@ -4,6 +4,8 @@ use std::borrow::Cow;
 assets::icon_assets!(
     ExtraIcons,
     [
+        Star,
+        StarFill,
         FilePen,
         FileUp,
         Power,
@@ -109,6 +111,8 @@ mod tests {
     #[test]
     fn extra_icons_are_bundled() {
         for icon in [
+            IconName::Star,
+            IconName::StarFill,
             IconName::LocateFixed,
             IconName::RotateCcw,
             IconName::X,

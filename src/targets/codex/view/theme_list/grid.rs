@@ -82,7 +82,7 @@ impl Switcher {
     }
 
     pub(in crate::targets::codex::view) fn save_theme_view(&self, cx: &mut Context<Self>) {
-        let reply = self.theme_ui.preference_writer.save(self.theme_ui.view);
+        let reply = self.theme_ui.preference_writer.save(&self.theme_ui.view);
         cx.spawn(async move |this, cx| {
             if let Ok(Err(error)) = reply.recv().await {
                 let _ = this.update(cx, |this, cx| {
@@ -140,9 +140,14 @@ impl Switcher {
                 this.click_theme(&key, event, window, cx);
             }),
         );
-        card.context_menu(theme_context_menu(
-            theme.id.clone(),
-            cx.entity().downgrade(),
-        ))
+        div()
+            .group(theme_items::FAVORITE_GROUP)
+            .relative()
+            .size_full()
+            .child(card.context_menu(theme_context_menu(
+                theme.id.clone(),
+                cx.entity().downgrade(),
+            )))
+            .child(self.render_favorite(&theme.id, &theme.name, true, cx))
     }
 }

@@ -92,7 +92,7 @@ pub(crate) fn item_button(
                             div()
                                 .absolute()
                                 .top_1()
-                                .right_1()
+                                .right_10()
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded_sm()

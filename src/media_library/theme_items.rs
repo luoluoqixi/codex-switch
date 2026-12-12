@@ -4,11 +4,66 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable, StyledExt,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, StyledExt,
         button::{Button, ButtonVariants},
     },
     *,
 };
+
+pub(crate) const FAVORITE_GROUP: &str = "favorite-item";
+
+pub(crate) fn favorite_button<T: 'static>(
+    id: &str,
+    name: &str,
+    grid: bool,
+    favorite: bool,
+    cx: &Context<T>,
+    toggle: fn(&mut T, &str, &mut Context<T>),
+) -> AnyElement {
+    let label = if favorite {
+        crate::tr!("theme_panel.unfavorite"; name = name)
+    } else {
+        crate::tr!("theme_panel.favorite"; name = name)
+    };
+    let key = id.to_owned();
+    let yellow = if cx.theme().is_dark() {
+        rgb(0xffd43b)
+    } else {
+        rgb(0xc28b00)
+    };
+    let button = Button::new(SharedString::from(format!("favorite:{id}")))
+        .ghost()
+        .small()
+        .icon(
+            Icon::new(if favorite {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            })
+            .text_color(yellow),
+        )
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            toggle(this, &key, cx)
+        }));
+    div()
+        .flex_shrink_0()
+        .when(grid, |slot| {
+            slot.absolute()
+                .top_1()
+                .right_1()
+                .rounded_md()
+                .bg(cx.theme().popover)
+        })
+        .when(!favorite, |slot| {
+            slot.invisible()
+                .group_hover(FAVORITE_GROUP, |slot| slot.visible())
+        })
+        .child(button)
+        .into_any_element()
+}
 
 pub(crate) struct ThemeItemState {
     pub(crate) active: bool,

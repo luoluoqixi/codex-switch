@@ -1,9 +1,15 @@
 //! Shared grid/list layout geometry, responsive column calculation, and
 //! persisted view preferences (`layout`, `listSize`, `gridSize`, `sort`).
-use crate::media_library::library_order::LibraryOrder;
+use crate::media_library::{
+    LibraryItem, MediaSnapshot,
+    library_order::LibraryOrder,
+    tabs::TypeFilter,
+    theme_catalog::{self, ThemeEntry},
+};
 use gpui_kit::{App, AppContext, Task};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, sync::Arc};
 
 /// Minimum viewport width (in rem) for rendering the 5 effect sliders inline
 /// on a single row instead of stacked columns.
@@ -25,12 +31,13 @@ impl ThemeLayout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThemeView {
     layout: ThemeLayout,
     list_size: u8,
     grid_size: u8,
     order: LibraryOrder,
+    favorites: Arc<BTreeSet<String>>,
     pub(crate) applied_from_all: bool,
     pub(crate) tabs: crate::media_library::tabs::TabSettings,
 }
@@ -42,6 +49,7 @@ impl Default for ThemeView {
             list_size: 0,
             grid_size: 25,
             order: LibraryOrder::default(),
+            favorites: Default::default(),
             applied_from_all: false,
             tabs: Default::default(),
         }
@@ -49,7 +57,55 @@ impl Default for ThemeView {
 }
 
 impl ThemeView {
-    pub(crate) fn order(self) -> LibraryOrder {
+    pub(crate) fn is_favorite(&self, id: &str) -> bool {
+        self.favorites.contains(id)
+    }
+
+    pub(crate) fn toggle_favorite(&mut self, id: &str) {
+        let favorites = Arc::make_mut(&mut self.favorites);
+        if !favorites.remove(id) {
+            favorites.insert(id.to_owned());
+        }
+    }
+
+    // Stable grouping preserves the chosen sort direction within both groups.
+    fn pin_favorites<T>(&self, items: &mut [T], id: impl Fn(&T) -> &str) {
+        if !self.favorites.is_empty() {
+            items.sort_by_cached_key(|item| !self.is_favorite(id(item)));
+        }
+    }
+
+    pub(crate) fn sort_themes(&self, themes: &mut [ThemeEntry]) {
+        theme_catalog::sort_entries(self.order, themes);
+        self.pin_favorites(themes, |t| &t.id);
+    }
+
+    pub(crate) fn sort_media(&self, media: &mut MediaSnapshot) {
+        for entries in [&mut media.images, &mut media.videos, &mut media.wallpapers] {
+            self.order.sort(entries, |entry| {
+                (
+                    &entry.name,
+                    entry.path.to_str().unwrap_or_default(),
+                    entry.modified,
+                    entry.created,
+                )
+            });
+            self.pin_favorites(entries, |entry| entry.path.to_str().unwrap_or_default());
+        }
+    }
+
+    pub(crate) fn collect_items(
+        &self,
+        themes: &[ThemeEntry],
+        media: &MediaSnapshot,
+        filter: TypeFilter,
+    ) -> Vec<LibraryItem> {
+        let mut items = LibraryItem::collect(themes, media, self.order, filter);
+        self.pin_favorites(&mut items, |item| &item.id);
+        items
+    }
+
+    pub(crate) fn order(&self) -> LibraryOrder {
         self.order
     }
 
@@ -57,7 +113,7 @@ impl ThemeView {
         self.order = order;
     }
 
-    pub(crate) fn layout(self) -> ThemeLayout {
+    pub(crate) fn layout(&self) -> ThemeLayout {
         self.layout
     }
 
@@ -65,7 +121,7 @@ impl ThemeView {
         self.layout = layout;
     }
 
-    pub(crate) fn size(self, layout: ThemeLayout) -> u8 {
+    pub(crate) fn size(&self, layout: ThemeLayout) -> u8 {
         match layout {
             ThemeLayout::List => self.list_size,
             ThemeLayout::Grid => self.grid_size,
@@ -87,27 +143,36 @@ impl ThemeView {
     }
 
     // The minimum keeps both text lines and the thumbnail readable.
-    pub(crate) fn list_height(self) -> f32 {
+    pub(crate) fn list_height(&self) -> f32 {
         3. + f32::from(self.list_size) * 0.04
     }
 
-    pub(crate) fn grid_width(self) -> f32 {
+    pub(crate) fn grid_width(&self) -> f32 {
         8. + f32::from(self.grid_size) * 0.16
     }
 
     /// Total height of one virtualized grid row (including `py_1()` = 0.5rem vertical spacing).
-    pub(crate) fn grid_height(self) -> f32 {
+    pub(crate) fn grid_height(&self) -> f32 {
         self.grid_width() * (2. / 3.) + 1.
     }
 
     /// Inner card height inside a grid row, preserving exact `0.5rem` row breathing room.
-    pub(crate) fn grid_card_height(self) -> f32 {
+    pub(crate) fn grid_card_height(&self) -> f32 {
         self.grid_height() - 0.5
     }
 
     pub(crate) fn from_json(value: &Value) -> Self {
         let mut view = Self {
             order: LibraryOrder::from_key(value["sort"].as_str().unwrap_or_default()),
+            favorites: Arc::new(
+                value["favorites"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            ),
             applied_from_all: value["appliedFromAll"].as_bool().unwrap_or(false),
             tabs: crate::media_library::tabs::TabSettings::from_json(&value["tabs"]),
             ..Self::default()
@@ -133,7 +198,7 @@ impl ThemeView {
             .map_or_else(Self::default, |value| Self::from_json(&value))
     }
 
-    pub(crate) fn save(self, path: &Path) -> anyhow::Result<()> {
+    pub(crate) fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut value = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -146,6 +211,7 @@ impl ThemeView {
         value["listSize"] = json!(self.list_size);
         value["gridSize"] = json!(self.grid_size);
         value["sort"] = json!(self.order.key());
+        value["favorites"] = json!(self.favorites.as_ref());
         value["appliedFromAll"] = json!(self.applied_from_all);
         value["tabs"] = self.tabs.to_json();
         if let Some(parent) = path.parent() {
@@ -182,8 +248,8 @@ impl PreferenceWriter {
         let initial = ThemeView::load(&path);
         let (sender, receiver) = async_channel::unbounded::<SaveRequest>();
         // Serialize writes so fast layout changes cannot restore an older value.
+        let mut saved = initial.clone();
         let task = cx.background_spawn(async move {
-            let mut saved = initial;
             while let Ok(request) = receiver.recv().await {
                 let result = if saved == request.view {
                     Ok(())
@@ -208,9 +274,12 @@ impl PreferenceWriter {
         )
     }
 
-    pub(crate) fn save(&self, view: ThemeView) -> async_channel::Receiver<SaveResult> {
+    pub(crate) fn save(&self, view: &ThemeView) -> async_channel::Receiver<SaveResult> {
         let (reply, receiver) = async_channel::bounded(1);
-        let _ = self.sender.try_send(SaveRequest { view, reply });
+        let _ = self.sender.try_send(SaveRequest {
+            view: view.clone(),
+            reply,
+        });
         receiver
     }
 }
@@ -243,12 +312,15 @@ mod tests {
         view.set_size(ThemeLayout::Grid, 72.);
         view.set_layout(ThemeLayout::List);
         view.set_size(ThemeLayout::List, 38.);
+        view.toggle_favorite("Sunset");
         view.save(&path).unwrap();
         assert_eq!(ThemeView::load(&path), view);
+        view.toggle_favorite("Sunset");
         view.set_layout(ThemeLayout::Grid);
         assert_eq!(view.size(view.layout()), 72);
         view.save(&path).unwrap();
         let restored = ThemeView::load(&path);
+        assert!(!restored.is_favorite("Sunset"));
         assert_eq!(restored.layout(), ThemeLayout::Grid);
         assert_eq!(
             restored.order(),

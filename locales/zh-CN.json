@@ -639,6 +639,8 @@
   "theme_panel.oldest": "最早修改优先",
   "theme_panel.sort": "主题排序",
   "theme_panel.select_first": "先选择一个主题",
+  "theme_panel.favorite": "收藏“{name}”",
+  "theme_panel.unfavorite": "取消收藏“{name}”",
   "theme_panel.select_named": "选择主题“{name}”",
   "theme_panel.row_label": "{name}，{status}",
   "theme_panel.row_help": "单击选中，双击切换主题；右键查看更多操作",

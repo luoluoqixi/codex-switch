@@ -10,7 +10,7 @@ use super::{
     view::AntigravityPanel,
 };
 use crate::media_library::{
-    self, LibraryItem, MediaEntry, MediaLibrary, MediaMode, MediaSnapshot,
+    self, LibraryItem, MediaEntry, MediaLibrary, MediaMode,
     library_order::LibraryOrder,
     theme_catalog::{self, ThemeEntry},
     theme_items::{self, ThemeItemState},
@@ -153,7 +153,7 @@ impl AntigravityPanel {
         let Some(writer) = &self.preference_writer else {
             return;
         };
-        let reply = writer.save(self.theme_view);
+        let reply = writer.save(&self.theme_view);
         cx.spawn(async move |this, cx| {
             if let Ok(Err(error)) = reply.recv().await {
                 let _ = this.update(cx, |this, cx| {
@@ -211,17 +211,9 @@ impl AntigravityPanel {
         self.library_loading = true;
         self.library_revision += 1;
         let revision = self.library_revision;
-        let order = self.theme_view.order();
         let job = cx.background_spawn(async move {
-            let themes = match theme_catalog::directory(&theme_dir)
-                .and_then(|root| theme_catalog::scan(&root))
-            {
-                Ok(mut entries) => {
-                    theme_catalog::sort_entries(order, &mut entries);
-                    Ok(entries)
-                }
-                Err(error) => Err(error),
-            };
+            let themes =
+                theme_catalog::directory(&theme_dir).and_then(|root| theme_catalog::scan(&root));
             let media = MediaLibrary::new(media_path).scan(&image_dir, &video_dir, &we_dir);
             (themes, media)
         });
@@ -233,18 +225,17 @@ impl AntigravityPanel {
                 }
                 this.library_loading = false;
                 this.library_loaded = true;
-                let order = this.theme_view.order();
                 let mut errors = Vec::new();
                 match themes_res {
                     Ok(mut entries) => {
-                        theme_catalog::sort_entries(order, &mut entries);
+                        this.theme_view.sort_themes(&mut entries);
                         this.theme_entries = entries;
                     }
                     Err(error) => errors.push(format!("{error:#}")),
                 }
                 match media_res {
                     Ok(mut snapshot) => {
-                        sort_media_snapshot(order, &mut snapshot);
+                        this.theme_view.sort_media(&mut snapshot);
                         if let Some(root) = &this.image_source_filter
                             && !snapshot.file_sources(MediaMode::Images).contains(root)
                         {
@@ -280,10 +271,9 @@ impl AntigravityPanel {
     }
 
     fn rebuild_all_items(&mut self) {
-        self.all_items = LibraryItem::collect(
+        self.all_items = self.theme_view.collect_items(
             &self.theme_entries,
             &self.media_snapshot,
-            self.theme_view.order(),
             self.all_filter,
         );
     }
@@ -292,12 +282,30 @@ impl AntigravityPanel {
             return;
         }
         self.theme_view.set_order(order);
-        theme_catalog::sort_entries(order, &mut self.theme_entries);
-        sort_media_snapshot(order, &mut self.media_snapshot);
+        self.reorder_libraries(cx);
+        self.scroll_to_selected_item();
+    }
+
+    fn reorder_libraries(&mut self, cx: &mut Context<Self>) {
+        self.theme_view.sort_themes(&mut self.theme_entries);
+        self.theme_view.sort_media(&mut self.media_snapshot);
         self.rebuild_all_items();
         self.save_view_prefs(cx);
-        self.scroll_to_selected_item();
         cx.notify();
+    }
+
+    fn render_favorite(&self, id: &str, name: &str, grid: bool, cx: &Context<Self>) -> AnyElement {
+        theme_items::favorite_button(
+            id,
+            name,
+            grid,
+            self.theme_view.is_favorite(id),
+            cx,
+            |this, id, cx| {
+                this.theme_view.toggle_favorite(id);
+                this.reorder_libraries(cx);
+            },
+        )
     }
 
     pub(super) fn persist_and_sync_theme(&mut self, cx: &mut Context<Self>) {
@@ -2788,10 +2796,13 @@ can_previous,can_next,
         }))
         .context_menu(ctx_menu);
         div()
+            .group(theme_items::FAVORITE_GROUP)
             .w_full()
             .min_w_0()
             .h(rems(card_height))
+            .relative()
             .child(card)
+            .child(self.render_favorite(&theme.id, &theme.name, true, cx))
             .into_any_element()
     }
 
@@ -2821,6 +2832,7 @@ can_previous,can_next,
 
         div()
             .id(SharedString::from(format!("ag-theme-row:{id}")))
+            .group(theme_items::FAVORITE_GROUP)
             .flex()
             .items_center()
             .gap_1()
@@ -2866,6 +2878,7 @@ can_previous,can_next,
                     },
                 )),
             )
+            .child(self.render_favorite(&theme.id, &theme.name, false, cx))
             .child(
                 Button::new(SharedString::from(format!("ag-edit-theme:{index}")))
                     .ghost()
@@ -2981,6 +2994,7 @@ can_previous,can_next,
 
         div()
             .id(row_id)
+            .group(theme_items::FAVORITE_GROUP)
             .relative()
             .flex()
             .items_center()
@@ -3001,6 +3015,7 @@ can_previous,can_next,
             })
             .children((can_check && !grid).then(make_checkbox))
             .child(card.flex_1())
+            .child(self.render_favorite(&entry.id(), &entry.name, grid, cx))
             .children(
                 (can_check && grid)
                     .then(|| div().absolute().top_2().left_2().child(make_checkbox())),
@@ -3116,19 +3131,4 @@ fn media_entry_source(entry: &MediaEntry, mode: MediaMode) -> AntigravityThemeSo
             name: entry.name.clone(),
         },
     }
-}
-
-fn media_sort_key(entry: &MediaEntry) -> (&str, &str, u128, u128) {
-    (
-        entry.name.as_str(),
-        entry.path.to_str().unwrap_or_default(),
-        entry.modified,
-        entry.created,
-    )
-}
-
-fn sort_media_snapshot(order: LibraryOrder, snapshot: &mut MediaSnapshot) {
-    order.sort(&mut snapshot.images, media_sort_key);
-    order.sort(&mut snapshot.videos, media_sort_key);
-    order.sort(&mut snapshot.wallpapers, media_sort_key);
 }

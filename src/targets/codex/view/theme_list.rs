@@ -1,7 +1,7 @@
 use super::*;
 use crate::media_library::{
     library_order::LibraryOrder as ThemeOrder,
-    theme_catalog::{ThemeEntry, sort_entries},
+    theme_catalog::ThemeEntry,
     theme_items::{self, ThemeItemState},
     ui::{
         capabilities::{TargetCapabilities, ThemeTarget},
@@ -19,7 +19,6 @@ pub(super) struct ThemePanel {
     pub(super) selected: Option<String>,
     pub(super) multi_select: bool,
     checked: BTreeSet<String>,
-    pub(super) order: ThemeOrder,
     pub(super) view: ThemeView,
     preference_writer: PreferenceWriter,
     list_size_slider: Entity<SliderState>,
@@ -144,7 +143,7 @@ impl ThemePanel {
             );
         }
         subscriptions.push(cx.on_app_quit(|this, _| {
-            let reply = this.theme_ui.preference_writer.save(this.theme_ui.view);
+            let reply = this.theme_ui.preference_writer.save(&this.theme_ui.view);
             async move {
                 if let Ok(Err(error)) = reply.recv().await {
                     crate::log_warn!("Could not save theme view preferences: {error}");
@@ -157,7 +156,6 @@ impl ThemePanel {
             selected: None,
             multi_select: false,
             checked: BTreeSet::new(),
-            order: view.order(),
             view,
             preference_writer,
             list_size_slider,
@@ -217,7 +215,7 @@ impl Switcher {
         cx: &mut Context<Self>,
     ) {
         self.theme_ui.loaded = true;
-        sort_entries(self.theme_ui.order, &mut snapshot.themes);
+        self.theme_ui.view.sort_themes(&mut snapshot.themes);
         let themes_changed = self.themes.themes != snapshot.themes;
         if themes_changed {
             self.theme_ui.catalog_version = self.theme_ui.catalog_version.wrapping_add(1);
@@ -267,7 +265,7 @@ impl Switcher {
         if themes_changed {
             self.theme_ui
                 .media
-                .rebuild_all(&self.themes.themes, self.theme_ui.order);
+                .rebuild_all(&self.themes.themes, &self.theme_ui.view);
         }
         self.initialize_media_mode(cx);
         if selection_changed {
@@ -663,7 +661,7 @@ impl Switcher {
 
     pub(super) fn render_theme_sort(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let order = self.theme_ui.order;
+        let order = self.theme_ui.view.order();
         Button::new("theme-order")
             .outline()
             .small()
@@ -682,20 +680,44 @@ impl Switcher {
                                     if this.operation_pending() {
                                         return;
                                     }
-                                    this.theme_ui.order = choice;
                                     this.theme_ui.view.set_order(choice);
-                                    sort_entries(choice, &mut this.themes.themes);
-                                    this.theme_ui.media.sort(choice);
-                                    this.theme_ui.media.rebuild_all(&this.themes.themes, choice);
-                                    this.save_theme_view(cx);
+                                    this.reorder_libraries(cx);
                                     this.scroll_to_selected_theme();
-                                    cx.notify();
                                 });
                             }),
                     );
                 }
                 menu
             })
+    }
+
+    fn reorder_libraries(&mut self, cx: &mut Context<Self>) {
+        let view = &self.theme_ui.view;
+        view.sort_themes(&mut self.themes.themes);
+        self.theme_ui.media.sort(view);
+        self.theme_ui.media.rebuild_all(&self.themes.themes, view);
+        self.save_theme_view(cx);
+        cx.notify();
+    }
+
+    pub(super) fn render_favorite(
+        &self,
+        id: &str,
+        name: &str,
+        grid: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        theme_items::favorite_button(
+            id,
+            name,
+            grid,
+            self.theme_ui.view.is_favorite(id),
+            cx,
+            |this, id, cx| {
+                this.theme_ui.view.toggle_favorite(id);
+                this.reorder_libraries(cx);
+            },
+        )
     }
 
     fn theme_item_state(&self, id: &str) -> ThemeItemState {
@@ -729,6 +751,7 @@ impl Switcher {
         let disabled = state.disabled;
         div()
             .id(SharedString::from(format!("theme-row:{key}")))
+            .group(theme_items::FAVORITE_GROUP)
             .flex()
             .items_center()
             .gap_1()
@@ -755,6 +778,7 @@ impl Switcher {
                         this.click_theme(&key, event, window, cx);
                     })),
             )
+            .child(self.render_favorite(&theme.id, &theme.name, false, cx))
             .child(
                 Button::new(SharedString::from(format!("edit-theme:{edit_key}")))
                     .ghost()

@@ -79,9 +79,9 @@ impl MediaPanel {
     pub(super) fn rebuild_all(
         &mut self,
         themes: &[crate::media_library::theme_catalog::ThemeEntry],
-        order: crate::media_library::library_order::LibraryOrder,
+        view: &crate::media_library::ui::view_prefs::ThemeView,
     ) {
-        self.all = LibraryItem::collect(themes, &self.snapshot, order, self.all_filter);
+        self.all = view.collect_items(themes, &self.snapshot, self.all_filter);
     }
     pub(super) fn select_all_item(&mut self, id: String) {
         self.selected.insert(MediaMode::All as u8, id);
@@ -172,21 +172,8 @@ impl MediaPanel {
         }
     }
 
-    pub(super) fn sort(&mut self, order: crate::media_library::library_order::LibraryOrder) {
-        for entries in [
-            &mut self.snapshot.images,
-            &mut self.snapshot.videos,
-            &mut self.snapshot.wallpapers,
-        ] {
-            order.sort(entries, |entry| {
-                (
-                    &entry.name,
-                    entry.path.to_str().unwrap_or_default(),
-                    entry.modified,
-                    entry.created,
-                )
-            });
-        }
+    pub(super) fn sort(&mut self, view: &crate::media_library::ui::view_prefs::ThemeView) {
+        view.sort_media(&mut self.snapshot);
         self.update_workshop_matches();
         self.image_sources.update(&self.snapshot, MediaMode::Images);
         self.video_sources.update(&self.snapshot, MediaMode::Videos);
@@ -423,7 +410,7 @@ impl Switcher {
                 self.theme_ui.media.all_filter = TypeFilter::All;
                 self.theme_ui
                     .media
-                    .rebuild_all(&self.themes.themes, self.theme_ui.order);
+                    .rebuild_all(&self.themes.themes, &self.theme_ui.view);
             }
             if let Some(id) = self.active_library_id() {
                 self.theme_ui.media.select_all_item(id);
@@ -505,8 +492,8 @@ impl Switcher {
                 match result {
                     Ok(snapshot) => {
                         media.snapshot = snapshot;
-                        media.sort(this.theme_ui.order);
-                        media.rebuild_all(&this.themes.themes, this.theme_ui.order);
+                        media.sort(&this.theme_ui.view);
+                        media.rebuild_all(&this.themes.themes, &this.theme_ui.view);
                         let present: BTreeSet<_> = media.entries().map(MediaEntry::id).collect();
                         media.checked.retain(|id| present.contains(id));
                         media.loaded = true;
@@ -1216,6 +1203,7 @@ impl Switcher {
         });
         div()
             .id(row_id)
+            .group(crate::media_library::theme_items::FAVORITE_GROUP)
             .relative()
             .flex()
             .items_center()
@@ -1238,6 +1226,7 @@ impl Switcher {
             })
             .children((multi_select && !grid).then(|| self.render_media_checkbox(entry, cx)))
             .child(card.flex_1())
+            .child(self.render_favorite(&entry.id(), &entry.name, grid, cx))
             .children((multi_select && grid).then(|| {
                 div()
                     .absolute()
@@ -1277,7 +1266,7 @@ impl Switcher {
                 }
                 if mode == MediaMode::All {
                     media.all_filter = choice;
-                    media.rebuild_all(&this.themes.themes, this.theme_ui.order);
+                    media.rebuild_all(&this.themes.themes, &this.theme_ui.view);
                 } else {
                     media.set_workshop_filter(choice);
                 }
@@ -1997,6 +1986,21 @@ mod tests {
             newest.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["C", "D", "package", "A"]
         );
+        let mut view = crate::media_library::ui::view_prefs::ThemeView::default();
+        view.toggle_favorite("D");
+        view.toggle_favorite("package");
+        for (order, expected) in [
+            (LibraryOrder::NameAsc, ["package", "D", "A", "C"]),
+            (LibraryOrder::NameDesc, ["D", "package", "C", "A"]),
+            (LibraryOrder::ModifiedDesc, ["D", "package", "C", "A"]),
+        ] {
+            view.set_order(order);
+            let pinned = view.collect_items(&themes, &snapshot, super::TypeFilter::All);
+            assert_eq!(
+                pinned.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
     }
 
     #[test]

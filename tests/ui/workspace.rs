@@ -129,7 +129,7 @@ fn codex_all_switches_actions_and_locates_the_original_tab(cx: &mut TestAppConte
             codex
                 .theme_ui
                 .media
-                .rebuild_all(&codex.themes.themes, codex.theme_ui.order);
+                .rebuild_all(&codex.themes.themes, &codex.theme_ui.view);
             codex.initialize_media_mode(cx);
             cx.notify();
         });
@@ -146,6 +146,17 @@ fn codex_all_switches_actions_and_locates_the_original_tab(cx: &mut TestAppConte
         }
         assert!(window.find("theme-order").visible());
         assert!(window.find("all-type-filter").visible());
+        let star = gpui_kit::SharedString::from(format!("favorite:{id}"));
+        let before = owner.read(cx).theme_ui.media.all_id().map(str::to_owned);
+        window.hover("theme-order", cx);
+        assert!(!window.try_find(star.clone()).is_some_and(|s| s.visible()));
+        window.hover(gpui_kit::SharedString::from(format!("theme-card:{id}")), cx);
+        assert!(window.find(star.clone()).visible());
+        window.click(star.clone(), cx);
+        window.hover("theme-order", cx);
+        assert!(window.find(star.clone()).visible());
+        assert!(owner.read(cx).theme_ui.view.is_favorite(&id));
+        assert_eq!(owner.read(cx).theme_ui.media.all_id(), before.as_deref());
         window.click(gpui_kit::SharedString::from(format!("theme-card:{id}")), cx);
         assert!(window.find("edit-selected-theme").visible());
         assert!(window.try_find("adjust-media").is_none());
@@ -157,6 +168,12 @@ fn codex_all_switches_actions_and_locates_the_original_tab(cx: &mut TestAppConte
             cx,
         );
         assert!(window.find("adjust-media").visible());
+        let video = fixture.path().join("video-wallpaper").display().to_string();
+        window.click(
+            gpui_kit::SharedString::from(format!("favorite:{video}")),
+            cx,
+        );
+        assert!(owner.read(cx).theme_ui.view.is_favorite(&video));
         assert_eq!(window.find("delete-media").disabled(), Some(true));
         window.click("theme-layout-list", cx);
         assert!(
@@ -181,6 +198,17 @@ fn codex_all_switches_actions_and_locates_the_original_tab(cx: &mut TestAppConte
         window.render_frame(cx);
         window.click("locate-active-theme", cx);
         assert_eq!(owner.read(cx).theme_ui.media.mode, MediaMode::Themes);
+        assert!(
+            window
+                .find_by_label(&crate::tr!("theme_panel.unfavorite"; name = "Sunset"))
+                .visible()
+        );
+        window.click(star.clone(), cx);
+        window.hover("theme-order", cx);
+        assert!(!window.try_find(star.clone()).is_some_and(|s| s.visible()));
+        window.hover(gpui_kit::SharedString::from(format!("theme:{id}")), cx);
+        assert!(window.find(star).visible());
+        assert!(!owner.read(cx).theme_ui.view.is_favorite(&id));
         window.click("library-tab-settings", cx);
         assert_eq!(window.find("tab-visible-all").disabled(), Some(true));
         window.click("tab-visible-themes", cx);
@@ -303,6 +331,11 @@ fn sidebar_keeps_its_controls_aligned_and_library_visible(cx: &mut TestAppContex
             "TabBar must keep the exact same ElementId ancestry across modes to preserve transition animations"
         );
         assert!(window.find("theme-drop-target").bounds().size.height >= px(40.));
+// At minimum height the toolbar can clip the second row, depending on locale.
+if window.find("theme-layout-list").bounds().center().y >= window.find("theme-drop-target").bounds().top() {
+    window.scroll("locate-active-theme", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-36.))), cx);
+    window.render_frame(cx);
+}
         window.click("theme-layout-list", cx);
 assert_eq!(workspace.read(cx).codex().read(cx).theme_ui.view.layout(), crate::media_library::ui::view_prefs::ThemeLayout::List, "layout button {:?}",window.find("theme-layout-list").bounds());
         assert_eq!(window.find("switch-theme").disabled(), Some(true));
@@ -674,6 +707,20 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
         assert!(window.find_by_label(crate::tr!("media.images")).visible());
         assert!(window.find_by_label(crate::tr!("media.videos")).visible());
         assert!(window.find_by_label("Wallpaper Engine").visible());
+
+        window.hover(
+            gpui_kit::SharedString::from(format!("theme-card:{ocean_id}")),
+            cx,
+        );
+        window.click(
+            gpui_kit::SharedString::from(format!("favorite:{ocean_id}")),
+            cx,
+        );
+        assert!(
+            window
+                .find_by_label(&crate::tr!("theme_panel.unfavorite"; name = "Ocean Breeze"))
+                .visible()
+        );
 
         // Select and apply the fixture theme package (default layout is Grid).
         window.click(
