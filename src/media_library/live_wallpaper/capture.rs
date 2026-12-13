@@ -56,12 +56,18 @@ impl Renderer {
     }
 }
 
+#[derive(Default)]
+struct CaptureStop {
+    requested: AtomicBool,
+    exiting: AtomicBool,
+}
+
 pub(crate) struct Capture {
     pub project: PathBuf,
     pub renderer: Renderer,
     pub quality: CaptureQuality,
     latest: Latest,
-    stop: Arc<AtomicBool>,
+    stop: Arc<CaptureStop>,
     paused: Arc<AtomicBool>,
     audio: Arc<Mutex<Audio>>,
     input: Arc<Mutex<Vec<Value>>>,
@@ -81,7 +87,7 @@ impl Capture {
         };
         let entry = super::live_entry(kind, &project)?;
         let latest = Latest::default();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(CaptureStop::default());
         let audio = Arc::new(Mutex::new(prefs));
         let paused = Arc::new(AtomicBool::new(false));
         let input = Arc::new(Mutex::new(Vec::new()));
@@ -131,6 +137,11 @@ impl Capture {
         }
     }
 
+    pub(crate) fn request_shutdown(&self) {
+        self.stop.exiting.store(true, Ordering::Relaxed);
+        self.stop.requested.store(true, Ordering::Release);
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
@@ -170,7 +181,7 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.requested.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -257,12 +268,13 @@ fn set_suspended(
 fn run(
     (project, entry, renderer, quality): (&Path, &Path, Renderer, CaptureQuality),
     latest: &Latest,
-    stop: &AtomicBool,
+    shutdown: &CaptureStop,
     ready: &mut Option<mpsc::SyncSender<Result<()>>>,
     audio: &Mutex<Audio>,
     input: &Mutex<Vec<Value>>,
     paused: &AtomicBool,
 ) -> Result<()> {
+    let stop = &shutdown.requested;
     let frame_interval = quality.frame_interval();
     struct Apartment;
     impl Drop for Apartment {
@@ -272,6 +284,7 @@ fn run(
     }
     struct Controller<'a> {
         inner: ICoreWebView2Controller,
+        exiting: &'a AtomicBool,
         env: &'a ICoreWebView2Environment5,
         exit_token: i64,
         exited: &'a mpsc::Receiver<()>,
@@ -279,8 +292,14 @@ fn run(
     impl Drop for Controller<'_> {
         fn drop(&mut self) {
             let _ = unsafe { self.inner.Close() };
-            // WebView2 can still hold files open after Close returns.
-            let deadline = Instant::now() + Duration::from_secs(1);
+            // Leave time for the temporary profile to be removed before app exit.
+            // Normal theme changes can wait longer for WebView2 to release files.
+            let grace = if self.exiting.load(Ordering::Relaxed) {
+                Duration::from_millis(75)
+            } else {
+                Duration::from_secs(1)
+            };
+            let deadline = Instant::now() + grace;
             while Instant::now() < deadline
                 && matches!(self.exited.try_recv(), Err(mpsc::TryRecvError::Empty))
             {
@@ -345,6 +364,7 @@ fn run(
     status.context(super::WebView2Initialization)?;
     let controller = Controller {
         inner: controller.context(super::WebView2Initialization)?,
+        exiting: &shutdown.exiting,
         env: &exit_env,
         exit_token,
         exited: &exited,
@@ -485,7 +505,7 @@ fn run(
     let mut suspended = false;
     let mut announced = false;
     let started = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Acquire) {
         pump();
         let events = input
             .lock()

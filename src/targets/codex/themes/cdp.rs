@@ -180,6 +180,11 @@ impl Session {
         if let Some(control) = &control {
             control.check()?;
         }
+        let id = self.send_request(method, params)?;
+        self.read_response(id, Instant::now() + timeout, control)
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> Result<u64> {
         self.next_id += 1;
         let id = self.next_id;
         self.socket.send(Message::Text(
@@ -187,7 +192,15 @@ impl Session {
                 .to_string()
                 .into(),
         ))?;
-        let deadline = Instant::now() + timeout;
+        Ok(id)
+    }
+
+    fn read_response(
+        &mut self,
+        id: u64,
+        deadline: Instant,
+        control: Option<super::VideoApply>,
+    ) -> Result<Value> {
         let mut cancellation_sent = false;
         loop {
             if !cancellation_sent && control.as_ref().is_some_and(super::VideoApply::cancelled) {
@@ -459,6 +472,26 @@ impl Session {
             }
         }
         Ok(true)
+    }
+
+    fn send_live_cleanup(&mut self, deadline: Instant) -> Result<u64> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "Codex wallpaper cleanup timed out");
+        self.socket.get_mut().set_write_timeout(Some(remaining))?;
+        for identifier in [self.effects_script_id.take(), self.script_id.take()]
+            .into_iter()
+            .flatten()
+        {
+            self.send_request(
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({"identifier": identifier}),
+            )?;
+        }
+        // CLEANUP also clears the current page's effects and stops its heartbeat.
+        self.send_request(
+            "Runtime.evaluate",
+            json!({"expression": payload::CLEANUP, "returnByValue": true}),
+        )
     }
 
     fn clear(&mut self) -> Result<()> {
@@ -963,6 +996,35 @@ impl Runtime {
             let _ = session.evaluate(super::video_apply::RESTORE);
         }
     }
+    pub(super) fn detach(mut self, script: Option<&str>, deadline: Instant) {
+        if !script.is_some_and(super::web_wallpaper::is_payload) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(capture) = &self.web_capture {
+            capture.request_shutdown();
+        }
+        // Submit to every existing window before waiting for any replies. Never
+        // reconnect during exit, or a suspended window can delay the others.
+        let mut pending = Vec::new();
+        for (window, session) in &mut self.sessions {
+            match session.send_live_cleanup(deadline) {
+                Ok(id) => pending.push((window, session, id)),
+                Err(error) => {
+                    crate::log_warn!("Could not send wallpaper cleanup to {window}: {error:#}")
+                }
+            }
+        }
+        for (window, session, id) in pending {
+            if let Err(error) = session
+                .read_response(id, deadline, None)
+                .and_then(|result| Session::runtime_result(&result).map(|_| ()))
+            {
+                crate::log_warn!("Could not confirm wallpaper cleanup in {window}: {error:#}");
+            }
+        }
+    }
+
     pub(super) fn clear(&mut self) -> Result<()> {
         #[cfg(any(windows, target_os = "macos"))]
         {
@@ -2122,6 +2184,58 @@ mod tests {
             control: None,
             #[cfg(any(windows, target_os = "macos"))]
             web_frame: 0,
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn live_detach_sends_cleanup_to_all_windows_even_when_none_reply() {
+        use std::{net::TcpListener, thread};
+
+        let mut runtime = Runtime::new();
+        let mut servers = Vec::new();
+        for window in ["main", "second", "third"] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            servers.push(thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut socket = tungstenite::accept(stream).unwrap();
+                let mut requests = Vec::new();
+                while let Ok(Message::Text(text)) = socket.read() {
+                    requests.push(serde_json::from_str::<Value>(&text).unwrap());
+                }
+                requests
+            }));
+            let mut session = connected_session(address, window, Duration::ZERO);
+            session.script_id = Some("theme".into());
+            session.effects_script_id = Some("effects".into());
+            runtime.sessions.insert(window.into(), session);
+        }
+        let start = Instant::now();
+        runtime.detach(
+            Some(super::super::web_wallpaper::SCRIPT_PREFIX),
+            start + super::super::DETACH_TIMEOUT,
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "cleanup took {elapsed:?}"
+        );
+        for server in servers {
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 3);
+            for (request, id) in requests.iter().zip(["effects", "theme"]) {
+                assert_eq!(
+                    request["method"],
+                    "Page.removeScriptToEvaluateOnNewDocument"
+                );
+                assert_eq!(request["params"]["identifier"], id);
+            }
+            assert_eq!(requests[2]["method"], "Runtime.evaluate");
+            assert_eq!(requests[2]["params"]["expression"], payload::CLEANUP);
         }
     }
 

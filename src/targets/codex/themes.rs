@@ -46,7 +46,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) const DEBUG_PORT: u16 = 9347;
@@ -419,7 +419,10 @@ enum WorkerCommand {
         mpsc::Sender<Result<Option<WallpaperPlayback>>>,
     ),
     Stop,
-    Detach,
+    Detach {
+        deadline: Instant,
+        done: mpsc::Sender<()>,
+    },
 }
 struct Worker {
     commands: mpsc::Sender<WorkerCommand>,
@@ -446,22 +449,34 @@ impl Worker {
         ))?
     }
     fn stop(mut self) -> Result<()> {
-        self.finish(WorkerCommand::Stop)
-    }
-    fn detach(mut self) -> Result<()> {
-        self.finish(WorkerCommand::Detach)
-    }
-    fn finish(&mut self, command: WorkerCommand) -> Result<()> {
-        let _ = self.commands.send(command);
+        let _ = self.commands.send(WorkerCommand::Stop);
         self.thread.take().unwrap().join().map_err(|_| {
             anyhow::anyhow!(crate::tr!("themes.the_theme_worker_exited_unexpectedly"))
         })?
     }
+
+    fn detach(self) {
+        // Share one exit deadline across in-flight work, all windows and capture teardown.
+        let deadline = Instant::now() + DETACH_TIMEOUT;
+        let (done, stopped) = mpsc::channel();
+        if self
+            .commands
+            .send(WorkerCommand::Detach { deadline, done })
+            .is_ok()
+            && let Err(mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            crate::log_warn!("Codex theme worker still busy after {DETACH_TIMEOUT:?} during exit");
+        }
+    }
 }
+
+const DETACH_TIMEOUT: Duration = Duration::from_millis(250);
+
 impl Drop for Library {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
-            let _ = worker.detach();
+            worker.detach();
         }
     }
 }
@@ -862,11 +877,15 @@ impl ThemeService {
 
     /// Disconnect before process exit, preserving the current page and saved settings.
     pub(crate) fn shutdown(&self) -> Result<()> {
-        let mut library = self
+        let worker = self
             .inner
             .lock()
-            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_stop_the_theme_worker")))?;
-        library.worker.take().map(Worker::detach).transpose()?;
+            .map_err(|_| anyhow::anyhow!(crate::tr!("themes.could_not_stop_the_theme_worker")))?
+            .worker
+            .take();
+        if let Some(worker) = worker {
+            worker.detach();
+        }
         Ok(())
     }
 }
@@ -1077,12 +1096,14 @@ fn run_worker(
             Ok(WorkerCommand::Stop) => break,
             // Static themes survive detach. Web frames depend on this worker,
             // so remove the canvas even when capture is waiting to recover.
-            Ok(WorkerCommand::Detach) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return if script.as_deref().is_some_and(web_wallpaper::is_payload) {
-                    connection.clear()
-                } else {
-                    Ok(())
-                };
+            Ok(WorkerCommand::Detach { deadline, done }) => {
+                connection.detach(script.as_deref(), deadline);
+                let _ = done.send(());
+                return Ok(());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                connection.detach(script.as_deref(), Instant::now() + DETACH_TIMEOUT);
+                return Ok(());
             }
             Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < next_refresh => {
                 if let Err(error) = connection.pump_web_wallpaper()

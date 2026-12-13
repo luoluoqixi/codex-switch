@@ -599,7 +599,7 @@ fn cancelling_video_application_restores_saved_selection_and_wallpaper_state() {
                             control.cancel();
                             let _ = reply.send(control.check().map(|_| ThemeStatus::Applied(1)));
                         }
-                        WorkerCommand::Stop | WorkerCommand::Detach => break,
+                        WorkerCommand::Stop | WorkerCommand::Detach { .. } => break,
                         _ => panic!("expected a cancellable video apply"),
                     }
                 }
@@ -655,6 +655,40 @@ fn background_playback_policy_applies_to_current_and_future_players_and_rolls_ba
     assert!(service.inner.lock().unwrap().background_playback);
 }
 
+#[test]
+fn shutdown_returns_while_the_theme_worker_is_still_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ThemeService::new(temp.path().join("state.json"));
+    let (commands, receiver) = mpsc::channel();
+    let (release, stalled) = mpsc::channel();
+    let (finished, exited) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        let command = receiver.recv().unwrap();
+        let WorkerCommand::Detach { done, .. } = command else {
+            panic!("expected a detach request")
+        };
+        // Simulate capture teardown that finishes only after shutdown returns.
+        stalled.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _ = done.send(());
+        finished.send(()).unwrap();
+        Ok(())
+    });
+    service.inner.lock().unwrap().worker = Some(Worker {
+        commands,
+        thread: Some(thread),
+    });
+    let start = Instant::now();
+    service.shutdown().unwrap();
+    let elapsed = start.elapsed();
+    release.send(()).unwrap();
+    exited.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "shutdown took {elapsed:?}"
+    );
+    assert!(service.inner.lock().unwrap().worker.is_none());
+}
+
 fn fake_worker(service: &ThemeService) -> (Arc<Mutex<Vec<String>>>, Arc<Mutex<bool>>) {
     let scripts = Arc::new(Mutex::new(Vec::new()));
     let reject = Arc::new(Mutex::new(false));
@@ -697,7 +731,7 @@ fn fake_worker(service: &ThemeService) -> (Arc<Mutex<Vec<String>>>, Arc<Mutex<bo
                     };
                     let _ = reply.send(result);
                 }
-                WorkerCommand::Stop | WorkerCommand::Detach => break,
+                WorkerCommand::Stop | WorkerCommand::Detach { .. } => break,
                 WorkerCommand::Playback(_, _, reply) => {
                     let _ = reply.send(Ok(None));
                 }
