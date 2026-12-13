@@ -348,6 +348,11 @@ impl Store {
         Ok(backup_saved_message(name, &files))
     }
 
+    pub fn rename_profile(&self, name: &str, new_name: &str) -> Result<String> {
+        self.repo.rename_profile(name, new_name)?;
+        Ok(crate::tr!("store.profile_renamed"; name = new_name))
+    }
+
     pub fn backup(&self, name: &str) -> Result<String> {
         let limit = self.settings()?.max_versions;
         let files = self.repo.backup(name, limit)?;
@@ -588,6 +593,97 @@ mod tests {
             assert!(version.folder.join("config.toml").is_file());
             assert!(version.folder.join("auth.json").is_file());
         }
+    }
+
+    #[test]
+    fn rename_profile_keeps_history_and_dirty_current_version() {
+        let (_dir, store) = fixture();
+        store.create_profile("Work").unwrap();
+        store.backup("Work").unwrap();
+        let versions = store.repo.groups().unwrap().remove("Work").unwrap();
+        let original = store.repo.active_files().unwrap();
+        store.switch_version("Work", &versions[1].id).unwrap();
+        fs::write(store.root.join("config.toml"), "model = 'edited'").unwrap();
+        let active = store.repo.active_files().unwrap();
+
+        store.rename_profile("Work", "工作配置").unwrap();
+        assert!(!store.backups().join("Work").exists());
+        assert_eq!(store.repo.active_files().unwrap(), active);
+        let snapshot = store.load().unwrap();
+        assert_eq!(snapshot.current_name, "工作配置");
+        assert!(snapshot.profiles[0].is_current && snapshot.profiles[0].is_dirty);
+        let state = store.repo.read_state().unwrap().unwrap();
+        assert_eq!(state["version"], versions[1].id);
+        let groups = store.repo.groups().unwrap();
+        assert_eq!(groups["工作配置"].len(), versions.len());
+        for (saved, old) in groups["工作配置"].iter().zip(&versions) {
+            assert_eq!(saved.id, old.id);
+            assert_eq!(store.repo.version_files(saved).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn rename_profile_allows_case_changes_without_reassigning_identical_copies() {
+        let (_dir, store) = fixture();
+        store.create_profile("personal").unwrap();
+        store.create_profile("Work").unwrap();
+        let current = fs::read(store.backups().join("current.json")).unwrap();
+        store.rename_profile("personal", "Personal").unwrap();
+        assert_eq!(
+            fs::read(store.backups().join("current.json")).unwrap(),
+            current
+        );
+        assert!(store.repo.groups().unwrap().contains_key("Personal"));
+        assert_eq!(store.load().unwrap().current_name, "Work");
+        store.switch("Personal").unwrap();
+        assert_eq!(store.load().unwrap().current_name, "Personal");
+    }
+
+    #[test]
+    fn rename_profile_rejects_collisions_and_invalid_paths_without_moving_files() {
+        let (_dir, store) = fixture();
+        store.create_profile("Work").unwrap();
+        fs::create_dir(store.backups().join("Empty")).unwrap();
+        for name in [
+            "Empty",
+            "../outside",
+            ".hidden",
+            "CON",
+            "current.json",
+            "settings.json",
+            "",
+        ] {
+            assert!(store.rename_profile("Work", name).is_err(), "{name}");
+        }
+        assert!(
+            store
+                .backups()
+                .join("Empty")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert_eq!(store.repo.groups().unwrap()["Work"].len(), 1);
+        assert_eq!(store.load().unwrap().current_name, "Work");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_profile_rolls_back_if_current_record_cannot_be_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, store) = fixture();
+        store.create_profile("Work").unwrap();
+        // Allow reads and writes but not replacement of the current marker.
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(store.backups().join("current.json"))
+            .unwrap();
+        assert!(store.rename_profile("Work", "New").is_err());
+        assert!(!store.backups().join("New").exists());
+        assert_eq!(store.repo.groups().unwrap()["Work"].len(), 1);
+        assert_eq!(store.load().unwrap().current_name, "Work");
     }
 
     #[test]

@@ -241,7 +241,7 @@ impl ProfileRepository {
         max_versions: usize,
     ) -> Result<Vec<Option<Vec<u8>>>> {
         let name = name.trim();
-        validate_name(name)?;
+        validate_new_name(name)?;
         let _lock = self.lock()?;
         let files = self.active_files()?;
         ensure_any_backup_file(&files)?;
@@ -251,6 +251,49 @@ impl ProfileRepository {
         ))?;
         self.save_current_locked(name, &files, max_versions)?;
         Ok(files)
+    }
+
+    pub(crate) fn rename_profile(&self, name: &str, new_name: &str) -> Result<()> {
+        validate_new_name(new_name)?;
+        let _lock = self.lock()?;
+        let source = self.profile_directory(name)?;
+        if name == new_name {
+            return Ok(());
+        }
+        let target = self.backups_dir().join(new_name);
+        // A case-only edit can resolve to the source on Windows and macOS.
+        // Never replace a different entry, even an empty directory or a link.
+        match fs::symlink_metadata(&target) {
+            Ok(meta) => anyhow::ensure!(
+                meta.is_dir()
+                    && !meta.is_symlink()
+                    && fs::canonicalize(&source)? == fs::canonicalize(&target)?,
+                crate::tr!("store.profile_name_taken")
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context(crate::tr!("store.rename_failed")),
+        }
+
+        // Only the owning profile changes current.json. Keep its exact version,
+        // including when the active files have unsaved edits.
+        let state_path = self.backups_dir().join("current.json");
+        let pending = if let Some(mut state) = self.read_state()?
+            && state["profile"].as_str() == Some(name)
+        {
+            state["profile"] = json!(new_name);
+            Some(stage(&state_path, &serde_json::to_vec_pretty(&state)?)?)
+        } else {
+            None
+        };
+        fs::rename(&source, &target).context(crate::tr!("store.rename_failed"))?;
+        if let Some(pending) = pending
+            && let Err(error) = pending.persist(state_path)
+        {
+            fs::rename(&target, &source)
+                .with_context(|| crate::tr!("store.rename_rollback_failed"; name = new_name))?;
+            return Err(error.error).context(crate::tr!("store.rename_failed"));
+        }
+        Ok(())
     }
 
     pub(crate) fn backup(&self, name: &str, max_versions: usize) -> Result<Vec<Option<Vec<u8>>>> {
@@ -546,6 +589,15 @@ fn ensure_any_backup_file(files: &[Option<Vec<u8>>]) -> Result<()> {
     if files.iter().all(Option::is_none) {
         bail!(crate::tr!("store.no_config_toml_or_auth_json_was_found_to"));
     }
+    Ok(())
+}
+
+fn validate_new_name(name: &str) -> Result<()> {
+    validate_name(name)?;
+    anyhow::ensure!(
+        !name.eq_ignore_ascii_case("current.json") && !name.eq_ignore_ascii_case("settings.json"),
+        crate::tr!("store.profile_name_taken")
+    );
     Ok(())
 }
 

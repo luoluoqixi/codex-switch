@@ -63,6 +63,7 @@ actions!(
         Refresh,
         SaveBackup,
         NewBackup,
+        RenameProfile,
         PreviousProfile,
         NextProfile,
         SwitchProfile,
@@ -92,6 +93,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousProfile, Some("Profiles")),
         KeyBinding::new("down", NextProfile, Some("Profiles")),
         KeyBinding::new("enter", SwitchProfile, Some("Profiles")),
+        KeyBinding::new("f2", RenameProfile, Some("Profiles")),
         KeyBinding::new("up", PreviousProfile, Some("Themes")),
         KeyBinding::new("down", NextProfile, Some("Themes")),
         KeyBinding::new("left", PreviousTheme, Some("Themes")),
@@ -128,6 +130,7 @@ enum Operation {
     Refresh,
     Backup(String),
     Create(String),
+    RenameProfile(String, String),
     Switch(String),
     Open(String),
     OpenVersion(String, String),
@@ -587,11 +590,15 @@ impl Switcher {
             Operation::GlobalVolume(volume) => Some(*volume),
             _ => None,
         };
-        let close_auxiliary = matches!(operation, Operation::Create(_));
+        let close_auxiliary = matches!(
+            operation,
+            Operation::Create(_) | Operation::RenameProfile(..)
+        );
         self.message = match &operation {
             Operation::Refresh => crate::tr!("view.loading_configuration").into(),
             Operation::Backup(name) => crate::tr!("view.saving_to"; name = name),
             Operation::Create(_) => crate::tr!("view.creating_backup").into(),
+            Operation::RenameProfile(..) => crate::tr!("view.renaming_profile").into(),
             Operation::Switch(_) => crate::tr!("view.backing_up_and_switching_profile").into(),
             Operation::Open(_) => crate::tr!("view.opening_directory").into(),
             Operation::OpenVersion(_, _) => crate::tr!("view.opening_version_directory").into(),
@@ -705,6 +712,13 @@ impl Switcher {
                     selected: Some(name.trim().into()),
                     ..Default::default()
                 }),
+                Operation::RenameProfile(name, new_name) => store
+                    .rename_profile(&name, &new_name)
+                    .map(|message| Outcome {
+                        message,
+                        selected: Some(new_name),
+                        ..Default::default()
+                    }),
                 Operation::Switch(name) => store.switch(&name).map(|message| Outcome {
                     message,
                     selected: Some(name),
@@ -1169,6 +1183,35 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
         }
     }
 
+    fn can_rename_profile(&self, name: &str) -> bool {
+        self.loaded
+            && !self.operation_pending()
+            && !self.multi_select
+            && self
+                .snapshot
+                .profiles
+                .iter()
+                .any(|profile| profile.key == name)
+    }
+
+    fn show_rename_window(&self, name: &str, window: &Window, cx: &mut Context<Self>) {
+        if !self.can_rename_profile(name) {
+            return;
+        }
+        let owner = cx.entity();
+        let parent = window.window_handle();
+        let kind = WindowKind::RenameProfile(name.to_owned());
+        cx.defer(move |cx| {
+            auxiliary_window::open_auxiliary_window_at(owner, kind, None, Some(parent), cx);
+        });
+    }
+
+    fn rename_selected(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.selected.as_deref() {
+            self.show_rename_window(name, window, cx);
+        }
+    }
+
     fn move_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
         if self.busy || self.prompt_open || self.snapshot.profiles.is_empty() {
             return;
@@ -1357,23 +1400,27 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                         this.run(Operation::Open(folder_key.clone()), window, cx)
                     })),
             )
-            .context_menu(move |menu, _, cx| {
+            .context_menu(move |menu, window, cx| {
                 let Some(owner) = view.upgrade() else {
                     return menu;
                 };
                 let unavailable = owner.read(cx).operation_pending();
                 let backup_disabled = !owner.read(cx).can_backup();
                 let switch_disabled = !owner.read(cx).can_switch_profile(&context_key);
+                let rename_disabled = !owner.read(cx).can_rename_profile(&context_key);
                 let backup_owner = view.clone();
                 let switch_owner = view.clone();
                 let history_owner = view.clone();
                 let folder_owner = view.clone();
+                let rename_owner = view.clone();
                 let delete_owner = view.clone();
                 let backup = context_key.clone();
                 let switch = context_key.clone();
                 let history = context_key.clone();
                 let folder = context_key.clone();
+                let rename = context_key.clone();
                 let delete = context_key.clone();
+                let menu = menu.min_w(window.rem_size() * 10.);
                 menu.item(
                     PopupMenuItem::new(crate::tr!("view.save_backup"))
                         .icon(IconName::Save)
@@ -1410,6 +1457,16 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                         }),
                 )
                 .separator()
+                .item(
+                    PopupMenuItem::new(crate::tr!("view.rename_profile"))
+                        .icon(IconName::FolderPen)
+                        .disabled(rename_disabled)
+                        .on_click(move |_, window, cx| {
+                            let _ = rename_owner.update(cx, |this, cx| {
+                                this.show_rename_window(&rename, window, cx)
+                            });
+                        }),
+                )
                 .item(
                     PopupMenuItem::new(crate::tr!("view.open_directory"))
                         .icon(IconName::FolderOpen)
@@ -1602,6 +1659,16 @@ impl Switcher {
                     }))
                     .child(self.render_sort_menu(cx))
                     .child(
+                        Button::new("rename-selected-profile")
+                            .outline()
+                            .small()
+                            .icon(IconName::FolderPen)
+                            .accessibility_label(crate::tr!("auxiliary_window.rename_profile"))
+                            .tooltip(crate::tr!("view.rename_profile_shortcut"))
+                            .disabled(selected.is_none_or(|profile| !self.can_rename_profile(&profile.key)))
+                            .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
+                    )
+                    .child(
                         Button::new("new-backup")
                             .outline()
                             .small()
@@ -1628,6 +1695,9 @@ impl Switcher {
                     )
                     .on_action(cx.listener(|this, _: &SwitchProfile, window, cx| {
                         this.switch_selected(window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &RenameProfile, window, cx| {
+                        this.rename_selected(window, cx);
                     }))
                     .child(if count == 0 {
                         div()

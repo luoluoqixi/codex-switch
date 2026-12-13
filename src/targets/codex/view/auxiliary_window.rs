@@ -1,6 +1,6 @@
 use super::config_editor::ConfigEditor;
 use super::history_window::VersionHistory;
-use super::new_backup_window::BackupForm;
+use super::new_backup_window::ProfileNameForm;
 use super::*;
 use gpui_kit::component::WindowExt;
 
@@ -9,16 +9,21 @@ pub(super) enum WindowKind {
     Editor,
     Versions(String),
     NewBackup,
+    RenameProfile(String),
 }
 
 impl WindowKind {
     fn is_dialog(&self) -> bool {
-        matches!(self, Self::NewBackup | Self::Versions(_))
+        matches!(
+            self,
+            Self::NewBackup | Self::RenameProfile(_) | Self::Versions(_)
+        )
     }
 
     fn title(&self) -> String {
         match self {
             Self::NewBackup => crate::tr!("auxiliary_window.new_backup").into(),
+            Self::RenameProfile(_) => crate::tr!("auxiliary_window.rename_profile").into(),
             Self::Editor => crate::tr!("auxiliary_window.edit_config_toml").into(),
             Self::Versions(name) => crate::tr!("auxiliary_window.version_history"; name = name),
         }
@@ -28,7 +33,7 @@ impl WindowKind {
 pub(super) enum WindowContent {
     Editor(ConfigEditor),
     Versions(VersionHistory),
-    NewBackup(BackupForm),
+    ProfileName(ProfileNameForm),
 }
 
 pub(super) struct AuxiliaryWindow {
@@ -192,6 +197,7 @@ fn open_in_app_dialog(
         let confirm = content.clone();
         let (width, height) = match &kind {
             WindowKind::NewBackup => (window.rem_size() * 30., window.rem_size() * 13.),
+            WindowKind::RenameProfile(_) => (window.rem_size() * 30., window.rem_size() * 15.),
             WindowKind::Versions(_) => (window.rem_size() * 43., window.rem_size() * 24.),
             _ => unreachable!("only utility views use in-app dialogs"),
         };
@@ -205,9 +211,7 @@ fn open_in_app_dialog(
             .on_cancel(move |_, _, cx| cancel.update(cx, |this, cx| this.allow_close(false, cx)))
             .on_ok(move |_, window, cx| {
                 confirm.update(cx, |this, cx| {
-                    if matches!(this.content, WindowContent::NewBackup(_)) {
-                        this.create_backup(window, cx);
-                    }
+                    this.submit_profile_name(window, cx);
                 });
                 false
             })
@@ -219,10 +223,17 @@ fn open_in_app_dialog(
 }
 
 impl AuxiliaryWindow {
+    pub(super) fn rename_from(&self) -> Option<&str> {
+        match &self.kind {
+            WindowKind::RenameProfile(name) => Some(name),
+            _ => None,
+        }
+    }
+
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match &self.content {
             WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
-            WindowContent::NewBackup(form) => form.name.focus_handle(cx),
+            WindowContent::ProfileName(form) => form.name.focus_handle(cx),
             WindowContent::Versions(_) => self.focus.clone(),
         }
     }
@@ -239,7 +250,12 @@ impl AuxiliaryWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let content = match &kind {
-            WindowKind::NewBackup => WindowContent::NewBackup(BackupForm::new(window, cx)),
+            WindowKind::NewBackup => {
+                WindowContent::ProfileName(ProfileNameForm::new(None, window, cx))
+            }
+            WindowKind::RenameProfile(name) => {
+                WindowContent::ProfileName(ProfileNameForm::new(Some(name), window, cx))
+            }
             WindowKind::Editor => {
                 WindowContent::Editor(ConfigEditor::new(config.unwrap_or_default(), window, cx))
             }
@@ -251,7 +267,7 @@ impl AuxiliaryWindow {
         let initial_focus = match &content {
             WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
             WindowContent::Versions(_) => focus.clone(),
-            WindowContent::NewBackup(form) => form.name.focus_handle(cx),
+            WindowContent::ProfileName(form) => form.name.focus_handle(cx),
         };
         if !kind.is_dialog() {
             initial_focus.focus(window, cx);
@@ -265,7 +281,7 @@ impl AuxiliaryWindow {
                 }
                 this.error.clear();
                 this.message.clear();
-                if let WindowContent::NewBackup(form) = &this.content {
+                if let WindowContent::ProfileName(form) = &this.content {
                     form.name.update(cx, |input, cx| {
                         input.set_placeholder(
                             crate::tr!("new_backup_window.for_example_personal_work_backup"),
@@ -292,7 +308,7 @@ impl AuxiliaryWindow {
                     }
                     this.error.clear();
                     this.message = event.message.clone();
-                    if event.close_window && matches!(this.content, WindowContent::NewBackup(_)) {
+                    if event.close_window && matches!(this.content, WindowContent::ProfileName(_)) {
                         this.close(window, cx);
                     }
                 } else {
@@ -302,16 +318,17 @@ impl AuxiliaryWindow {
             },
         ));
         match &content {
-            WindowContent::NewBackup(form) => subscriptions.push(cx.subscribe_in(
+            WindowContent::ProfileName(form) => subscriptions.push(cx.subscribe_in(
                 &form.name,
                 window,
                 |this, _, event, window, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.error.clear();
+                        this.message.clear();
                         cx.notify();
                     }
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.create_backup(window, cx);
+                        this.submit_profile_name(window, cx);
                     }
                 },
             )),
@@ -450,19 +467,26 @@ impl AuxiliaryWindow {
                         cx.listener(|this, _, window, cx| this.request_close(true, window, cx)),
                     )
             }))
+            .children(self.rename_from().map(|_| {
+                Button::new("cancel-rename")
+                    .label(crate::tr!("native_prompt.cancel"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.request_close(false, window, cx)))
+            }))
             .children(match &self.content {
-                WindowContent::NewBackup(form) => Some(
-                    Button::new("create-backup")
+                WindowContent::ProfileName(form) => Some(
+                    Button::new(if self.rename_from().is_some() { "rename-profile" } else { "create-backup" })
                         .primary()
                         .icon(IconName::Save)
-                        .label(crate::tr!("auxiliary_window.create_and_save"))
-                        .disabled(
-                            !self.owner.read(cx).can_backup()
-                                || form.name.read(cx).value().trim().is_empty(),
-                        )
+                        .label(if self.rename_from().is_some() {
+                            crate::tr!("auxiliary_window.save")
+                        } else {
+                            crate::tr!("auxiliary_window.create_and_save")
+                        })
+                        .disabled(!self.can_submit_name(form.name.read(cx).value().trim(), cx))
                         .loading(busy)
                         .on_click(
-                            cx.listener(|this, _, window, cx| this.create_backup(window, cx)),
+                            cx.listener(|this, _, window, cx| this.submit_profile_name(window, cx)),
                         ),
                 ),
                 WindowContent::Editor(editor) => Some(
@@ -484,7 +508,7 @@ impl Render for AuxiliaryWindow {
         let body = match &self.content {
             WindowContent::Editor(_) => self.render_editor(busy, cx).into_any_element(),
             WindowContent::Versions(_) => self.render_history(busy, cx).into_any_element(),
-            WindowContent::NewBackup(_) => self.render_new_backup(busy, cx).into_any_element(),
+            WindowContent::ProfileName(_) => self.render_profile_name(busy, cx).into_any_element(),
         };
         div()
             .flex()
@@ -543,6 +567,7 @@ pub(super) mod tests {
         for kind in [
             WindowKind::Versions("example".into()),
             WindowKind::NewBackup,
+            WindowKind::RenameProfile("example".into()),
         ] {
             assert!(kind.is_dialog());
         }

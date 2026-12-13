@@ -70,6 +70,89 @@ pub(super) fn open_workspace(
 }
 
 #[gpui_kit::test]
+fn rename_profile_dialog_edits_the_selected_folder(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let store = Store::new(root.to_owned());
+    std::fs::write(root.join("config.toml"), "model = 'test'").unwrap();
+    store.create_profile("Work").unwrap();
+    store.create_profile("Personal").unwrap();
+    let (handle, workspace) = open_workspace(cx, root);
+    cx.update(super::bind_keys);
+    let owner = cx.read(|cx| workspace.read(cx).codex().clone());
+    cx.update_window(handle, |_, window, cx| {
+        owner.update(cx, |codex, cx| {
+            codex.main_panel = MainPanel::Profiles;
+            codex.snapshot = store.load().unwrap();
+            // Keep startup update and application checks out of this test.
+            codex.updates.begin_startup(false);
+            codex.checking_apps = true;
+            codex.checking_themes = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("profile:Work", cx);
+        window.press("f2", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("rename-profile-name").value(), Some("Work"));
+        assert_eq!(window.find("rename-profile").disabled(), Some(true));
+        window.input("Discard", cx);
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("rename-profile-name").is_none());
+        assert!(root.join("backups/Work").is_dir());
+        window.click("rename-selected-profile", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Office", cx);
+        assert_eq!(window.find("rename-profile-name").value(), Some("Office"));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("rename-profile-name").is_none());
+        assert_eq!(owner.read(cx).selected.as_deref(), Some("Office"));
+        assert_eq!(owner.read(cx).snapshot.current_name, "Personal");
+        assert!(root.join("backups/Office").is_dir());
+        assert!(!root.join("backups/Work").exists());
+        window.right_click("profile:Personal", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let rename = window
+            .within("popup-menu")
+            .find_by_label(crate::tr!("view.rename_profile"));
+        let point = rename.bounds().center();
+        window.pointer_down(point, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(point, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("rename-profile-name").value(), Some("Personal"));
+        window.click("cancel-rename", cx);
+        assert!(root.join("backups/Personal").is_dir());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn editor_tabs_keep_unsaved_drafts_separate(cx: &mut TestAppContext) {
     use super::auxiliary_window::{AuxiliaryWindow, WindowContent, WindowKind};
     let fixture = tempfile::tempdir().unwrap();
