@@ -1,4 +1,4 @@
-import { Input, ALL_FORMATS, UrlSource, VideoSampleSink } from "mediabunny";
+import { Input, ALL_FORMATS, UrlSource, VideoSampleSink } from "./mediabunny.js";
 function mat4Identity() {
   return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 }
@@ -1343,7 +1343,7 @@ function createLoopingVideo(src, opts) {
   let rate = 1;
   let wantPlay = false;
   const handleEnded = (el) => {
-    if (destroyed || el !== active) return;
+    if (destroyed || !wantPlay || !rate || el !== active) return;
     if (!crawling || !standbyConfirmed) {
       disarm();
       el.loop = true;
@@ -1359,7 +1359,7 @@ function createLoopingVideo(src, opts) {
     prev.style.opacity = "0";
     let done = false;
     const finish = () => {
-      if (done || destroyed) return;
+      if (done || destroyed || !fading || prev !== active) return;
       done = true;
       fading = false;
       prev.style.transition = "";
@@ -1440,7 +1440,7 @@ function createLoopingVideo(src, opts) {
       el.addEventListener(
         "loadedmetadata",
         () => {
-          if (destroyed || el !== active) return;
+          if (destroyed || !wantPlay || !rate || el !== active) return;
           try {
             el.currentTime = Math.max(0, Math.min(pos, (el.duration || pos) - 0.05));
           } catch {
@@ -1554,7 +1554,7 @@ function createLoopingVideo(src, opts) {
       }
     }
   };
-  raf = requestAnimationFrame(tick);
+  // Only resume() should arm recovery: hidden textures start intentionally paused.
   active.addEventListener("ended", () => handleEnded(active));
   standby.addEventListener("ended", () => handleEnded(standby));
   const pair = {
@@ -29027,7 +29027,11 @@ function mountScene(rt, cfg) {
       if (pendingWire) {
         mergeUserPropertyValues(scene.properties || {}, liveUserProps, pendingWire);
       }
-      const recomputeVisibility = () => scn.recomputeLayerVisibility(scene.layers);
+      let syncVideoVisibility;
+      const recomputeVisibility = () => {
+        scn.recomputeLayerVisibility(scene.layers);
+        syncVideoVisibility?.();
+      };
       let visibilityDeferred = false;
       let visibilityPending = false;
       const markVisibilityDirty = () => {
@@ -30953,13 +30957,27 @@ function mountScene(rt, cfg) {
         `resources R=${resScaleBase}${resScaleNormal !== resScaleBase ? ` (normal R=${resScaleNormal})` : ""} tex=${mem.texCount} gpu≈${(mem.gpuUploaded / 1e6).toFixed(1)}MB cpuDecoded=${(mem.cpuDecoded / 1e6).toFixed(1)}MB released=${(mem.cpuReleased / 1e6).toFixed(1)}MB scaled=${mem.scaled.length}` + (mem.scaled.length ? ` 例: ${mem.scaled.slice(0, 3).map((x) => `${x.name}(${x.how} ${x.from}→${x.to})`).join(" ")}` : "") + (mem.framesScaled.length ? ` 帧图集缩放: ${mem.framesScaled.slice(0, 3).join(" ")}` : ""),
         "info"
       );
-      for (const [texName, texEntry] of textures2) {
-        if (!texEntry?.videoCtl) continue;
-        const usedVisible = scene.layers.some(
-          (l) => l.textureName === texName && l.visible && !l.destroyed
-        );
-        if (usedVisible && !rt.paused) texEntry.videoCtl.play();
-      }
+      const playingVideos = new Set();
+      const visibleVideos = new Set();
+      syncVideoVisibility = () => {
+        // A texture can be shared. Only react to transitions, preserving script pauses.
+        for (const [name, entry] of textures2) {
+          const ctl = entry?.videoCtl;
+          if (!ctl) continue;
+          const visible = scene.layers.some(l => l.textureName === name && l.visible && !l.destroyed);
+          if (visible === visibleVideos.has(ctl)) continue;
+          if (visible) {
+            visibleVideos.add(ctl);
+            if (rt.paused || occlPaused(rt)) playingVideos.add(ctl);
+            else ctl.play();
+          } else {
+            visibleVideos.delete(ctl);
+            playingVideos.delete(ctl);
+            ctl.pause();
+          }
+        }
+      };
+      syncVideoVisibility();
       const particleSystems = [];
       const particleDirty = [];
       const particleSystemsByLayer = /* @__PURE__ */ new Map();
@@ -33249,7 +33267,6 @@ function mountScene(rt, cfg) {
         clockAnchor = now;
         clockPauseAtAnchor = pausedTotal(now);
       };
-      const playingVideos = [];
       const playingAudios = [];
       const frameGate = new FrameGate(rt.cfg.sceneFps || 60);
       let gateFps = rt.cfg.sceneFps || 60;
@@ -33978,10 +33995,9 @@ function mountScene(rt, cfg) {
           rt.raf = void 0;
         }
         pauseStarted = performance.now();
-        playingVideos.length = 0;
         for (const entry of textures2.values()) {
           if (entry?.videoCtl?.isPlaying?.()) {
-            playingVideos.push(entry.videoCtl);
+            playingVideos.add(entry.videoCtl);
             entry.videoCtl.pause();
           }
         }
@@ -34005,7 +34021,7 @@ function mountScene(rt, cfg) {
           } catch {
           }
         }
-        playingVideos.length = 0;
+        playingVideos.clear();
         rt.sceneAudio?.reclaimSlots?.();
         for (const au of playingAudios) void au.play().catch(() => {
         });
@@ -36274,6 +36290,8 @@ function createScene(el, options) {
       rt.paused = false;
       resetFrameMeter(rt);
       rt.sceneCtl?.resume();
+      // Scene restores only its previously playing textures.
+      if (rt.cfg.type === "scene") return;
       if (rt.videoPairs?.length) {
         for (const p of rt.videoPairs) p.resume();
       } else if (rt.video) {

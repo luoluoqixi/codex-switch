@@ -15,7 +15,7 @@ pub(crate) const WEBVIEW2_DOWNLOAD: &str =
 
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const WALLPAPER_THIRD_PARTY_NOTICES: &str = concat!(
-    "WebWallGL 3.1.1 - MIT\n",
+    "WebWallGL 3.2.0 (modified) - MIT\n",
     include_str!("../../assets/webwallgl/LICENSE"),
     "\n\nMediabunny 1.56.0 - MPL-2.0\n",
     "Source Code Form: https://github.com/Vanilagy/mediabunny/tree/533c857a313b15f98af24ad916eeda27204c38ce\n\n",
@@ -86,7 +86,11 @@ pub(crate) fn stage_player() -> Result<tempfile::TempDir> {
         ),
         (
             "webwallgl.js",
-            include_bytes!("../../assets/webwallgl/webwallgl.global.min.js").as_slice(),
+            include_bytes!("../../assets/webwallgl/webwallgl.mjs").as_slice(),
+        ),
+        (
+            "mediabunny.js",
+            include_bytes!("../../assets/webwallgl/mediabunny.mjs").as_slice(),
         ),
         (
             "THIRD-PARTY-NOTICES.txt",

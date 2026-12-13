@@ -171,7 +171,6 @@ async function showLive() {
   bindFullscreen();
   controls.hidden = false;
   sync();
-  await loadScript('./webwallgl.js');
   await loadScript('./player.js');
   const deadline = performance.now() + 23000;
   while (!globalThis.wallpaperStartResult?.ready) {

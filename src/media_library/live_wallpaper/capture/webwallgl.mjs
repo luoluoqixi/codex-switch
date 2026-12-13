@@ -18,7 +18,7 @@ function sceneDisplayAt(project, hour) {
 (async () => {
   const macos = location.protocol === 'codex-wallpaper:';
   const origin = macos ? 'codex-wallpaper://project' : 'https://wallpaper.test';
-  const { httpSource, mount } = globalThis.WebWallGL;
+  const { httpSource, mount } = await import('./webwallgl.js');
   globalThis.wallpaperStartResult = { stage: 'Reading project metadata' };
   const params = new URLSearchParams(location.search);
   const preview = params.has('preview');
