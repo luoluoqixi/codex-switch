@@ -50,8 +50,9 @@ pub(crate) fn loopback_listener_ports(
     }
 }
 
-/// Verify that any process listening on `port` is bound strictly to loopback
-/// and belongs to `expected` (when known) or matches `fallback_matcher`.
+/// Verify that every socket listening on `port` is bound strictly to loopback
+/// and has an owner belonging to `expected` (when known) or matching
+/// `fallback_matcher`. On macOS, other processes may inherit the same socket.
 /// An absent listener is allowed so callers can probe before the target starts.
 pub(crate) fn verify_loopback_listener(
     port: u16,
@@ -385,9 +386,12 @@ mod platform {
 mod platform {
     use super::*;
     use crate::platform::system_command::output;
-    use std::{collections::HashMap, process::Command};
+    use std::{
+        collections::{HashMap, HashSet},
+        process::Command,
+    };
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     pub(super) enum BindKind {
         LoopbackV4,
         LoopbackV6,
@@ -396,14 +400,21 @@ mod platform {
         Other,
     }
 
+    struct Listener {
+        pid: u32,
+        bind: BindKind,
+        port: u16,
+        socket: Option<u64>,
+    }
+
     pub(super) fn port_listeners(port: u16) -> Result<Vec<(ListenerBind, Option<PathBuf>)>> {
         let mut cache = HashMap::new();
         let mut result = Vec::new();
-        for (pid, bind, listen_port) in list_listeners(Some(port))? {
-            if listen_port != port {
+        for listener in list_listeners(Some(port))? {
+            if listener.port != port {
                 continue;
             }
-            let mapped = match bind {
+            let mapped = match listener.bind {
                 BindKind::LoopbackV4 => ListenerBind::LoopbackV4,
                 BindKind::LoopbackV6 => ListenerBind::LoopbackV6,
                 BindKind::WildcardV4 => ListenerBind::WildcardV4,
@@ -411,8 +422,8 @@ mod platform {
                 BindKind::Other => continue,
             };
             let exe = cache
-                .entry(pid)
-                .or_insert_with(|| executable(pid).ok())
+                .entry(listener.pid)
+                .or_insert_with(|| executable(listener.pid).ok())
                 .clone();
             result.push((mapped, exe));
         }
@@ -426,18 +437,18 @@ mod platform {
         let listeners = list_listeners(None)?;
         let mut owners = HashMap::new();
         let mut ports = Vec::new();
-        for (pid, bind, port) in listeners {
-            if !matches!(bind, BindKind::LoopbackV4 | BindKind::LoopbackV6) {
+        for listener in listeners {
+            if !matches!(listener.bind, BindKind::LoopbackV4 | BindKind::LoopbackV6) {
                 continue;
             }
-            let trusted = owners.entry(pid).or_insert_with(|| {
-                executable(pid).is_ok_and(|actual| match expected {
+            let trusted = owners.entry(listener.pid).or_insert_with(|| {
+                executable(listener.pid).is_ok_and(|actual| match expected {
                     Some(expected) => same_executable(&actual, expected).unwrap_or(false),
                     None => fallback_matcher(&actual),
                 })
             });
             if *trusted {
-                ports.push(port);
+                ports.push(listener.port);
             }
         }
         ports.sort_unstable();
@@ -450,46 +461,65 @@ mod platform {
         expected: Option<&Path>,
         fallback_matcher: impl Fn(&Path) -> bool,
     ) -> Result<()> {
-        let mut owners = Vec::new();
-        for (pid, bind, listen_port) in list_listeners(Some(port))? {
-            if listen_port != port {
+        let mut trusted_sockets = HashSet::new();
+        let mut failures = Vec::new();
+        for listener in list_listeners(Some(port))? {
+            if listener.port != port {
                 continue;
             }
-            match bind {
+            match listener.bind {
                 BindKind::WildcardV4 => bail!(
                     crate::tr!("identity.theme_debugging_port_is_bound_to_all_network_interfaces"; port = port)
                 ),
                 BindKind::WildcardV6 => bail!(
                     crate::tr!("identity.theme_debugging_port_is_bound_to_all_ipv6_network"; port = port)
                 ),
-                BindKind::LoopbackV4 | BindKind::LoopbackV6 => owners.push(pid),
-                BindKind::Other => {}
+                BindKind::LoopbackV4 | BindKind::LoopbackV6 => {}
+                BindKind::Other => continue,
+            }
+            let verified = executable(listener.pid)
+                .with_context(|| {
+                    crate::tr!("identity.could_not_verify_the_process_using_theme_debugging_port"; port = port)
+                })
+                .and_then(|actual| {
+                    if let Some(expected) = expected {
+                        ensure!(
+                            same_executable(&actual, expected)?,
+                            crate::tr!("identity.theme_debugging_port_is_in_use_by_another_app"; port = port)
+                        );
+                    } else {
+                        ensure!(
+                            fallback_matcher(&actual),
+                            crate::tr!("identity.theme_debugging_port_does_not_belong_to_a_recognized"; port = port)
+                        );
+                    }
+                    Ok(())
+                });
+            match verified {
+                Ok(()) => {
+                    if let Some(socket) = listener.socket {
+                        trusted_sockets.insert((listener.bind, listener.port, socket));
+                    }
+                }
+                Err(error) => failures.push((listener, error)),
             }
         }
-        owners.sort_unstable();
-        owners.dedup();
-        for owner in owners {
-            let actual = executable(owner).with_context(|| {
-                crate::tr!("identity.could_not_verify_the_process_using_theme_debugging_port"; port = port)
-            })?;
-            if let Some(expected) = expected {
-                ensure!(
-                    same_executable(&actual, expected)?,
-                    crate::tr!("identity.theme_debugging_port_is_in_use_by_another_app"; port = port)
-                );
-            } else {
-                ensure!(
-                    fallback_matcher(&actual),
-                    crate::tr!("identity.theme_debugging_port_does_not_belong_to_a_recognized"; port = port)
-                );
+        // macOS reports an inherited listening descriptor for each holder. A
+        // helper outside the app bundle can hold the very same socket as the
+        // verified app. Only share trust for that socket, never the whole port.
+        for (listener, error) in failures {
+            if !listener.socket.is_some_and(|socket| {
+                trusted_sockets.contains(&(listener.bind, listener.port, socket))
+            }) {
+                return Err(error);
             }
         }
         Ok(())
     }
 
-    fn list_listeners(port: Option<u16>) -> Result<Vec<(u32, BindKind, u16)>> {
+    fn list_listeners(port: Option<u16>) -> Result<Vec<Listener>> {
         let mut command = Command::new("/usr/sbin/lsof");
-        command.args(["-nP", "-sTCP:LISTEN", "-Fpn"]);
+        command.args(["-nP", "-a", "-sTCP:LISTEN", "-Fpfdn"]);
         match port {
             Some(port) => {
                 command.arg(format!("-iTCP:{port}"));
@@ -533,17 +563,34 @@ mod platform {
         Ok(PathBuf::from(text))
     }
 
-    pub(super) fn parse_lsof_listeners(text: &str) -> Vec<(u32, BindKind, u16)> {
+    fn parse_lsof_listeners(text: &str) -> Vec<Listener> {
         let mut results = Vec::new();
         let mut current_pid = None;
+        let mut current_socket = None;
         for line in text.lines() {
             if let Some(pid) = line.strip_prefix('p') {
                 current_pid = pid.trim().parse::<u32>().ok();
+                current_socket = None;
+            } else if line.starts_with('f') {
+                current_socket = None;
+            } else if let Some(device) = line.strip_prefix('d') {
+                // For macOS TCP sockets, lsof's device field identifies the
+                // kernel socket and stays identical across inherited FDs.
+                current_socket = device
+                    .trim()
+                    .strip_prefix("0x")
+                    .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                    .filter(|socket| *socket != 0);
             } else if let Some(name) = line.strip_prefix('n')
                 && let Some(pid) = current_pid
                 && let Some((bind, port)) = parse_lsof_endpoint(name.trim())
             {
-                results.push((pid, bind, port));
+                results.push(Listener {
+                    pid,
+                    bind,
+                    port,
+                    socket: current_socket,
+                });
             }
         }
         results
