@@ -243,6 +243,13 @@ html[data-dream-skin="active"] __DREAM_SELECTOR_LEFT_PANEL__ .sidebar-navigation
   background: transparent !important;
 }
 
+/* 26.1212 also paints the full workspace row with the native docked-sidebar
+   background (65% alpha on macOS). Clear this nested fill so panel opacity
+   is still owned by the single root surface rather than stacking over it. */
+html[data-dream-skin="active"] [data-app-shell-frame][data-app-shell-page-surface="true"] > [data-app-shell-workspace-row] {
+  background-color: transparent !important;
+}
+
 html[data-dream-skin="active"][data-dream-ui="full"] __DREAM_SELECTOR_LEFT_PANEL__ button,
 html[data-dream-skin="active"][data-dream-ui="full"] __DREAM_SELECTOR_LEFT_PANEL__ a {
   color: var(--ds-text) !important;
@@ -1662,7 +1669,9 @@ html[data-dream-skin="active"][data-dream-ui="wallpaper-only"] [data-thread-summ
    and bottom surface plate are painted with opaque surface colors; once the
    wallpaper-only contract clears the surfaces behind them they read as fog
    bands over the wallpaper. All three are aria-hidden / pointer-inert
-   decorations, so both UI modes clear them (full paints its own scrims). */
+   decorations, so both UI modes clear them (full paints its own scrims).
+   The selector contract also covers 26.1212's empty data-app-shell-fade
+   top overlay, which has no aria-hidden and uses a fade token without a fallback. */
 html[data-dream-skin="active"] __DREAM_SELECTOR_MAIN_CONTENT_TOP_FADE__ {
   background: transparent !important;
   background-image: none !important;

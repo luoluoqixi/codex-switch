@@ -243,6 +243,13 @@ html[data-dream-skin="active"] aside.app-shell-left-panel .sidebar-navigation {
   background: transparent !important;
 }
 
+/* 26.1212 also paints the full workspace row with the native docked-sidebar
+   background (65% alpha on macOS). Clear this nested fill so panel opacity
+   is still owned by the single root surface rather than stacking over it. */
+html[data-dream-skin="active"] [data-app-shell-frame][data-app-shell-page-surface="true"] > [data-app-shell-workspace-row] {
+  background-color: transparent !important;
+}
+
 html[data-dream-skin="active"][data-dream-ui="full"] aside.app-shell-left-panel button,
 html[data-dream-skin="active"][data-dream-ui="full"] aside.app-shell-left-panel a {
   color: var(--ds-text) !important;
@@ -1420,7 +1427,7 @@ html[data-dream-skin="active"][data-dream-ui="full"][data-dream-art-wide="true"]
    attribute form is limited to the childless native overlay; the class forms
    keep covering builds that still tag the overlay itself. */
 html[data-dream-skin="active"][data-dream-ui="full"][data-dream-art-wide="true"] main:is(.main-surface, [data-app-shell-main-surface], [class*="MainContentSurface"])
-  :is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="MainContentTopFade"]) {
+  :is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="MainContentTopFade"], div[data-app-shell-fade="true"].pointer-events-none.absolute.inset-x-0.top-0:empty) {
   display: none !important;
   background: transparent !important;
 }
@@ -1662,8 +1669,10 @@ html[data-dream-skin="active"][data-dream-ui="wallpaper-only"] [data-thread-summ
    and bottom surface plate are painted with opaque surface colors; once the
    wallpaper-only contract clears the surfaces behind them they read as fog
    bands over the wallpaper. All three are aria-hidden / pointer-inert
-   decorations, so both UI modes clear them (full paints its own scrims). */
-html[data-dream-skin="active"] :is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="MainContentTopFade"]) {
+   decorations, so both UI modes clear them (full paints its own scrims).
+   The selector contract also covers 26.1212's empty data-app-shell-fade
+   top overlay, which has no aria-hidden and uses a fade token without a fallback. */
+html[data-dream-skin="active"] :is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="MainContentTopFade"], div[data-app-shell-fade="true"].pointer-events-none.absolute.inset-x-0.top-0:empty) {
   background: transparent !important;
   background-image: none !important;
 }
