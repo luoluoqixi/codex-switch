@@ -73,16 +73,18 @@ impl CodexDefaultTab {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AntigravityDefaultTab {
+    Profiles,
     #[default]
     Language,
     Themes,
 }
 
 impl AntigravityDefaultTab {
-    pub(crate) const ALL: [Self; 2] = [Self::Language, Self::Themes];
+    pub(crate) const ALL: [Self; 3] = [Self::Profiles, Self::Language, Self::Themes];
 
     pub(crate) fn from_code(code: &str) -> Self {
         match code {
+            "profiles" | "antigravity.profiles" => Self::Profiles,
             "themes" | "antigravity.themes" => Self::Themes,
             _ => Self::Language,
         }
@@ -90,6 +92,7 @@ impl AntigravityDefaultTab {
 
     pub(crate) fn code(self) -> &'static str {
         match self {
+            Self::Profiles => "profiles",
             Self::Language => "language",
             Self::Themes => "themes",
         }
@@ -97,6 +100,7 @@ impl AntigravityDefaultTab {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Profiles => crate::tr!("view.profiles_tab"),
             Self::Language => crate::tr!("antigravity.tab_language"),
             Self::Themes => crate::tr!("antigravity.tab_themes"),
         }

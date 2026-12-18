@@ -217,6 +217,7 @@ struct Outcome {
 
 pub(crate) struct Switcher {
     main_panel: MainPanel,
+    other_profiles: Option<WeakEntity<Switcher>>,
     store: Store,
     snapshot: Snapshot,
     theme_service: ThemeService,
@@ -372,7 +373,16 @@ impl Switcher {
     }
 
     pub(crate) fn open_config_directory(&self, cx: &mut App) {
-        cx.reveal_path(&self.store.root().join("config.toml"));
+        let path = self.store.root().join(if self.store.is_antigravity() {
+            "config.json"
+        } else {
+            "config.toml"
+        });
+        if path.is_file() {
+            cx.reveal_path(&path);
+        } else if let Some(folder) = path.ancestors().find(|p| p.is_dir()) {
+            cx.open_with_system(folder);
+        }
     }
 
     pub fn new(
@@ -432,18 +442,44 @@ impl Switcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = Self::build(store, main_panel, Some(theme_view_path), theme_service, cx);
+        window.focus(&this.main_focus(), cx);
+        this
+    }
+
+    pub(crate) fn profile_operation_pending(&self) -> bool {
+        self.loaded && self.operation_pending()
+    }
+
+    pub(crate) fn antigravity_profiles(&mut self, cx: &mut Context<Self>) -> Entity<Self> {
+        let store = self.store.antigravity();
+        let service = self.theme_service.clone();
+        let profiles = cx.new(|cx| {
+            let mut this = Self::build(store, MainPanel::Profiles, None, service, cx);
+            this.refresh_profiles(cx);
+            this
+        });
+        self.other_profiles = Some(profiles.downgrade());
+        profiles
+    }
+
+    pub(crate) fn refresh_profiles(&mut self, cx: &mut Context<Self>) {
+        self.run_with_origin(Operation::Refresh, None, cx);
+    }
+
+    fn build(
+        store: Store,
+        main_panel: MainPanel,
+        theme_view_path: Option<PathBuf>,
+        theme_service: ThemeService,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let list_focus = cx.focus_handle().tab_stop(true);
         let theme_focus = cx.focus_handle().tab_stop(true);
-        window.focus(
-            match main_panel {
-                MainPanel::Profiles => &list_focus,
-                MainPanel::Themes => &theme_focus,
-            },
-            cx,
-        );
         let theme_ui = ThemePanel::new(theme_view_path, cx);
         Self {
             main_panel,
+            other_profiles: None,
             store,
             snapshot: Snapshot::default(),
             theme_service,
@@ -526,10 +562,12 @@ impl Switcher {
         self.video_apply = matches!(operation, Operation::ApplyVideo(_, _, _))
             .then(crate::targets::codex::themes::VideoApply::default);
         let video_apply = self.video_apply.clone();
-        if matches!(
-            operation,
-            Operation::Refresh | Operation::DeleteMedia(_, _) | Operation::ImportMedia(_, _)
-        ) {
+        if !self.store.is_antigravity()
+            && matches!(
+                operation,
+                Operation::Refresh | Operation::DeleteMedia(_, _) | Operation::ImportMedia(_, _)
+            )
+        {
             self.invalidate_media();
         }
         // A quick switch/off/delete must not discard a just-adjusted slider value.
@@ -590,6 +628,7 @@ impl Switcher {
             Operation::GlobalVolume(volume) => Some(*volume),
             _ => None,
         };
+        let refresh_other = matches!(operation, Operation::Settings(_));
         let close_auxiliary = matches!(
             operation,
             Operation::Create(_) | Operation::RenameProfile(..)
@@ -639,8 +678,7 @@ impl Switcher {
             Operation::DeleteThemes(_) => crate::tr!("theme_panel.deleting").into(),
         };
         let store = self.store.clone();
-        let media_library =
-            crate::media_library::MediaLibrary::new(store.state_file("media-library.json"));
+
         let app_paths = self.snapshot.settings.app_paths();
         let theme_service = self.theme_service.clone();
         let theme_directory = self.snapshot.settings.theme_directory.clone();
@@ -699,6 +737,8 @@ impl Switcher {
             {
                 return (Err(error), store.load(), false);
             }
+            let media_library =
+                || crate::media_library::MediaLibrary::new(store.state_file("media-library.json"));
             let mut image_framing_saved = false;
             let result = match operation {
                 Operation::Refresh => Ok(Outcome::default()),
@@ -797,6 +837,7 @@ impl Switcher {
                         original.as_deref().expect("config.toml is required"),
                         &edited,
                     ),
+                    ConfigFile::Json => store.save_json(original.as_deref(), &edited),
                     ConfigFile::Auth => store.save_auth(original.as_deref(), &edited),
                 }
                 .map(|message| Outcome {
@@ -812,8 +853,7 @@ impl Switcher {
                             ..Default::default()
                         })
                 }
-                Operation::ApplyImage(path, framing) => media_library
-                    .clone()
+                Operation::ApplyImage(path, framing) => media_library()
                     .save_framing(&path, framing)
                     .and_then(|_| {
                         image_framing_saved = true;
@@ -824,7 +864,7 @@ impl Switcher {
                         ..Default::default()
                     }),
                 Operation::DeleteMedia(mode, paths) => {
-                    let media = media_library.clone();
+                    let media = media_library();
                     let configured = if mode == crate::media_library::MediaMode::Images {
                         &image_directory
                     } else {
@@ -837,8 +877,7 @@ impl Switcher {
                             ..Default::default()
                         })
                 }
-                Operation::ApplyVideo(path, framing, project) => media_library
-                    .clone()
+                Operation::ApplyVideo(path, framing, project) => media_library()
                     .save_framing(&path, framing)
                     .and_then(|_| {
                         image_framing_saved = true;
@@ -848,8 +887,7 @@ impl Switcher {
                         message,
                         ..Default::default()
                     }),
-                Operation::ApplyLiveWallpaper(project, framing, kind) => media_library
-                    .clone()
+                Operation::ApplyLiveWallpaper(project, framing, kind) => media_library()
                     .save_framing(&project, framing)
                     .and_then(|_| {
                         image_framing_saved = true;
@@ -1011,13 +1049,13 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                 }
                 match snapshot {
                     Ok(mut snapshot) => {
-                        if !this.loaded
-                            || this.snapshot.settings.animation_effects != snapshot.settings.animation_effects
+                        if !this.store.is_antigravity() && (!this.loaded
+                            || this.snapshot.settings.animation_effects != snapshot.settings.animation_effects)
                         {
                             crate::app::animation::apply(snapshot.settings.animation_effects, cx);
                         }
-                        if !this.loaded
-                            || this.snapshot.settings.appearance != snapshot.settings.appearance
+                        if !this.store.is_antigravity() && (!this.loaded
+                            || this.snapshot.settings.appearance != snapshot.settings.appearance)
                         {
                             crate::app::appearance::apply(snapshot.settings.appearance, cx);
                         }
@@ -1038,16 +1076,16 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                             .retain(|name| snapshot.profiles.iter().any(|p| &p.key == name));
                         let playback_interval_changed = this.snapshot.settings.video_progress_interval
                             != snapshot.settings.video_progress_interval;
-                        if !this.loaded || this.snapshot.settings.gif_fps != snapshot.settings.gif_fps {
+                        if !this.store.is_antigravity() && (!this.loaded || this.snapshot.settings.gif_fps != snapshot.settings.gif_fps) {
                             crate::media_library::thumbnail_view::set_gif_fps(snapshot.settings.gif_fps, cx);
                         }
-                        if this.snapshot.settings.wallpaper_preview_hover_only
+                        if !this.store.is_antigravity() && this.snapshot.settings.wallpaper_preview_hover_only
                             != snapshot.settings.wallpaper_preview_hover_only
                         {
                             this.clear_workshop_preview_hover();
                         }
                         this.snapshot = snapshot;
-                        if playback_interval_changed {
+                        if playback_interval_changed && !this.store.is_antigravity() {
                             this.start_video_playback_monitor(cx);
                         }
                         this.scroll_to_selected();
@@ -1061,14 +1099,21 @@ if success && let Some(all) = applied_from_all && this.theme_ui.view.applied_fro
                 }
                 cx.notify();
                 cx.refresh_windows();
-                this.flush_theme_effects(cx);
-                this.refresh_apps(cx);
-                this.refresh_themes(cx);
-                this.refresh_media(cx);
-                this.check_updates_on_startup(cx);
-                this.show_pending_update_notice(cx);
-                if (theme_operation || debug_launch) && !success && !cancelled {
-                    this.show_theme_error_with_recovery(this.message.clone(), webview2, cx);
+                if !this.store.is_antigravity() {
+                    if refresh_other
+                        && let Some(other) = this.other_profiles.as_ref().and_then(WeakEntity::upgrade)
+                    {
+                        other.update(cx, Switcher::refresh_profiles);
+                    }
+                    this.flush_theme_effects(cx);
+                    this.refresh_apps(cx);
+                    this.refresh_themes(cx);
+                    this.refresh_media(cx);
+                    this.check_updates_on_startup(cx);
+                    this.show_pending_update_notice(cx);
+                    if (theme_operation || debug_launch) && !success && !cancelled {
+                        this.show_theme_error_with_recovery(this.message.clone(), webview2, cx);
+                    }
                 }
                 cx.emit(OperationFinished {
                     origin,
@@ -1509,7 +1554,12 @@ impl Switcher {
         let current = if !self.loaded {
             crate::tr!("view.configuration_not_loaded").into()
         } else if !self.snapshot.has_config {
-            crate::tr!("view.no_config_toml_yet").into()
+            if self.store.is_antigravity() {
+                crate::tr!("ag.missing")
+            } else {
+                crate::tr!("view.no_config_toml_yet")
+            }
+            .into()
         } else {
             crate::tr!("view.current"; arg0 = self.snapshot.current_name)
         };
@@ -1519,7 +1569,12 @@ impl Switcher {
                 self.snapshot.current.provider, self.snapshot.current.model
             )
         } else {
-            crate::tr!("view.create_a_configuration_in_codex_then_create_a_backup").into()
+            if self.store.is_antigravity() {
+                crate::tr!("ag.create")
+            } else {
+                crate::tr!("view.create_a_configuration_in_codex_then_create_a_backup")
+            }
+            .into()
         };
         let count = self.snapshot.profiles.len();
         let entity = cx.entity();
@@ -1564,12 +1619,12 @@ impl Switcher {
                                 Button::new("edit-current-config")
                                     .outline()
                                     .icon(IconName::FilePen)
-                                    .tooltip(crate::tr!("view.edit_the_current_config_toml"))
+                                    .tooltip(if self.store.is_antigravity(){crate::tr!("ag.edit")}else{crate::tr!("view.edit_the_current_config_toml")})
                                     .flex_shrink_0()
                                     .disabled(
                                         self.operation_pending()
                                             || !self.loaded
-                                            || !self.snapshot.has_config,
+                                            || (!self.snapshot.has_config && !self.store.is_antigravity()),
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if !this.prompt_open {
@@ -1862,7 +1917,11 @@ impl Render for Switcher {
             .key_context("Switcher")
             .on_action(cx.listener(|this, _: &Refresh, window, cx| {
                 if !this.prompt_open {
-                    this.refresh_current_panel(window, cx);
+                    if this.store.is_antigravity() {
+                        this.refresh_profiles(cx)
+                    } else {
+                        this.refresh_current_panel(window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveBackup, window, cx| {
@@ -1875,7 +1934,9 @@ impl Render for Switcher {
                     this.show_new_window(cx);
                 }
             }))
-            .child(self.render_header(cx))
+            .when(!self.store.is_antigravity(), |element| {
+                element.child(self.render_header(cx))
+            })
             .child(match self.main_panel {
                 MainPanel::Profiles => self.render_profiles_panel(cx).into_any_element(),
                 MainPanel::Themes => self.render_theme_panel(cx).into_any_element(),

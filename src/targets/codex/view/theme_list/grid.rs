@@ -82,7 +82,10 @@ impl Switcher {
     }
 
     pub(in crate::targets::codex::view) fn save_theme_view(&self, cx: &mut Context<Self>) {
-        let reply = self.theme_ui.preference_writer.save(&self.theme_ui.view);
+        let Some(writer) = &self.theme_ui.preference_writer else {
+            return;
+        };
+        let reply = writer.save(&self.theme_ui.view);
         cx.spawn(async move |this, cx| {
             if let Ok(Err(error)) = reply.recv().await {
                 let _ = this.update(cx, |this, cx| {

@@ -1,7 +1,7 @@
-//! Codex profile store built on top of [`crate::persistence::profiles`].
+//! Application profile store built on top of [`crate::persistence::profiles`].
 //!
 //! Manages `~/.codex/config.toml` (required) and `~/.codex/auth.json` (optional)
-//! alongside Codex-specific TOML/JSON validation, configuration editing, and
+//! or Antigravity config.json, with target-specific validation, editing, and
 //! application settings compatibility.
 pub(crate) use crate::persistence::settings::{
     AntigravityDefaultTab, CodexDefaultTab, Settings, StartupPage, StartupPreferences,
@@ -22,18 +22,22 @@ use std::{
 #[derive(Default)]
 pub(crate) struct EditorFiles {
     pub config: String,
+    pub json: bool,
+    pub missing: bool,
     pub auth: Option<Result<String, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConfigFile {
     Config,
+    Json,
     Auth,
 }
 
 impl ConfigFile {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Json => "config.json",
             Self::Config => "config.toml",
             Self::Auth => "auth.json",
         }
@@ -84,6 +88,7 @@ pub(crate) struct Snapshot {
 pub(crate) struct Store {
     root: PathBuf,
     repo: ProfileRepository,
+    shared_settings: Option<PathBuf>,
 }
 
 impl Store {
@@ -96,7 +101,65 @@ impl Store {
                 ManagedFile::optional(root.join("auth.json"), "auth.json"),
             ],
         });
-        Self { root, repo }
+        Self {
+            root,
+            repo,
+            shared_settings: None,
+        }
+    }
+
+    pub(crate) fn antigravity(&self) -> Self {
+        #[cfg(test)]
+        let root = self.root.join("antigravity/config");
+        #[cfg(not(test))]
+        let root = std::env::home_dir()
+            .unwrap_or_else(|| self.root.clone())
+            .join(".gemini/config");
+        let repo = ProfileRepository::new(ProfileSpec {
+            backups_dir: root.join("backups"),
+            lock_file_name: ".codex-switch.lock".into(),
+            files: vec![ManagedFile::required(
+                root.join("config.json"),
+                "config.json",
+            )],
+        });
+        Self {
+            root,
+            repo,
+            shared_settings: Some(self.settings_path()),
+        }
+    }
+
+    pub(crate) fn is_antigravity(&self) -> bool {
+        self.shared_settings.is_some()
+    }
+
+    fn summarize(&self, bytes: &[u8]) -> Result<Summary> {
+        if !self.is_antigravity() {
+            return summarize(bytes);
+        }
+        let data: Value = serde_json::from_slice(bytes)
+            .ok()
+            .filter(Value::is_object)
+            .context(crate::tr!("ag.invalid"))?;
+        if data["gateway"]["enabled"] != true {
+            return Ok(Summary {
+                provider: "Google".into(),
+                model: crate::tr!("store.default_model").into(),
+            });
+        }
+        let provider = data["gateway"]["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| crate::tr!("ag.gateway").into());
+        Ok(Summary {
+            provider,
+            model: data["models"]["defaultModelId"]
+                .as_str()
+                .unwrap_or(crate::tr!("store.default_model"))
+                .into(),
+        })
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -150,26 +213,34 @@ impl Store {
         let mut snapshot = Snapshot {
             settings: self.settings()?,
             has_config: files[0].is_some(),
-            has_auth: files[1].is_some(),
+            has_auth: files.get(1).is_some_and(Option::is_some),
             current_name: active_group
                 .clone()
                 .unwrap_or_else(|| crate::tr!("store.not_assigned_to_a_profile").into()),
             ..Default::default()
         };
         if let Some(bytes) = &files[0] {
-            match summarize(bytes) {
+            match self.summarize(bytes) {
                 Ok(summary) => snapshot.current = summary,
                 Err(_) => {
-                    snapshot.warning = Some(
-                        crate::tr!(
-                            "store.the_current_config_toml_is_invalid_its_original_contents"
+                    snapshot.warning = if self.is_antigravity() {
+                        Some(crate::tr!("ag.invalid").into())
+                    } else {
+                        Some(
+                            crate::tr!(
+                                "store.the_current_config_toml_is_invalid_its_original_contents"
+                            )
+                            .into(),
                         )
-                        .into(),
-                    )
+                    }
                 }
             }
         }
-        if files[1].as_ref().is_some_and(|bytes| !valid_auth(bytes)) {
+        if files
+            .get(1)
+            .and_then(Option::as_ref)
+            .is_some_and(|bytes| !valid_auth(bytes))
+        {
             snapshot.warning = Some(
                 crate::tr!("store.the_current_auth_json_is_invalid_its_original_contents").into(),
             );
@@ -179,20 +250,37 @@ impl Store {
             let latest = versions.first();
             let saved = latest
                 .map(|version| self.repo.version_files(version))
-                .unwrap_or_else(|| Ok(vec![None, None]));
+                .unwrap_or_else(|| Ok(vec![None; files.len()]));
             let summary = saved
                 .as_ref()
                 .ok()
                 .and_then(|pair| pair[0].as_deref())
-                .and_then(|bytes| summarize(bytes).ok());
+                .and_then(|bytes| self.summarize(bytes).ok());
             let problem = match &saved {
                 Err(_) => Some(crate::tr!("store.could_not_read_backup_files").into()),
                 Ok(_) if latest.is_none() => Some(crate::tr!("store.no_backups").into()),
-                Ok(pair) if pair[0].is_none() => {
-                    Some(crate::tr!("store.missing_config_toml").into())
-                }
-                Ok(_) if summary.is_none() => Some(crate::tr!("store.invalid_config_toml").into()),
-                Ok(pair) if pair[1].as_deref().is_some_and(|bytes| !valid_auth(bytes)) => {
+                Ok(pair) if pair[0].is_none() => Some(
+                    if self.is_antigravity() {
+                        crate::tr!("ag.missing")
+                    } else {
+                        crate::tr!("store.missing_config_toml")
+                    }
+                    .into(),
+                ),
+                Ok(_) if summary.is_none() => Some(
+                    if self.is_antigravity() {
+                        crate::tr!("ag.invalid")
+                    } else {
+                        crate::tr!("store.invalid_config_toml")
+                    }
+                    .into(),
+                ),
+                Ok(pair)
+                    if pair
+                        .get(1)
+                        .and_then(Option::as_deref)
+                        .is_some_and(|bytes| !valid_auth(bytes)) =>
+                {
                     Some(crate::tr!("store.invalid_auth_json").into())
                 }
                 _ => None,
@@ -222,16 +310,25 @@ impl Store {
                         .as_ref()
                         .ok()
                         .and_then(|f| f[0].as_deref())
-                        .and_then(|bytes| summarize(bytes).ok());
+                        .and_then(|bytes| self.summarize(bytes).ok());
                     let problem = match &saved {
                         Err(_) => Some(crate::tr!("store.could_not_read_backup_files").into()),
                         Ok(f) if f[0].is_none() => {
                             Some(crate::tr!("store.incomplete_backup_files").into())
                         }
-                        Ok(_) if summary.is_none() => {
-                            Some(crate::tr!("store.invalid_config_toml").into())
-                        }
-                        Ok(f) if f[1].as_deref().is_some_and(|bytes| !valid_auth(bytes)) => {
+                        Ok(_) if summary.is_none() => Some(
+                            if self.is_antigravity() {
+                                crate::tr!("ag.invalid")
+                            } else {
+                                crate::tr!("store.invalid_config_toml")
+                            }
+                            .into(),
+                        ),
+                        Ok(f)
+                            if f.get(1)
+                                .and_then(Option::as_deref)
+                                .is_some_and(|bytes| !valid_auth(bytes)) =>
+                        {
                             Some(crate::tr!("store.invalid_auth_json").into())
                         }
                         _ => None,
@@ -265,6 +362,17 @@ impl Store {
 
     pub fn read_config(&self) -> Result<EditorFiles> {
         let _lock = self.repo.lock()?;
+        if self.is_antigravity() {
+            let raw = read_optional(&self.root.join("config.json"))?;
+            return Ok(EditorFiles {
+                json: true,
+                missing: raw.is_none(),
+                config: String::from_utf8(raw.unwrap_or_default()).map_err(|_| {
+                    anyhow::anyhow!(crate::tr!("store.invalid_configuration_encoding"))
+                })?,
+                auth: None,
+            });
+        }
         let bytes = read_optional(&self.root.join("config.toml"))?.context(crate::tr!(
             "store.config_toml_no_longer_exists_refresh_and_try_again"
         ))?;
@@ -279,7 +387,20 @@ impl Store {
                     String::from_utf8(bytes).map_err(|_| crate::tr!("store.auth_utf8").to_string())
                 })
             });
-        Ok(EditorFiles { config, auth })
+        Ok(EditorFiles {
+            config,
+            auth,
+            ..Default::default()
+        })
+    }
+
+    pub fn save_json(&self, original: Option<&str>, edited: &str) -> Result<String> {
+        let parsed: Value = serde_json::from_str(edited).map_err(|e| {
+            anyhow::anyhow!(crate::tr!("ag.syntax";line=e.line(),column=e.column()))
+        })?;
+        anyhow::ensure!(parsed.is_object(), crate::tr!("ag.invalid"));
+        self.save_object("config.json", original, edited, crate::tr!("ag.changed"))?;
+        Ok(crate::tr!("ag.saved").into())
     }
 
     pub fn save_auth(&self, original: Option<&str>, edited: &str) -> Result<String> {
@@ -287,22 +408,38 @@ impl Store {
             valid_auth(edited.as_bytes()),
             crate::tr!("store.auth_object_required")
         );
+        self.save_object(
+            "auth.json",
+            original,
+            edited,
+            crate::tr!("store.auth_changed"),
+        )?;
+        Ok(crate::tr!("store.auth_saved").into())
+    }
+
+    fn save_object(
+        &self,
+        file: &str,
+        original: Option<&str>,
+        edited: &str,
+        changed: &str,
+    ) -> Result<()> {
         let _lock = self.repo.lock()?;
-        let path = self.root.join("auth.json");
+        let path = self.root.join(file);
         let staged = stage(&path, edited.as_bytes())?;
         if let Some(original) = original {
             anyhow::ensure!(
                 read_optional(&path)?.as_deref() == Some(original.as_bytes()),
-                crate::tr!("store.auth_changed")
+                "{changed}"
             );
             staged.persist(&path).map_err(|err| err.error)?;
         } else if let Err(err) = staged.persist_noclobber(&path) {
             if err.error.kind() == io::ErrorKind::AlreadyExists {
-                bail!(crate::tr!("store.auth_changed"));
+                bail!("{changed}");
             }
             return Err(err.error.into());
         }
-        Ok(crate::tr!("store.auth_saved").into())
+        Ok(())
     }
 
     pub fn save_config(&self, original: &str, edited: &str) -> Result<String> {
@@ -370,6 +507,10 @@ impl Store {
     fn switch_to(&self, name: &str, version: Option<&str>) -> Result<String> {
         let limit = self.settings()?.max_versions;
         match self.repo.switch_to(name, version, limit, |target| {
+            if self.is_antigravity() {
+                self.summarize(target[0].as_deref().context(crate::tr!("ag.missing"))?)?;
+                return Ok(());
+            }
             let config = target[0].as_ref().context(crate::tr!(
                 "store.the_selected_backup_has_no_config_toml_the_profile"
             ))?;
@@ -390,6 +531,9 @@ impl Store {
             SwitchOutcome::Reassigned => {
                 Ok(crate::tr!("store.the_current_configuration_is_now_assigned_to"; name = name))
             }
+            SwitchOutcome::Switched(_) if self.is_antigravity() => {
+                Ok(crate::tr!("ag.switched";name=name))
+            }
             SwitchOutcome::Switched(selected) => Ok(
                 crate::tr!("store.switched_to_reopen_chatgpt_or_start_a_new_conversation"; name = name, arg0 = display_time(selected.stamp)),
             ),
@@ -397,7 +541,9 @@ impl Store {
     }
 
     fn settings_path(&self) -> PathBuf {
-        self.backups().join("settings.json")
+        self.shared_settings
+            .clone()
+            .unwrap_or_else(|| self.backups().join("settings.json"))
     }
 
     pub(crate) fn initialize_language(&self) -> Result<crate::app::i18n::Language> {
@@ -471,6 +617,11 @@ impl Store {
         let _lock = self.repo.lock()?;
         settings_persistence::save(&self.settings_path(), self.root(), settings)?;
         self.repo.prune_all_versions_locked(settings.max_versions)?;
+        let ag = self.antigravity();
+        if ag.backups().is_dir() {
+            let _ag_lock = ag.repo.lock()?;
+            ag.repo.prune_all_versions_locked(settings.max_versions)?;
+        }
         Ok(crate::tr!("store.settings_saved").to_string())
     }
 
@@ -526,6 +677,67 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn antigravity_switches_complete_files_and_keeps_profiles_separate() {
+        let (_dir, codex) = fixture();
+        codex.create_profile("Work").unwrap();
+        let codex_original = codex.repo.active_files().unwrap();
+        let ag = codex.antigravity();
+        assert!(!ag.load().unwrap().has_config);
+        assert!(ag.read_config().unwrap().missing);
+        let first = r#"{"plugins":["a"],"permissions":{"shell":false}}"#;
+        let second = r#"{"plugins":["b"],"gateway":{"enabled":true,"url":"https://example.org","apiKey":"test"},"models":{"defaultModelId":"test-model"}}"#;
+        ag.save_json(None, first).unwrap();
+        fs::write(ag.root.join("auth.json"), "unmanaged").unwrap();
+        ag.create_profile("Work").unwrap();
+        ag.save_json(Some(first), second).unwrap();
+        assert!(ag.load().unwrap().profiles[0].is_dirty);
+        ag.create_profile("Relay").unwrap();
+        let summary = ag.load().unwrap().current;
+        assert_eq!(summary.provider, "example.org");
+        assert_eq!(summary.model, "test-model");
+        ag.switch("Work").unwrap();
+        assert_eq!(ag.read_config().unwrap().config, first);
+        let groups = ag.repo.groups().unwrap();
+        assert_eq!(groups["Relay"].len(), 2);
+        for version in &groups["Relay"] {
+            assert!(version.folder.join("config.json").exists());
+            assert!(!version.folder.join("auth.json").exists());
+        }
+        ag.switch_version("Relay", &groups["Relay"][1].id).unwrap();
+        assert_eq!(ag.read_config().unwrap().config, second);
+        assert_eq!(
+            fs::read_to_string(ag.root.join("auth.json")).unwrap(),
+            "unmanaged"
+        );
+        ag.rename_profile("Work", "Home").unwrap();
+        assert!(codex.profile_directory("Work").is_ok());
+        assert_eq!(codex.repo.active_files().unwrap(), codex_original);
+        assert_eq!(codex.load().unwrap().profiles.len(), 1);
+    }
+
+    #[test]
+    fn antigravity_rejects_invalid_and_stale_writes_and_invalid_backups() {
+        let (_dir, codex) = fixture();
+        let ag = codex.antigravity();
+        ag.save_json(None, "{}").unwrap();
+        ag.create_profile("Bad").unwrap();
+        let version = &ag.repo.groups().unwrap()["Bad"][0];
+        fs::write(version.folder.join("config.json"), "[]").unwrap();
+        assert!(ag.switch("Bad").is_err());
+        assert!(ag.save_json(None, "{}").is_err());
+        assert!(ag.save_json(Some("stale"), "{}").is_err());
+        assert!(ag.save_json(Some("{}"), "[]").is_err());
+        assert!(
+            !ag.save_json(Some("{}"), "{secret")
+                .unwrap_err()
+                .to_string()
+                .contains("secret")
+        );
+        assert_eq!(ag.read_config().unwrap().config, "{}");
+        assert!(ag.load().unwrap().profiles[0].problem.is_some());
+    }
 
     fn fixture() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();

@@ -174,15 +174,16 @@ fn editor_tabs_keep_unsaved_drafts_separate(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.input("model = 'test'", cx);
         window.within("config-files").click(1usize, cx);
+        window.input("model = 'test'", cx);
+        window.within("config-files").click(2usize, cx);
         assert!(view.read(cx).has_unsaved_config(cx));
         let WindowContent::Editor(editor) = &view.read(cx).content else {
             unreachable!()
         };
         assert_eq!(editor.current().state.read(cx).value().as_ref(), "{}");
         window.input(" ", cx);
-        window.within("config-files").click(0usize, cx);
+        window.within("config-files").click(1usize, cx);
         let WindowContent::Editor(editor) = &view.read(cx).content else {
             unreachable!()
         };
@@ -678,7 +679,7 @@ fn switching_targets_uses_default_tab_on_first_entry_and_preserves_explicit_tab(
         assert!(window.find("antigravity-themes-tab").visible());
 
         // Switch Antigravity explicitly to Language.
-        window.within("antigravity-panels").click(0usize, cx);
+        window.within("antigravity-panels").click(1usize, cx);
         window.render_frame(cx);
         assert!(window.find("antigravity-language-tab").visible());
 
@@ -855,4 +856,238 @@ fn antigravity_themes_tab_applies_persists_restores_and_syncs_global_mute(cx: &m
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+#[gpui_kit::test]
+fn visual_codex_fields_share_the_source_draft_without_writing(cx: &mut TestAppContext) {
+    use super::auxiliary_window::{AuxiliaryWindow, WindowContent, WindowKind};
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, workspace) = open_workspace(cx, fixture.path());
+    let (handle, view) = cx.update(|cx| {
+        let owner = workspace.read(cx).codex().clone();
+        gpui_kit::open_window(options(size(px(880.), px(720.))), cx, |window, cx| {
+            cx.new(|cx| {
+                AuxiliaryWindow::new(
+                    owner,
+                    WindowKind::Editor,
+                    Some(super::EditorFiles {
+                        config: "# untouched\n[features]\ngoals = false\n".into(),
+                        ..Default::default()
+                    }),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("model", cx);
+        window.input("demo", cx);
+        assert!(view.read(cx).has_unsaved_config(cx));
+        window.within("config-files").click(1usize, cx);
+        let WindowContent::Editor(editor) = &view.read(cx).content else {
+            unreachable!()
+        };
+        let text = editor.current().state.read(cx).value().to_string();
+        assert!(text.contains("# untouched") && text.contains("goals = false"));
+        assert_eq!(
+            toml::from_str::<toml::Table>(&text).unwrap()["model"].as_str(),
+            Some("demo")
+        );
+        editor.current().state.clone().update(cx, |input, cx| {
+            input.set_value("model = 'from-source'", window, cx)
+        });
+        window.within("config-files").click(0usize, cx);
+        assert_eq!(window.find("model").value(), Some("from-source"));
+        assert!(!fixture.path().join("config.toml").exists());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn visual_gateway_creates_only_the_requested_json_on_save(cx: &mut TestAppContext) {
+    use super::auxiliary_window::{AuxiliaryWindow, WindowKind};
+    let fixture = tempfile::tempdir().unwrap();
+    let (main, workspace) = open_workspace(cx, fixture.path());
+    cx.run_until_parked();
+    cx.update_window(main, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("Antigravity", cx);
+        window.within("antigravity-panels").click(0usize, cx);
+        assert!(window.find("edit-current-config").visible());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (handle, view) = cx.update(|cx| {
+        let owner = workspace.read(cx).antigravity().read(cx).profiles.clone();
+        let files = owner.read(cx).store.read_config().unwrap();
+        gpui_kit::open_window(options(size(px(880.), px(720.))), cx, |window, cx| {
+            cx.new(|cx| AuxiliaryWindow::new(owner, WindowKind::Editor, Some(files), window, cx))
+        })
+        .unwrap()
+    });
+    let path = fixture.path().join("antigravity/config/config.json");
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("gateway-enabled", cx);
+        window.click("url", cx);
+        window.input("https://example.org", cx);
+        window.click("gateway-enabled", cx);
+        assert!(view.read(cx).has_unsaved_config(cx));
+        assert!(!path.exists());
+        window.within("config-files").click(1usize, cx);
+        window.within("config-files").click(0usize, cx);
+        window.click("save-config", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        data,
+        serde_json::json!({"gateway":{"enabled":false,"url":"https://example.org"}})
+    );
+    assert!(!path.with_file_name("auth.json").exists());
+    assert!(!cx.read(|cx| view.read(cx).has_unsaved_config(cx)));
+}
+
+#[gpui_kit::test]
+fn visual_provider_actions_stay_above_the_fields(cx: &mut TestAppContext) {
+    use super::auxiliary_window::{AuxiliaryWindow, WindowKind};
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, workspace) = open_workspace(cx, fixture.path());
+    let (handle, _) = cx.update(|cx| {
+        let owner = workspace.read(cx).codex().clone();
+        let files = super::EditorFiles {
+            config: "model_provider = 'local'\n[model_providers.local]\nname = 'Local'\n[model_providers.a-long-provider-name-that-must-fit-in-a-narrow-window]\nname = 'Remote'\n".into(),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options(size(px(880.), px(640.))), cx, |window, cx| {
+            cx.new(|cx| AuxiliaryWindow::new(owner, WindowKind::Editor, Some(files), window, cx))
+        }).unwrap()
+    });
+    for width in [880., 560.] {
+        cx.simulate_window_resize(handle, size(px(width), px(640.)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let add = window.find("add-provider").bounds();
+            let tab = window.find(("provider", 1usize)).bounds();
+            let copy = window.find("copy-provider").bounds();
+            let delete = window.find("delete-provider").bounds();
+            assert!(add.bottom() <= tab.top());
+            assert!(tab.right() <= copy.left() && copy.right() <= delete.left());
+            assert!(delete.right() <= add.right() && add.right() <= px(width));
+            assert!(copy.bottom() <= window.find("id").bounds().top());
+            assert!(window.try_find("activate-provider").is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.scroll(
+            "web_search",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-240.))),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click(("provider", 1usize), cx);
+        assert_eq!(window.find("name").value(), Some("Remote"));
+        assert!(
+            window.find(("provider", 1usize)).bounds().right()
+                <= window.find("activate-provider").bounds().left()
+        );
+        window.click("copy-provider", cx);
+        assert!(window.find("id").value().unwrap().ends_with("-copy"));
+        window.click("delete-provider", cx);
+        window.click("cancel-delete", cx);
+        assert!(window.find("id").value().unwrap().ends_with("-copy"));
+        window.click("delete-provider", cx);
+        window.click("delete-provider", cx);
+        assert_eq!(window.find("id").value(), Some("local"));
+        window.click("add-provider", cx);
+        window.click("activate-provider", cx);
+        assert!(window.try_find("activate-provider").is_none());
+        assert_eq!(window.find("model_provider").value(), Some("provider"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn visual_gateway_groups_model_actions_and_retains_selections(cx: &mut TestAppContext) {
+    use super::auxiliary_window::{AuxiliaryWindow, WindowContent, WindowKind};
+    let fixture = tempfile::tempdir().unwrap();
+    let (_, workspace) = open_workspace(cx, fixture.path());
+    cx.run_until_parked();
+    let (handle, view) = cx.update(|cx| {
+        let owner = workspace.read(cx).antigravity().read(cx).profiles.clone();
+        let files = super::EditorFiles {
+            config: r#"{"gateway":{"enabled":true}}"#.into(),
+            json: true,
+            ..Default::default()
+        };
+        gpui_kit::open_window(options(size(px(880.), px(640.))), cx, |window, cx| {
+            cx.new(|cx| AuxiliaryWindow::new(owner, WindowKind::Editor, Some(files), window, cx))
+        })
+        .unwrap()
+    });
+    for width in [880., 560.] {
+        cx.simulate_window_resize(handle, size(px(width), px(640.)));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let switch = window.find("gateway-enabled").bounds();
+            let url = window.find("url").bounds();
+            let fetch = window.find("fetch-models").bounds();
+            let manual = window.find("new_model").bounds();
+            assert!(switch.bottom() <= url.top() && switch.right() == url.right());
+            assert!(fetch.bottom() <= window.find("defaultModelId").bounds().top());
+            assert_eq!(fetch.right(), url.right());
+            assert_eq!(manual.left(), url.left());
+            assert_eq!(
+                manual.center().y,
+                window.find("add-model").bounds().center().y
+            );
+            assert!(window.try_find("all-models").is_none());
+            assert!(window.try_find("clear-models").is_none());
+        })
+        .unwrap();
+    }
+    cx.update_window(handle, |_, window, cx| {
+        window.click("new_model", cx);
+        window.input("demo", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("new_model").value(), Some("demo"));
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("new_model").value(), Some(""));
+        assert_eq!(window.find(("model-choice", 0usize)).checked(), Some(true));
+        window.click(("default-model", 0usize), cx);
+        assert_eq!(window.find("defaultModelId").value(), Some("demo"));
+        window.click("gateway-enabled", cx);
+        assert!(window.try_find("fetch-models").is_none());
+        window.click("gateway-enabled", cx);
+        assert_eq!(window.find("defaultModelId").value(), Some("demo"));
+        window.click("clear-models", cx);
+        assert_eq!(window.find("defaultModelId").value(), Some(""));
+        window.click("all-models", cx);
+        assert_eq!(window.find(("model-choice", 0usize)).checked(), Some(true));
+        window.click("new_model", cx);
+        window.input("second", cx);
+        window.click("add-model", cx);
+        window.click(("model-choice", 0usize), cx);
+        window.within("config-files").click(1usize, cx);
+        let WindowContent::Editor(editor) = &view.read(cx).content else {
+            unreachable!()
+        };
+        let data: serde_json::Value =
+            serde_json::from_str(&editor.current().state.read(cx).value()).unwrap();
+        assert_eq!(
+            data["models"]["list"],
+            serde_json::json!([{"modelId":"second"}])
+        );
+    })
+    .unwrap();
 }

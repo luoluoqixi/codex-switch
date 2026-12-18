@@ -1,10 +1,16 @@
+mod discovery;
+mod draft;
+mod visual;
 use super::auxiliary_window::{AuxiliaryWindow, WindowContent};
 use super::*;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::tab::{Tab, TabBar};
 
 pub(super) struct ConfigEditor {
-    pub(super) documents: [Document; 2],
+    pub(super) documents: Vec<Document>,
+    form: Result<visual::Form, String>,
+    visual_focus: FocusHandle,
+    generation: u64,
     active: usize,
     pub(super) discard_pending: bool,
 }
@@ -56,22 +62,43 @@ impl ConfigEditor {
             Ok(auth) => (auth, None),
             Err(error) => (None, Some(error)),
         };
-        Self {
-            documents: [
+        let documents = if files.json {
+            vec![document(
+                ConfigFile::Json,
+                "json",
+                (!files.missing).then_some(files.config),
+                None,
+            )]
+        } else {
+            vec![
                 document(ConfigFile::Config, "toml", Some(files.config), None),
                 document(ConfigFile::Auth, "json", auth, error),
-            ],
+            ]
+        };
+        let mut editor = Self {
+            documents,
+            form: Err(String::new()),
+            generation: 0,
+            visual_focus: cx.focus_handle().tab_stop(true),
             active: 0,
             discard_pending: false,
-        }
+        };
+        editor.rebuild(None, window, cx);
+        editor
     }
 
     pub(super) fn is_dirty(&self, cx: &App) -> bool {
-        self.documents.iter().any(|doc| doc.is_dirty(cx))
+        self.documents.iter().any(|doc| doc.is_dirty(cx)) || self.visual_dirty(cx)
     }
 
+    fn visual_dirty(&self, cx: &App) -> bool {
+        self.active == 0 && self.form.as_ref().is_ok_and(|f| f.dirty(cx))
+    }
+    pub(super) fn can_save(&self, cx: &App) -> bool {
+        self.current().can_save(cx) || self.visual_dirty(cx)
+    }
     pub(super) fn current(&self) -> &Document {
-        &self.documents[self.active]
+        &self.documents[self.active.saturating_sub(1)]
     }
 
     pub(super) fn mark_saved(&mut self, file: ConfigFile, contents: String) {
@@ -84,22 +111,27 @@ impl ConfigEditor {
 
 impl AuxiliaryWindow {
     pub(super) fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let WindowContent::Editor(editor) = &self.content else {
+        let WindowContent::Editor(editor) = &mut self.content else {
             return;
         };
+        if self.owner.read(cx).operation_pending() {
+            return;
+        }
+        if let Err(error) = editor.sync(window, cx) {
+            self.error = error.to_string();
+            cx.notify();
+            return;
+        }
         let doc = editor.current();
         if !doc.can_save(cx) || self.owner.read(cx).operation_pending() {
             return;
         }
-        self.run(
-            Operation::SaveConfig(
-                doc.file,
-                doc.original.clone(),
-                doc.state.read(cx).value().to_string(),
-            ),
-            window,
-            cx,
+        let operation = Operation::SaveConfig(
+            doc.file,
+            doc.original.clone(),
+            doc.state.read(cx).value().to_string(),
         );
+        self.run(operation, window, cx);
     }
 
     pub(super) fn render_editor(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -130,23 +162,35 @@ impl AuxiliaryWindow {
                         TabBar::new("config-files")
                             .segmented()
                             .selected_index(editor.active)
-                            .children(editor.documents.iter().map(|document| {
+                            .child(Tab::new().label(crate::tr!("visual.tab")))
+                            .children(editor.documents.iter().enumerate().map(|(i, document)| {
                                 let name = document.file.name();
-                                Tab::new().label(if document.is_dirty(cx) {
-                                    format!("{name} *")
-                                } else {
-                                    name.to_string()
-                                })
+                                Tab::new().label(
+                                    if document.is_dirty(cx) || (i == 0 && editor.visual_dirty(cx))
+                                    {
+                                        format!("{name} *")
+                                    } else {
+                                        name.to_string()
+                                    },
+                                )
                             }))
                             .on_click(cx.listener(|this, index, window, cx| {
                                 if let WindowContent::Editor(editor) = &mut this.content
                                     && editor.active != *index
                                     && !this.owner.read(cx).operation_pending()
                                 {
+                                    if let Err(error) = editor.sync(window, cx) {
+                                        this.error = error.to_string();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if *index == 0 {
+                                        editor.rebuild(None, window, cx);
+                                    }
                                     editor.active = *index;
                                     this.message.clear();
                                     this.error.clear();
-                                    editor.current().state.focus_handle(cx).focus(window, cx);
+                                    editor.focus(cx).focus(window, cx);
                                     cx.notify();
                                 }
                             })),
@@ -197,21 +241,41 @@ impl AuxiliaryWindow {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        doc.read_error
-                            .clone()
-                            .unwrap_or_else(|| crate::tr!("config_editor.create_auth").into()),
-                    )
+                    .child(doc.read_error.clone().unwrap_or_else(|| {
+                        if doc.file == ConfigFile::Json {
+                            crate::tr!("ag.create")
+                        } else {
+                            crate::tr!("config_editor.create_auth")
+                        }
+                        .into()
+                    }))
             }))
-            .child(
+            .child(if editor.active == 0 {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&editor.visual_focus)
+                    .child(match &editor.form {
+                        Ok(form) => form.render(busy, cx),
+                        Err(error) => div()
+                            .p_3()
+                            .text_color(cx.theme().danger)
+                            .child(error.clone())
+                            .into_any_element(),
+                    })
+                    .into_any_element()
+            } else {
                 Editor::new(&doc.state)
                     .h(relative(1.))
                     .w_full()
                     .flex_1()
                     .min_h_0()
                     .readonly(busy || doc.read_error.is_some())
-                    .aria_label(file),
-            )
+                    .aria_label(file)
+                    .into_any_element()
+            })
             .children(editor.discard_pending.then(|| {
                 div()
                     .flex_shrink_0()

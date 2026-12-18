@@ -126,9 +126,9 @@ impl Workspace {
             StartupPage::Antigravity => Target::Antigravity,
             StartupPage::Codex => Target::Codex,
         };
-        let codex_weak = codex.downgrade();
+
         let antigravity =
-            cx.new(|cx| AntigravityPanel::new(codex_weak, startup.antigravity_default_tab, cx));
+            cx.new(|cx| AntigravityPanel::new(&codex, startup.antigravity_default_tab, cx));
         if selected == Target::Antigravity {
             antigravity.update(cx, |panel, cx| panel.refresh_status(cx));
         }

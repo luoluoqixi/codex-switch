@@ -45,6 +45,8 @@ enum Command {
     CloseChatGpt,
     OpenConfigDirectory,
     SwitchProfile(String),
+    SwitchAgProfile(String),
+    OpenAgDirectory,
     SwitchTheme(Option<String>),
     SwitchMedia(MediaMode, PathBuf),
     RestartAntigravity,
@@ -309,6 +311,24 @@ fn dispatch(command: Command, cx: &mut App) {
         }
         return;
     }
+    if matches!(
+        command,
+        Command::SwitchAgProfile(_) | Command::OpenAgDirectory
+    ) {
+        if workspace.read(cx).any_operation_pending(cx) {
+            return;
+        }
+        let profiles = workspace.read(cx).antigravity().read(cx).profiles.clone();
+        let origin = main_window_handle(cx).filter(|handle| {
+            cx.update_window(*handle, |_, window, _| window.is_visible())
+                .unwrap_or(false)
+        });
+        profiles.update(cx, |panel, cx| match command {
+            Command::SwitchAgProfile(name) => panel.confirm_switch_at(name, None, origin, cx),
+            _ => panel.open_config_directory(cx),
+        });
+        return;
+    }
     if matches!(command, Command::RestartChatGpt | Command::SwitchProfile(_)) {
         if workspace.read(cx).any_operation_pending(cx) {
             return;
@@ -387,6 +407,8 @@ fn dispatch(command: Command, cx: &mut App) {
         Command::Settings
         | Command::RestartChatGpt
         | Command::SwitchProfile(_)
+        | Command::SwitchAgProfile(_)
+        | Command::OpenAgDirectory
         | Command::SwitchTheme(_)
         | Command::SwitchMedia(..)
         | Command::RestartAntigravity
@@ -610,6 +632,7 @@ fn theme_submenu(
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(PartialEq, Eq)]
 struct TrayProfile {
+    antigravity: bool,
     key: String,
     name: String,
     current: bool,
@@ -621,14 +644,17 @@ fn tray_profiles(cx: &App) -> Vec<TrayProfile> {
     let workspace = cx.global::<AppShell>().workspace.read(cx);
     let codex = workspace.codex().read(cx);
     let busy = workspace.any_operation_pending(cx);
-    let mut profiles: Vec<_> = codex
-        .profiles()
-        .iter()
-        .map(|profile| TrayProfile {
-            key: profile.key.clone(),
-            name: profile.name.clone(),
-            current: profile.is_current,
-            enabled: !busy && codex.can_switch_profile(&profile.key),
+    let ag = workspace.antigravity().read(cx).profiles.read(cx);
+    let mut profiles: Vec<_> = [(false, codex), (true, ag)]
+        .into_iter()
+        .flat_map(|(antigravity, panel)| {
+            panel.profiles().iter().map(move |profile| TrayProfile {
+                antigravity,
+                key: profile.key.clone(),
+                name: profile.name.clone(),
+                current: profile.is_current,
+                enabled: !busy && panel.can_switch_profile(&profile.key),
+            })
         })
         .collect();
     profiles.sort_by(|a, b| {
@@ -796,25 +822,31 @@ fn tray_menu(
 
     let menu = Menu::new();
     let show = MenuItem::with_id("show", crate::tr!("shell.show_main_window"), true, None);
-    let switch = Submenu::with_id("switch-profile", crate::tr!("shell.switch_profile"), true);
-    if profiles.is_empty() {
-        switch.append(&MenuItem::new(crate::tr!("shell.no_profiles"), false, None))?;
-    } else {
-        for profile in profiles {
-            let name = if cfg!(target_os = "windows") {
-                profile.name.replace('&', "&&")
-            } else {
-                profile.name.clone()
-            };
-            switch.append(&CheckMenuItem::with_id(
-                format!("{SWITCH_PROFILE_PREFIX}{}", profile.key),
-                name,
-                profile.enabled,
-                profile.current,
-                None,
-            ))?;
+    let make_switch = |id: &'static str, prefix: &str, ag: bool| -> anyhow::Result<Submenu> {
+        let switch = Submenu::with_id(id, crate::tr!("shell.switch_profile"), true);
+        let mut profiles = profiles.iter().filter(|p| p.antigravity == ag).peekable();
+        if profiles.peek().is_none() {
+            switch.append(&MenuItem::new(crate::tr!("shell.no_profiles"), false, None))?;
+        } else {
+            for profile in profiles {
+                let name = if cfg!(target_os = "windows") {
+                    profile.name.replace('&', "&&")
+                } else {
+                    profile.name.clone()
+                };
+                switch.append(&CheckMenuItem::with_id(
+                    format!("{prefix}{}", profile.key),
+                    name,
+                    profile.enabled,
+                    profile.current,
+                    None,
+                ))?;
+            }
         }
-    }
+        Ok(switch)
+    };
+    let switch = make_switch("switch-profile", SWITCH_PROFILE_PREFIX, false)?;
+    let ag_switch = make_switch("antigravity-switch-profile", "ag-profile:", true)?;
     let theme_menu = theme_submenu("switch-theme", "theme-off", SWITCH_THEME_PREFIX, themes)?;
     let images = media_menu(
         MediaMode::Images,
@@ -893,6 +925,14 @@ fn tray_menu(
         &MenuItem::with_id(
             "antigravity-close",
             crate::tr!("shell.close_antigravity"),
+            true,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
+        &ag_switch,
+        &MenuItem::with_id(
+            "ag-directory",
+            crate::tr!("view.open_the_directory_containing_config_toml"),
             true,
             None,
         ),
@@ -1055,6 +1095,10 @@ fn install_tray(cx: &mut App) {
                     "restart-chatgpt" => Command::RestartChatGpt,
                     "close-chatgpt" => Command::CloseChatGpt,
                     "open-config-directory" => Command::OpenConfigDirectory,
+                    "ag-directory" => Command::OpenAgDirectory,
+                    id if id.starts_with("ag-profile:") => {
+                        Command::SwitchAgProfile(id["ag-profile:".len()..].to_owned())
+                    }
                     "antigravity-restart" => Command::RestartAntigravity,
                     "antigravity-close" => Command::CloseAntigravity,
                     "antigravity-localization" => Command::ToggleAntigravityLocalization,
@@ -1305,6 +1349,9 @@ mod tests {
             [
                 "antigravity-restart",
                 "antigravity-close",
+                "separator",
+                "antigravity-switch-profile",
+                "ag-directory",
                 "separator",
                 "antigravity-localization",
                 "separator",

@@ -91,6 +91,8 @@ impl AuxiliaryWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.rename_from().is_some() {
                         crate::tr!("new_backup_window.rename_hint")
+                    } else if self.owner.read(cx).store.is_antigravity() {
+                        crate::tr!("ag.new_backup")
                     } else {
                         crate::tr!(
                             "new_backup_window.create_a_directory_with_this_name_and_save_the"

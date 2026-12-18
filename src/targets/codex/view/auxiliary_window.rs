@@ -20,10 +20,11 @@ impl WindowKind {
         )
     }
 
-    fn title(&self) -> String {
+    fn title(&self, json: bool) -> String {
         match self {
             Self::NewBackup => crate::tr!("auxiliary_window.new_backup").into(),
             Self::RenameProfile(_) => crate::tr!("auxiliary_window.rename_profile").into(),
+            Self::Editor if json => crate::tr!("ag.edit").into(),
             Self::Editor => crate::tr!("auxiliary_window.edit_config_toml").into(),
             Self::Versions(name) => crate::tr!("auxiliary_window.version_history"; name = name),
         }
@@ -31,7 +32,7 @@ impl WindowKind {
 }
 
 pub(super) enum WindowContent {
-    Editor(ConfigEditor),
+    Editor(Box<ConfigEditor>),
     Versions(VersionHistory),
     ProfileName(ProfileNameForm),
 }
@@ -155,7 +156,9 @@ pub(super) fn open_auxiliary_window_at(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         window_min_size: Some(minimum_size),
-        ..crate::app::window::window_chrome::options(kind.title())
+        ..crate::app::window::window_chrome::options(
+            kind.title(owner.read(cx).store.is_antigravity()),
+        )
     };
     let child_owner = owner.clone();
     let window_kind = kind.clone();
@@ -203,7 +206,7 @@ fn open_in_app_dialog(
         };
         let height = height.min(window.viewport_size().height * 0.65);
         dialog
-            .title(kind.title())
+            .title(kind.title(false))
             .w(width)
             .centered()
             .pb_0()
@@ -232,7 +235,7 @@ impl AuxiliaryWindow {
 
     fn initial_focus(&self, cx: &App) -> FocusHandle {
         match &self.content {
-            WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
+            WindowContent::Editor(editor) => editor.focus(cx),
             WindowContent::ProfileName(form) => form.name.focus_handle(cx),
             WindowContent::Versions(_) => self.focus.clone(),
         }
@@ -256,16 +259,18 @@ impl AuxiliaryWindow {
             WindowKind::RenameProfile(name) => {
                 WindowContent::ProfileName(ProfileNameForm::new(Some(name), window, cx))
             }
-            WindowKind::Editor => {
-                WindowContent::Editor(ConfigEditor::new(config.unwrap_or_default(), window, cx))
-            }
+            WindowKind::Editor => WindowContent::Editor(Box::new(ConfigEditor::new(
+                config.unwrap_or_default(),
+                window,
+                cx,
+            ))),
             WindowKind::Versions(name) => {
                 WindowContent::Versions(VersionHistory::new(name.clone()))
             }
         };
         let focus = cx.focus_handle();
         let initial_focus = match &content {
-            WindowContent::Editor(editor) => editor.current().state.focus_handle(cx),
+            WindowContent::Editor(editor) => editor.focus(cx),
             WindowContent::Versions(_) => focus.clone(),
             WindowContent::ProfileName(form) => form.name.focus_handle(cx),
         };
@@ -277,7 +282,9 @@ impl AuxiliaryWindow {
             if this.language != language {
                 this.language = language;
                 if !this.kind.is_dialog() {
-                    window.set_window_title(&this.kind.title());
+                    window.set_window_title(
+                        &this.kind.title(this.owner.read(cx).store.is_antigravity()),
+                    );
                 }
                 this.error.clear();
                 this.message.clear();
@@ -432,9 +439,7 @@ impl AuxiliaryWindow {
 
     pub(super) fn render_footer(&self, busy: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (dirty, pending) = match &self.content {
-            WindowContent::Editor(editor) => {
-                (editor.current().can_save(cx), editor.discard_pending)
-            }
+            WindowContent::Editor(editor) => (editor.can_save(cx), editor.discard_pending),
             _ => (false, false),
         };
         div()
@@ -453,7 +458,7 @@ impl AuxiliaryWindow {
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let WindowContent::Editor(editor) = &mut this.content {
                             editor.discard_pending = false;
-                            editor.current().state.focus_handle(cx).focus(window, cx);
+                            editor.focus(cx).focus(window, cx);
                         }
                         cx.notify();
                     }))
@@ -524,11 +529,12 @@ impl Render for AuxiliaryWindow {
                 this.request_close(false, window, cx)
             }))
             .children((!self.kind.is_dialog()).then(|| {
-                crate::app::window::window_chrome::title_bar(self.kind.title()).on_close_window(
-                    cx.listener(|this, _, window, cx| {
-                        this.request_close(false, window, cx);
-                    }),
+                crate::app::window::window_chrome::title_bar(
+                    self.kind.title(self.owner.read(cx).store.is_antigravity()),
                 )
+                .on_close_window(cx.listener(|this, _, window, cx| {
+                    this.request_close(false, window, cx);
+                }))
             }))
             .child(body)
             .children((!self.error.is_empty()).then(|| {

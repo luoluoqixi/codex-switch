@@ -20,7 +20,7 @@ pub(super) struct ThemePanel {
     pub(super) multi_select: bool,
     checked: BTreeSet<String>,
     pub(super) view: ThemeView,
-    preference_writer: PreferenceWriter,
+    preference_writer: Option<PreferenceWriter>,
     list_size_slider: Entity<SliderState>,
     grid_size_slider: Entity<SliderState>,
     grid_columns: usize,
@@ -51,9 +51,19 @@ pub(super) struct ThemePanel {
 }
 
 impl ThemePanel {
-    pub(super) fn new(path: PathBuf, cx: &mut Context<Switcher>) -> Self {
-        let media = super::media_panel::MediaPanel::new(path.with_file_name("media-library.json"));
-        let (view, preference_writer) = PreferenceWriter::new(path, cx);
+    pub(super) fn new(path: Option<PathBuf>, cx: &mut Context<Switcher>) -> Self {
+        let media = super::media_panel::MediaPanel::new(
+            path.as_ref()
+                .map(|p| p.with_file_name("media-library.json"))
+                .unwrap_or_default(),
+        );
+        let (view, preference_writer) = match path {
+            Some(path) => {
+                let (view, writer) = PreferenceWriter::new(path, cx);
+                (view, Some(writer))
+            }
+            None => (ThemeView::default(), None),
+        };
         let slider = |value| {
             SliderState::new()
                 .min(0.)
@@ -143,9 +153,15 @@ impl ThemePanel {
             );
         }
         subscriptions.push(cx.on_app_quit(|this, _| {
-            let reply = this.theme_ui.preference_writer.save(&this.theme_ui.view);
+            let reply = this
+                .theme_ui
+                .preference_writer
+                .as_ref()
+                .map(|w| w.save(&this.theme_ui.view));
             async move {
-                if let Ok(Err(error)) = reply.recv().await {
+                if let Some(reply) = reply
+                    && let Ok(Err(error)) = reply.recv().await
+                {
                     crate::log_warn!("Could not save theme view preferences: {error}");
                 }
             }

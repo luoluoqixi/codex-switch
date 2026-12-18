@@ -39,6 +39,7 @@ use std::{
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum AntigravityTab {
+    Profiles,
     #[default]
     Language,
     Themes,
@@ -47,6 +48,7 @@ enum AntigravityTab {
 impl AntigravityTab {
     fn from_default_tab(tab: AntigravityDefaultTab) -> Self {
         match tab {
+            AntigravityDefaultTab::Profiles => Self::Profiles,
             AntigravityDefaultTab::Themes => Self::Themes,
             AntigravityDefaultTab::Language => Self::Language,
         }
@@ -54,6 +56,10 @@ impl AntigravityTab {
 }
 
 pub(crate) struct AntigravityPanel {
+    pub(crate) profiles: Entity<Switcher>,
+    profile_focus: FocusHandle,
+    profile_busy: bool,
+    _profile_observer: Subscription,
     pub(super) codex: WeakEntity<Switcher>,
     focus: FocusHandle,
     pub(super) theme_focus: FocusHandle,
@@ -127,10 +133,11 @@ pub(crate) struct AntigravityPanel {
 
 impl AntigravityPanel {
     pub(crate) fn new(
-        codex: WeakEntity<Switcher>,
+        owner: &Entity<Switcher>,
         default_tab: AntigravityDefaultTab,
         cx: &mut Context<Self>,
     ) -> Self {
+        let codex = owner.downgrade();
         let custom_rules_path = Self::resolve_data_path(
             &codex,
             "antigravity-custom-translations.txt",
@@ -383,7 +390,18 @@ impl AntigravityPanel {
         };
         let media_mode = theme_view.tabs.resolve(media_mode);
 
+        let profiles = owner.update(cx, |owner, cx| owner.antigravity_profiles(cx));
+        let profile_focus = profiles.read(cx).main_focus();
+        let profile_busy = profiles.read(cx).profile_operation_pending();
+        let observer = cx.observe(&profiles, |this, profiles, cx| {
+            this.profile_busy = profiles.read(cx).profile_operation_pending();
+            cx.notify();
+        });
         let mut panel = Self {
+            profiles,
+            profile_focus,
+            profile_busy,
+            _profile_observer: observer,
             codex,
             focus: cx.focus_handle().tab_stop(true),
             theme_focus: cx.focus_handle().tab_stop(true),
@@ -535,13 +553,14 @@ impl AntigravityPanel {
 
     pub(crate) fn focus_handle(&self) -> FocusHandle {
         match self.tab {
+            AntigravityTab::Profiles => self.profile_focus.clone(),
             AntigravityTab::Language => self.focus.clone(),
             AntigravityTab::Themes => self.theme_focus.clone(),
         }
     }
 
     pub(crate) fn operation_pending(&self) -> bool {
-        self.busy || self.prompt_open
+        self.busy || self.prompt_open || self.profile_busy
     }
 
     pub(super) fn is_themes_tab(&self) -> bool {
@@ -821,6 +840,9 @@ impl AntigravityPanel {
             return;
         }
         self.refresh_status(cx);
+        if self.tab == AntigravityTab::Profiles {
+            self.profiles.update(cx, Switcher::refresh_profiles);
+        }
         if self.tab == AntigravityTab::Themes {
             self.refresh_libraries(cx);
         }
@@ -829,7 +851,7 @@ impl AntigravityPanel {
     pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {
         self.reload_custom_rules_from_disk(cx);
         self.session.probe_now();
-        if self.busy || self.checking {
+        if cfg!(test) || self.busy || self.checking {
             return;
         }
         self.checking = true;
@@ -1219,9 +1241,15 @@ impl AntigravityPanel {
             .large()
             .flex_shrink_0()
             .selected_index(match self.tab {
-                AntigravityTab::Language => 0,
-                AntigravityTab::Themes => 1,
+                AntigravityTab::Profiles => 0,
+                AntigravityTab::Language => 1,
+                AntigravityTab::Themes => 2,
             })
+            .child(tab(
+                AntigravityDefaultTab::Profiles,
+                "antigravity-profiles-startup-menu",
+                crate::tr!("view.profiles_tab"),
+            ))
             .child(tab(
                 AntigravityDefaultTab::Language,
                 "antigravity-language-startup-menu",
@@ -1237,13 +1265,18 @@ impl AntigravityPanel {
                     return;
                 }
                 let next = match index {
-                    0 => AntigravityTab::Language,
-                    1 => AntigravityTab::Themes,
+                    0 => AntigravityTab::Profiles,
+                    1 => AntigravityTab::Language,
+                    2 => AntigravityTab::Themes,
                     _ => return,
                 };
                 if this.tab != next {
                     this.tab = next;
-                    if next == AntigravityTab::Themes {
+                    if next == AntigravityTab::Profiles {
+                        window.focus(&this.profile_focus, cx);
+                        this.profiles.update(cx, Switcher::refresh_profiles);
+                        cx.notify();
+                    } else if next == AntigravityTab::Themes {
                         window.focus(&this.theme_focus, cx);
                         if !this.library_loaded && !this.library_loading {
                             this.refresh_libraries(cx);
@@ -1817,6 +1850,7 @@ impl Render for AntigravityPanel {
             .then(|| self.theme_selection_status())
             .flatten();
         let body = match self.tab {
+            AntigravityTab::Profiles => self.profiles.clone().into_any_element(),
             AntigravityTab::Language => self.render_language_tab(cx).into_any_element(),
             AntigravityTab::Themes => self.render_themes_tab(cx).into_any_element(),
         };
@@ -1836,29 +1870,34 @@ impl Render for AntigravityPanel {
             .min_h_0()
             .child(self.render_header(cx))
             .child(body)
-            .child(
-                div()
-                    .id("antigravity-shell-error")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .role(Role::Status)
-                    .min_h(px(26.))
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(status_color)
-                    .child(div().flex_1().min_w_0().truncate().child(status_text))
-                    .children(selection_status.map(|selected| {
+            .when(
+                self.tab != AntigravityTab::Profiles || status_is_error,
+                |el| {
+                    el.child(
                         div()
-                            .max_w(relative(0.45))
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(selected)
-                    })),
+                            .id("antigravity-shell-error")
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .role(Role::Status)
+                            .min_h(px(26.))
+                            .px_3()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(div().flex_1().min_w_0().truncate().child(status_text))
+                            .children(selection_status.map(|selected| {
+                                div()
+                                    .max_w(relative(0.45))
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(selected)
+                            })),
+                    )
+                },
             )
     }
 }

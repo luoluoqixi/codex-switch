@@ -322,7 +322,7 @@ mod tests {
                         });
                         let codex = cx.new(|cx| {
                             let root = fixture.path().to_path_buf();
-                            let theme_ui = ThemePanel::new(root.join("backups/theme-view.json"), cx);
+                            let theme_ui = ThemePanel::new(Some(root.join("backups/theme-view.json")), cx);
                             let names = if english {
                                 ["Work", "Personal", "Backup"]
                             } else {
@@ -357,6 +357,7 @@ mod tests {
                                 })
                                 .collect();
                             Switcher {
+                                other_profiles:None,
                                 main_panel: if std::env::var("CODEX_SWITCH_PREVIEW_THEMES").is_ok()
                                 {
                                     MainPanel::Themes

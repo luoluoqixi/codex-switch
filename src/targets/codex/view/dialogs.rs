@@ -174,7 +174,7 @@ impl Switcher {
             .unwrap_or_else(|| crate::tr!("dialogs.the_current_configuration_is_not_assigned_to_a_profile").into());
         self.confirm(
             crate::tr!("dialogs.back_up_the_current_configuration_to"; name = name),
-            crate::tr!("dialogs.nthis_will_save_the_current_config_toml_and_auth"; current = current, name = name),
+            if self.store.is_antigravity(){crate::tr!("ag.backup";current=current,name=name)}else{crate::tr!("dialogs.nthis_will_save_the_current_config_toml_and_auth"; current = current, name = name)},
             crate::tr!("dialogs.save_backup"),
             ConfirmAction::Operation(Operation::Backup(name)),
             window,
@@ -229,7 +229,7 @@ impl Switcher {
         };
         self.confirm_with_origin(
             crate::tr!("dialogs.switch_to_profile"; name = name),
-            crate::tr!("dialogs.replace_the_current_config_toml_and_auth_json_with"; target = target),
+            if self.store.is_antigravity(){crate::tr!("ag.switch";target=target)}else{crate::tr!("dialogs.replace_the_current_config_toml_and_auth_json_with"; target = target)},
             crate::tr!("shell.switch_profile"),
             ConfirmAction::Operation(operation),
             origin,
@@ -417,10 +417,15 @@ impl Switcher {
     }
 
     pub(crate) fn exit_needs_confirmation(&self, cx: &App) -> bool {
-        self.editor_window
+        self.other_profiles
             .as_ref()
             .and_then(WeakEntity::upgrade)
-            .is_some_and(|editor| editor.read(cx).has_unsaved_config(cx))
+            .is_some_and(|other| other.read(cx).exit_needs_confirmation(cx))
+            || self
+                .editor_window
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+                .is_some_and(|editor| editor.read(cx).has_unsaved_config(cx))
     }
 
     fn confirm(

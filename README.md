@@ -47,7 +47,9 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 
 - **命名备份**：查看供应商、模型、当前使用状态，按名称或备份时间排序；支持多选删除、右键菜单和打开目录。
 - **历史版本**：查看、还原或删除指定版本，默认保留最新 10 个，可在设置中更改。
-- **配置编辑**：独立 TOML 编辑窗口，支持语法高亮、查找和格式校验，也可用外部程序打开。
+- **配置编辑**：默认打开“可视化”，可编辑默认模型、审查模型、推理强度、联网搜索及常用功能开关，管理多个服务商及请求头。高级字段在 `config.toml` 页签编辑。`auth.json` 单独保存。可视化与源码共用草稿，点击保存或按 Ctrl+S（macOS 为 ⌘S）才会写入当前文件。
+- **获取模型列表** 使用当前草稿中的地址、令牌和请求头，只有点击按钮才发起请求。Codex 使用同源的 `model_catalog_url` 或在 `base_url` 后追加 `/models`。Antigravity 按协议请求 `/v1beta/models` 或 `/v1/models`。远程地址使用 HTTPS，本机回环地址也可使用 HTTP。获取失败仍可手动填写模型。
+- **密钥保护** 配置和备份可能含明文令牌，请妥善保管，避免分享或提交到版本库。
 - **应用控制**：查看 ChatGPT 运行状态、打开、关闭、重启或定位安装目录；关闭和重启需确认。
 - **托盘**：显示主窗口、全局静音、设置，以及 `Codex` 与 `Antigravity` 两个子菜单。`Codex` 子菜单可管理 ChatGPT、切换配置、打开配置目录，并切换主题、图片、视频和 Wallpaper Engine。
 
@@ -57,6 +59,8 @@ Apple 对这些提示及“仍要打开”的说明见[在 Mac 上安全地打�
 
 左侧栏点击 Antigravity 图标进入。顶部显示运行状态与调试端口，可打开、关闭、重启（带调试连接）或定位安装目录；关闭和重启需确认。重启时可选自动识别本机代理（设置中开启），并保留原用户数据目录，不影响登录和工作区。
 
+- **配置切换** 可新建命名备份、查看历史和恢复版本，支持托盘切换。切换前自动备份，整份恢复 `~/.gemini/config/config.json`，包括插件和权限。不会切换 Google 登录凭据。保存或切换后请手动重启 Antigravity。
+- **可视化编辑** 开启模型网关后可填写地址、API Key、协议（默认 `genai`，可选 `openai`）和请求头，获取或手动添加模型并设置默认模型。关闭网关会保留已填写的配置。管理员策略或已有的 `AGY_LLM_GATEWAY_*` 环境变量可能覆盖文件设置。
 - **界面语言**：内嵌 [Antigravity-Hans](https://github.com/yuexps/Antigravity-Hans) 动态汉化，启动时自动识别已翻译实例，开关立即生效，关闭时逐窗口还原英文。可选“选项名保留英文”、自定义翻译名单（`原文 = 译文` 覆盖，单独 `原文` 强制保留英文）并一键恢复英文原文。Antigravity 窗口内自带的浮动入口已隐藏，统一在本工具中管理。
 - **主题**：与 Codex 共用同一套资源库、来源管理、排序和缩略图缓存（含 Wallpaper Engine 的 Video、Web、Scene），页面布局、键盘操作（方向键、Enter 应用、Delete 删除、Space 勾选、Ctrl/Command+A 全选、F2 编辑或调整画面）与 Codex 保持一致。Antigravity 单独保存当前背景和效果，支持面板、主题、模糊、输入框透明度，以及播放控制（上一个／下一个、暂停、进度、倍速、音量）。
 - **同步**：在任一端导入或删除图片、视频、主题后，另一端的列表和托盘菜单立即刷新。
@@ -155,7 +159,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 
 ## 设置与本地数据
 
-设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页面、各应用的默认页签、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径（含 Antigravity）、本机代理和库目录。启动页面只能选 Codex 或 Antigravity，也可右键左侧栏图标快速设置；默认页签（Codex：配置切换／主题；Antigravity：界面语言／主题）决定每次启动后首次进入该页面时显示的页签，可右键对应页签设置，运行中切换其他页面再回来会保留上次所在页签。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S（macOS 为 ⌘S）保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
+设置支持中英文、界面外观（跟随系统／浅色／深色）、启动页面、各应用的默认页签、动画效果（跟随系统／启用／关闭）、开机启动、隐藏到托盘、窗口关闭行为、应用路径（含 Antigravity）、本机代理和库目录。启动页面只能选 Codex 或 Antigravity，也可右键左侧栏图标快速设置；默认页签（Codex：配置切换／主题；Antigravity：配置切换／界面语言／主题）决定每次启动后首次进入该页面时显示的页签，可右键对应页签设置，运行中切换其他页面再回来会保留上次所在页签。界面外观和动画效果默认跟随系统。设置窗口可用 Ctrl+S（macOS 为 ⌘S）保存。主窗口大小在调整停止后记录，下次恢复；设置中可重置默认大小。独立窗口共用 GPUI Kit 标题栏。
 
 首次启动按系统语言选择简体中文或英文，之后沿用保存的选择。配置及主题管理数据保存在本地：
 
@@ -164,6 +168,7 @@ Windows 和 macOS 都可直接应用 Web 和 Scene 项目。Windows 使用 WebVi
 | 当前 Codex 配置 | `~/.codex/config.toml`、`~/.codex/auth.json` |
 | 配置备份与设置 | 配置目录下的 `backups/`；包含 `settings.json` 和各配置备份 |
 | 主题与媒体状态 | `~/.codex-switch/` 下的 `theme-state.json`、`theme-view.json`、`media-library.json`、`window-state.json`；每次写入前把上一份有效内容保留为同名 `.bak`，文件损坏时自动回退 |
+| Antigravity 配置和备份 | `~/.gemini/config/config.json`、`~/.gemini/config/backups/` |
 | Antigravity 状态 | `~/.codex-switch/` 下的 `antigravity-theme-state.json`、`antigravity-theme-view.json`、`antigravity-custom-translations.txt` |
 | 媒体完整样式 | `~/.codex-switch/media-styles/` 下按媒体路径存放的 `theme.css`；对应的 `theme.json` 扩展字段记录在 `media-library.json` 中 |
 | 默认资源库 | `~/.codex-switch/` 下的 `Themes/`、`ThemeImages/`、`ThemeVideos/` |
