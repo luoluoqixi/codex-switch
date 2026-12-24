@@ -250,6 +250,12 @@ html[data-dream-skin="active"] [data-app-shell-frame][data-app-shell-page-surfac
   background-color: transparent !important;
 }
 
+/* 26.1218 paints the main pane behind <main> on a separate backing.
+   Leave the native outline on ::after intact. */
+html[data-dream-skin="active"] [data-app-shell-surface-backing="true"]::before {
+  background: transparent !important;
+}
+
 html[data-dream-skin="active"][data-dream-ui="full"] __DREAM_SELECTOR_LEFT_PANEL__ button,
 html[data-dream-skin="active"][data-dream-ui="full"] __DREAM_SELECTOR_LEFT_PANEL__ a {
   color: var(--ds-text) !important;
@@ -2192,6 +2198,15 @@ html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]
 html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]
   :is([role="dialog"], [role="menu"], [role="listbox"], [data-ds-part="dialog"]) {
   background-color: rgb(from var(--color-surface, #ffffff) r g b / 0.98) !important;
+}
+
+/* 26.1218 renders sidebar thread previews as portaled dialogs. Match the
+   preview content in either placement and blur the transcript behind it. */
+html[data-dream-skin="active"][data-dream-ui="wallpaper-only"]
+  [data-radix-popper-content-wrapper] [role="dialog"]:has([id$="-hover-card"]) {
+  background-color: rgb(from var(--color-surface, #ffffff) r g b /
+    var(--ds-user-surface-alpha, var(--ds-upload-panel-alpha, 0.92))) !important;
+  backdrop-filter: blur(24px) !important;
 }
 
 /* Conversation-level tints paint a second layer on top of the single #root

@@ -625,6 +625,20 @@ export async function runRendererRuntimeTest(assetRoot) {
     ),
     "Codex 26.1120's empty thread-top gradient must clear in both modes without clearing viewer headers.",
   );
+  // The legacy fade attribute can wrap the entire route. Only target the
+  // childless overlay and 26.1212's empty, top-positioned decoration.
+  const topFade = ':is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="MainContentTopFade"], div[data-app-shell-fade="true"].pointer-events-none.absolute.inset-x-0.top-0:empty)';
+  assert.ok(singleLineCss.includes(
+    `html[data-dream-skin="active"] ${topFade} { background: transparent !important; background-image: none !important; }`,
+  ), 'Clear the native top fade in both modes without hiding the route.');
+  assert.ok(singleLineCss.includes(
+    'html[data-dream-skin="active"] [data-app-shell-surface-backing="true"]::before { background: transparent !important; }',
+  ), 'Clear the 26.1218 main pane backing in both modes while preserving its ::after outline.');
+  assert.ok(singleLineCss.includes(
+    `${paper} [data-radix-popper-content-wrapper] [role="dialog"]:has([id$="-hover-card"]) { ` +
+    'background-color: rgb(from var(--color-surface, #ffffff) r g b / var(--ds-user-surface-alpha, var(--ds-upload-panel-alpha, 0.92))) !important; ' +
+    'backdrop-filter: blur(24px) !important; }',
+  ), 'Thread hover cards must follow panel transparency without making other dialogs transparent.');
   for (const keptRule of [
     /html\[data-dream-skin="active"\] \[data-app-shell-page-surface="true"\],/,
     new RegExp(`html\\[data-dream-skin="active"\\] ${shellMain}\\s*\\n\\s*:is\\(div, section, aside\\)\\[class~="bg-token-main-surface-primary"\\] \\{\\s*background: transparent !important;`),
@@ -634,10 +648,6 @@ export async function runRendererRuntimeTest(assetRoot) {
     new RegExp(`html\\[data-dream-skin="active"\\] ${shellMain} \\{\\s*background: transparent !important;\\s*\\}`),
     /html\[data-dream-skin="active"\] \[data-app-shell-focus-area\] > \.bg-surface \{\s*background: transparent !important;/,
     /html\[data-dream-skin="active"\] \[data-app-shell-pane-frame\],\s*html\[data-dream-skin="active"\] \[data-app-shell-pane-frame\] \.bg-surface \{\s*background: transparent !important;/,
-    // 26.1106 conversation decorations (top fade, composer fade, surface
-    // plate) must clear in both modes, otherwise they read as fog bands over
-    // the wallpaper once the surfaces behind them turn transparent.
-    /html\[data-dream-skin="active"\] :is\(\.app-shell-main-content-top-fade, \[data-app-shell-main-content-top-fade\]:not\(:has\(\*\)\), \[class\*="MainContentTopFade"\]\) \{\s*background: transparent !important;\s*background-image: none !important;\s*\}/,
     new RegExp(`html\\[data-dream-skin="active"\\] ${shellMain} \\[class~="pointer-events-none"\\]\\[class~="absolute"\\]\\[class~="from-surface"\\],\\s*html\\[data-dream-skin="active"\\] ${shellMain} \\[class~="pointer-events-none"\\]\\[class~="absolute"\\]\\[class~="bg-surface"\\] \\{\\s*background: transparent !important;\\s*background-image: none !important;`),
     // The conversation cards (quota banner, composer body) follow the panel
     // transparency slider: --ds-user-surface-alpha needs a wallpaper-only
@@ -742,9 +752,6 @@ export async function runRendererRuntimeTest(assetRoot) {
   // .draggable); the contract keeps the three legacy fallbacks in front and
   // the CSS must expand to the same combined :is() list (#16).
   assert.match(css, /header:is\(\.app-header-tint, \[data-app-shell-header-edge-scroll\], \[class\*=\"_Header_\"\], \.h-toolbar, \.draggable\)/);
-  // Codex 26.924 tags the route wrapper with the same attribute, so the bare
-  // form would hide the thread and composer with the fade (#415).
-  assert.match(css, /:is\(\.app-shell-main-content-top-fade, \[data-app-shell-main-content-top-fade\]:not\(:has\(\*\)\), \[class\*=\"MainContentTopFade\"\]\)/);
   assert.doesNotMatch(css, /:has\([^()]*:has\(/);
   assert.doesNotMatch(
     css,
